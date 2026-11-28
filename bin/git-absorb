@@ -1,22 +1,37 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: WTFPL
 
-"""Absorb an earlier commit into a later commit.
+"""Collapse a commit range into a single commit.
 
-Remove SOURCE from history and fold it into TARGET, keeping TARGET's tree,
-message, author name, author email, and author date. TARGET must be HEAD.
-A backup branch is created unless --no-backup.
+There are two forms.
 
-The common case is adjacent commits:
+``git absorb SOURCE TARGET`` collapses the inclusive first-parent range
+between the two commits. The older endpoint determines where the new commit
+sits (it inherits the older commit's parent) and TARGET supplies the message,
+author name, author email, and author date. The new commit uses the newer
+endpoint's tree:
 
     git absorb HEAD^ HEAD
+    git absorb HEAD^ 6b9b402
 
-With --include-between, SOURCE may be several commits behind TARGET; every
-commit in between is absorbed too.
+With SOURCE newer than TARGET, this is the ``git commit --amend --no-edit``
+direction: TARGET's message and author are kept and SOURCE's tree is amended
+into it.
+
+``git absorb BASE..TIP`` squashes the git range after BASE through TIP into a
+single commit on top of BASE, keeping TIP's message, author, and tree. BASE is
+kept. This form accepts ranges that are not on the first-parent chain:
+
+    git absorb 6b9b402..HEAD^
+
+TIP must be on the first-parent history of HEAD. Commits after TIP up to HEAD
+are replayed with their trees and authors unchanged, so the working tree is
+never changed. A backup branch is created unless --no-backup.
 
 The rewritten commit gets a new committer timestamp. Commit hooks and GPG
-signing are not run. Merge commits and merge side branches are refused. The
-final tree is verified against TARGET before the branch is moved.
+signing are not run. Merge commits and merge side branches are refused in the
+SOURCE TARGET form. The final tree is verified against HEAD before the branch
+is moved.
 """
 
 from __future__ import annotations
@@ -249,21 +264,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "source",
         nargs="?",
-        default="HEAD^",
-        help="commit to remove (default: %(default)s)",
+        default=None,
+        help=(
+            "one endpoint, or a BASE..TIP range; in the range form BASE is "
+            "kept and TIP is excluded (default: HEAD^)"
+        ),
     )
     parser.add_argument(
         "target",
         nargs="?",
-        default="HEAD",
-        help="commit to keep; must be HEAD (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--include-between",
-        action="store_true",
+        default=None,
         help=(
-            "allow SOURCE to be more than the direct parent of TARGET; "
-            "absorb the commits in between too"
+            "second endpoint; its message and author are kept, and it must be "
+            "on HEAD's first-parent history (default: HEAD)"
         ),
     )
     parser.add_argument(
@@ -304,21 +317,27 @@ def configure_logging(verbose: bool) -> None:
 def print_plan(
     source: Commit,
     target: Commit,
-    parent: Commit | None,
     between: Sequence[Commit],
+    later: Sequence[Commit],
     backup: str,
+    *,
+    range_label: str | None = None,
 ) -> None:
     """Print what will be rewritten."""
-    print(f"Absorb {source.short} {source.subject}")
-    print(f"  into {target.short} {target.subject}")
-    if parent is None:
-        print("New parent: (none; new root commit)")
-    else:
-        print(f"New parent: {parent.short} {parent.subject}")
-    if between:
-        print(f"Also absorbing {len(between)} commit(s):")
+    if range_label is None:
+        print(f"Absorb {source.short} {source.subject}")
         for commit in between:
-            print(f"  {commit.short} {commit.subject}")
+            print(f"       {commit.short} {commit.subject}")
+        print(f"  into {target.short} {target.subject}")
+    else:
+        print(f"Absorb range {range_label}")
+        for commit in [*between, target]:
+            print(f"       {commit.short} {commit.subject}")
+        print(f"  onto {source.short} {source.subject}")
+    print()
+    if later:
+        plural = "" if len(later) == 1 else "s"
+        print(f"Will replay {len(later)} later commit{plural}")
     if backup:
         print(f"Backup branch: {backup}")
     else:
@@ -338,14 +357,14 @@ def confirm() -> bool:
     return answer.strip().lower() in {"y", "yes"}
 
 
-def create_commit(target: Commit, parent_sha: str | None) -> str:
-    """Create a commit with TARGET's tree and metadata and SOURCE's parent."""
+def create_commit(target: Commit, tree: str, parent_sha: str | None) -> str:
+    """Create a commit with *tree* and TARGET's metadata on *parent_sha*."""
     env = os.environ.copy()
     env["GIT_AUTHOR_NAME"] = target.author_name
     env["GIT_AUTHOR_EMAIL"] = target.author_email
     env["GIT_AUTHOR_DATE"] = target.author_date
 
-    args: list[str] = ["commit-tree", target.tree]
+    args: list[str] = ["commit-tree", tree]
     if parent_sha is not None:
         args.extend(["-p", parent_sha])
     args.extend(["-F", "-"])
@@ -357,83 +376,200 @@ def create_commit(target: Commit, parent_sha: str | None) -> str:
     return new_sha
 
 
-def verify_commit(new_sha: str, target: Commit, parent_sha: str | None) -> None:
-    """Verify the new commit before leaving the branch on it."""
-    if resolve("HEAD") != new_sha:
-        raise AbsorbError("HEAD did not move to the new commit")
-
-    tree = git(["rev-parse", f"{new_sha}^{{tree}}"]).stdout.strip()
-    if tree != target.tree:
-        raise AbsorbError("new commit tree does not match the target tree")
+def verify_commit(new_sha: str, tree: str, parent_sha: str | None) -> None:
+    """Verify the collapsed commit before moving the branch."""
+    actual_tree = git(["rev-parse", f"{new_sha}^{{tree}}"]).stdout.strip()
+    if actual_tree != tree:
+        raise AbsorbError("new commit tree does not match the expected tree")
 
     if parent_sha is not None:
         actual_parent = git(["rev-parse", f"{new_sha}^"]).stdout.strip()
         if actual_parent != parent_sha:
-            raise AbsorbError("new commit parent does not match the source parent")
+            raise AbsorbError("new commit parent does not match the expected parent")
     else:
         parents = git(["rev-list", "--parents", "-n", "1", new_sha]).stdout.split()
         if len(parents) != 1:
             raise AbsorbError("new root commit unexpectedly has a parent")
 
 
+def verify_head(new_head: str, tree: str) -> None:
+    """Verify the branch tip before considering the rewrite complete."""
+    if resolve("HEAD") != new_head:
+        raise AbsorbError("HEAD did not move to the rewritten tip")
+
+    actual_tree = git(["rev-parse", f"{new_head}^{{tree}}"]).stdout.strip()
+    if actual_tree != tree:
+        raise AbsorbError("rewritten HEAD tree does not match the original tree")
+
+
+def parse_endpoints(source: str | None, target: str | None) -> tuple[str, str, bool]:
+    """Return the two revisions and whether they came from a BASE..TIP range.
+
+    Parameters
+    ----------
+    source
+        The first positional argument, or ``None`` if it was omitted.
+    target
+        The second positional argument, or ``None`` if it was omitted.
+
+    Returns
+    -------
+    tuple[str, str, bool]
+        The two revisions and whether *source* held a ``BASE..TIP`` range.
+
+    Raises
+    ------
+    AbsorbError
+        If the arguments cannot be interpreted.
+
+    Examples
+    --------
+    >>> parse_endpoints(None, None)
+    ('HEAD^', 'HEAD', False)
+    >>> parse_endpoints("HEAD^", None)
+    ('HEAD^', 'HEAD', False)
+    >>> parse_endpoints("a..b", None)
+    ('a', 'b', True)
+    >>> parse_endpoints("a", "b")
+    ('a', 'b', False)
+    """
+    if source is None:
+        if target is not None:
+            raise AbsorbError("TARGET requires SOURCE")
+        return "HEAD^", "HEAD", False
+    if "..." in source:
+        raise AbsorbError(f"symmetric range {source!r} is not supported; use BASE..TIP")
+    if target is not None and ".." in target:
+        raise AbsorbError(
+            "pass either a single BASE..TIP range or two separate commits"
+        )
+    if ".." in source:
+        if target is not None:
+            raise AbsorbError(
+                "pass either a single BASE..TIP range or two separate commits"
+            )
+        base, _, tip = source.partition("..")
+        if not base or not tip:
+            raise AbsorbError(f"invalid range: {source}")
+        return base, tip, True
+    if target is None:
+        return source, "HEAD", False
+    return source, target, False
+
+
 def absorb(args: argparse.Namespace) -> int:
     """Perform the requested rewrite."""
     ensure_repo()
-    source = commit_metadata(args.source)
-    target = commit_metadata(args.target)
+    source_arg, target_arg, ranged = parse_endpoints(args.source, args.target)
+    source = commit_metadata(source_arg)
+    target = commit_metadata(target_arg)
 
     if source.sha == target.sha:
         raise AbsorbError(f"source and target are the same commit: {source.short}")
-    if len(source.parents) > 1:
-        raise AbsorbError(
-            f"source {source.short} is a merge commit; refusing to absorb it"
-        )
-    if len(target.parents) > 1:
-        raise AbsorbError(
-            f"target {target.short} is a merge commit; refusing to rewrite it"
-        )
-    if not is_ancestor(source.sha, target.sha):
-        raise AbsorbError(
-            f"source {source.short} is not an ancestor of target {target.short}"
-        )
 
     head = resolve("HEAD")
-    if target.sha != head:
-        raise AbsorbError(
-            f"target {target.short} is not HEAD; "
-            f"check out the branch whose tip is {target.short} and retry"
-        )
-    if source.sha not in first_parent_chain(target.sha):
-        raise AbsorbError(
-            f"source {source.short} is not on the first-parent history of "
-            f"target {target.short}"
-        )
+    head_tree = git(["rev-parse", f"{head}^{{tree}}"]).stdout.strip()
 
-    parent_sha = source.parents[0] if source.parents else None
-    direct = bool(target.parents) and target.parents[0] == source.sha
-    if not direct and not args.include_between:
-        raise AbsorbError(
-            "source is not the direct parent of target; "
-            "pass --include-between to absorb the commits in between"
-        )
+    if ranged:
+        base, tip = source, target
+        if not is_ancestor(base.sha, tip.sha):
+            raise AbsorbError(
+                f"range base {base.short} is not an ancestor of range tip {tip.short}"
+            )
+        if tip.sha not in first_parent_chain(head):
+            raise AbsorbError(
+                f"range tip {tip.short} is not on the first-parent history of HEAD"
+            )
 
-    ensure_clean()
+        ensure_clean()
 
-    parent = commit_metadata(parent_sha) if parent_sha is not None else None
-    between: list[Commit] = []
-    if args.include_between and not direct:
+        parent_sha: str | None = base.sha
+        between_shas = git(
+            [
+                "rev-list",
+                "--reverse",
+                "--topo-order",
+                f"{base.sha}..{tip.sha}",
+            ]
+        ).stdout.split()
+        between = [commit_metadata(sha) for sha in between_shas if sha != tip.sha]
+        metadata = tip
+        tree = tip.tree
+        newer = tip
+        range_label = f"{base.short}..{tip.short}"
+    else:
+        if len(source.parents) > 1:
+            raise AbsorbError(
+                f"source {source.short} is a merge commit; refusing to absorb it"
+            )
+        if len(target.parents) > 1:
+            raise AbsorbError(
+                f"target {target.short} is a merge commit; refusing to rewrite it"
+            )
+
+        if is_ancestor(source.sha, target.sha):
+            older, newer = source, target
+            older_role, newer_role = "source", "target"
+        elif is_ancestor(target.sha, source.sha):
+            older, newer = target, source
+            older_role, newer_role = "target", "source"
+        else:
+            raise AbsorbError(
+                f"source {source.short} is not an ancestor of target {target.short}"
+            )
+
+        if newer.sha not in first_parent_chain(head):
+            raise AbsorbError(
+                f"{newer_role} {newer.short} is not on the first-parent history of "
+                "HEAD; refusing to rewrite a commit outside the checked-out branch"
+            )
+        if older.sha not in first_parent_chain(newer.sha):
+            raise AbsorbError(
+                f"{older_role} {older.short} is not on the first-parent history of "
+                f"{newer_role} {newer.short}"
+            )
+
+        ensure_clean()
+
+        parent_sha = older.parents[0] if older.parents else None
         between_shas = git(
             [
                 "rev-list",
                 "--first-parent",
                 "--reverse",
-                f"{source.sha}..{target.sha}^",
+                f"{older.sha}..{newer.sha}^",
             ]
         ).stdout.split()
         between = [commit_metadata(sha) for sha in between_shas]
+        metadata = target
+        tree = newer.tree
+        range_label = None
 
-    backup = "" if args.no_backup else backup_branch_name(source.sha)
-    print_plan(source, target, parent, between, backup)
+    later_shas = git(
+        [
+            "rev-list",
+            "--first-parent",
+            "--reverse",
+            f"{newer.sha}..{head}",
+        ]
+    ).stdout.split()
+    later = [commit_metadata(sha) for sha in later_shas]
+    for commit in later:
+        if len(commit.parents) > 1:
+            raise AbsorbError(
+                f"commit {commit.short} after {newer.short} is a merge commit; "
+                "refusing to replay it"
+            )
+
+    backup = "" if args.no_backup else backup_branch_name(newer.sha)
+    print_plan(
+        source,
+        metadata,
+        between,
+        later,
+        backup,
+        range_label=range_label,
+    )
 
     if args.dry_run:
         print("Dry run; no changes made.")
@@ -446,21 +582,27 @@ def absorb(args: argparse.Namespace) -> int:
     if backup:
         git(["branch", backup, head])
 
-    new_sha = create_commit(target, parent_sha)
+    new_sha = create_commit(metadata, tree, parent_sha)
+    verify_commit(new_sha, tree, parent_sha)
+
+    new_head = new_sha
+    for commit in later:
+        new_head = create_commit(commit, commit.tree, new_head)
+
     try:
         git(
             [
                 "update-ref",
                 "-m",
-                f"git absorb: absorb {source.short} into {target.short}",
+                f"git absorb: rewrite through {newer.short}",
                 "HEAD",
-                new_sha,
+                new_head,
                 head,
             ]
         )
-        verify_commit(new_sha, target, parent_sha)
+        verify_head(new_head, head_tree)
     except AbsorbError:
-        if resolve("HEAD") == new_sha:
+        if resolve("HEAD") == new_head:
             git(
                 [
                     "update-ref",
@@ -468,12 +610,12 @@ def absorb(args: argparse.Namespace) -> int:
                     "git absorb: rollback",
                     "HEAD",
                     head,
-                    new_sha,
+                    new_head,
                 ]
             )
         raise
 
-    print(f"Created {new_sha[:7]} {target.subject}")
+    print(f"Created {new_sha[:7]} {metadata.subject}")
     if backup:
         print(f"Backup: {backup}")
         print(f"Undo: git reset --soft {backup}")
