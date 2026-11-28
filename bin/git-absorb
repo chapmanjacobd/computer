@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: WTFPL
+
+"""Absorb an earlier commit into a later commit.
+
+Remove SOURCE from history and fold it into TARGET, keeping TARGET's tree,
+message, author name, author email, and author date. TARGET must be HEAD.
+A backup branch is created unless --no-backup.
+
+The common case is adjacent commits:
+
+    git absorb HEAD^ HEAD
+
+With --include-between, SOURCE may be several commits behind TARGET; every
+commit in between is absorbed too.
+
+The rewritten commit gets a new committer timestamp. Commit hooks and GPG
+signing are not run. Merge commits and merge side branches are refused. The
+final tree is verified against TARGET before the branch is moved.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+PROG = "git absorb"
+LOG = logging.getLogger("git-absorb")
+AUTHOR_DATE_RE = re.compile(r"\d+ [+-]\d{4}")
+
+
+class AbsorbError(RuntimeError):
+    """Raised when a safe absorb cannot be completed."""
+
+
+@dataclass(frozen=True)
+class Commit:
+    """The parts of a commit that git-absorb needs."""
+
+    sha: str
+    tree: str
+    parents: tuple[str, ...]
+    author_name: str
+    author_email: str
+    author_date: str
+    message: str
+
+    @property
+    def short(self) -> str:
+        """Return the abbreviated SHA."""
+        return self.sha[:7]
+
+    @property
+    def subject(self) -> str:
+        """Return the first line of the commit message."""
+        return self.message.splitlines()[0] if self.message else ""
+
+
+def parse_raw_commit(raw: str) -> Commit:
+    """Parse output from ``git cat-file commit``.
+
+    Parameters
+    ----------
+    raw
+        The complete commit object, including headers, blank line, and message.
+
+    Returns
+    -------
+    Commit
+        The parsed commit with an empty ``sha``; the caller fills it in.
+
+    Examples
+    --------
+    >>> raw = (
+    ...     "tree " + "a" * 40 + "\\n"
+    ...     "parent " + "b" * 40 + "\\n"
+    ...     "author Alice <alice@example.com> 1700000000 +0000\\n"
+    ...     "\\n"
+    ...     "Subject\\n"
+    ... )
+    >>> commit = parse_raw_commit(raw)
+    >>> commit.tree == "a" * 40
+    True
+    >>> commit.parents == ("b" * 40,)
+    True
+    >>> commit.author_name, commit.author_email, commit.author_date
+    ('Alice', 'alice@example.com', '1700000000 +0000')
+    >>> commit.message
+    'Subject\\n'
+    """
+    header, separator, message = raw.partition("\n\n")
+    if not separator:
+        raise AbsorbError("commit object has no message separator")
+
+    tree = ""
+    parents: list[str] = []
+    author_line = ""
+    for line in header.splitlines():
+        if line.startswith("tree "):
+            tree = line[5:]
+        elif line.startswith("parent "):
+            parents.append(line[7:])
+        elif line.startswith("author "):
+            author_line = line[7:]
+
+    if not tree or not author_line:
+        raise AbsorbError("commit object is missing its tree or author")
+    if "> " not in author_line:
+        raise AbsorbError(f"cannot parse author line: {author_line!r}")
+
+    name_email, author_date = author_line.rsplit("> ", 1)
+    if " <" not in name_email:
+        raise AbsorbError(f"cannot parse author name and email: {name_email!r}")
+    author_name, author_email = name_email.rsplit(" <", 1)
+    if not AUTHOR_DATE_RE.fullmatch(author_date):
+        raise AbsorbError(f"cannot parse author date: {author_date!r}")
+
+    return Commit(
+        sha="",
+        tree=tree,
+        parents=tuple(parents),
+        author_name=author_name,
+        author_email=author_email,
+        author_date=author_date,
+        message=message,
+    )
+
+
+def git(
+    args: Sequence[str],
+    *,
+    input_text: str | None = None,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Run a git command and capture its output."""
+    command = ["git", *args]
+    LOG.debug("$ %s", shlex.join(command))
+    result = subprocess.run(
+        command,
+        input=input_text,
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    if check and result.returncode != 0:
+        detail = result.stderr.strip() or f"git {shlex.join(args)} failed"
+        raise AbsorbError(detail)
+    return result
+
+
+def resolve(revision: str) -> str:
+    """Resolve a revision to a full commit SHA."""
+    result = git(["rev-parse", "--verify", f"{revision}^{{commit}}"], check=False)
+    if result.returncode != 0:
+        raise AbsorbError(f"not a commit: {revision}")
+    return result.stdout.strip()
+
+
+def commit_metadata(revision: str) -> Commit:
+    """Read the tree, parents, author, and message of a commit."""
+    sha = resolve(revision)
+    raw = git(["cat-file", "commit", sha]).stdout
+    return replace(parse_raw_commit(raw), sha=sha)
+
+
+def is_ancestor(ancestor: str, descendant: str) -> bool:
+    """Return whether *ancestor* is in the history of *descendant*."""
+    result = git(["merge-base", "--is-ancestor", ancestor, descendant], check=False)
+    return result.returncode == 0
+
+
+def first_parent_chain(revision: str) -> list[str]:
+    """Return the first-parent history of *revision*, newest first."""
+    return git(["rev-list", "--first-parent", revision]).stdout.split()
+
+
+def ref_exists(ref: str) -> bool:
+    """Return whether a fully qualified ref exists."""
+    result = git(["show-ref", "--verify", "--quiet", ref], check=False)
+    return result.returncode == 0
+
+
+def backup_branch_name(source_sha: str, *, now: float | None = None) -> str:
+    """Return an unused backup branch name for *source_sha*."""
+    base = f"backup/absorb-{source_sha[:7]}"
+    if not ref_exists(f"refs/heads/{base}"):
+        return base
+
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    candidate = f"{base}-{stamp}"
+    suffix = 2
+    while ref_exists(f"refs/heads/{candidate}"):
+        candidate = f"{base}-{stamp}-{suffix}"
+        suffix += 1
+    return candidate
+
+
+def ensure_repo() -> None:
+    """Fail unless the current directory is inside a Git worktree."""
+    result = git(["rev-parse", "--is-inside-work-tree"], check=False)
+    if result.returncode != 0 or result.stdout.strip() != "true":
+        raise AbsorbError("not inside a Git worktree")
+
+
+def ensure_clean() -> None:
+    """Fail if tracked files have staged or unstaged changes."""
+    status = git(["status", "--porcelain", "--untracked-files=no"]).stdout
+    if status.strip():
+        raise AbsorbError(
+            "worktree has staged or unstaged changes; commit or stash them first"
+        )
+
+    for marker in (
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+    ):
+        path = git(["rev-parse", "--git-path", marker]).stdout.strip()
+        if path and Path(path).exists():
+            raise AbsorbError(f"{marker} is in progress; finish it before absorbing")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser."""
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "A backup branch is created unless --no-backup. Undo with:\n"
+            "  git reset --soft <backup-branch>"
+        ),
+    )
+    parser.add_argument(
+        "source",
+        nargs="?",
+        default="HEAD^",
+        help="commit to remove (default: %(default)s)",
+    )
+    parser.add_argument(
+        "target",
+        nargs="?",
+        default="HEAD",
+        help="commit to keep; must be HEAD (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--include-between",
+        action="store_true",
+        help=(
+            "allow SOURCE to be more than the direct parent of TARGET; "
+            "absorb the commits in between too"
+        ),
+    )
+    parser.add_argument(
+        "--dry-run",
+        "-n",
+        action="store_true",
+        help="print the plan without changing history",
+    )
+    parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="do not prompt for confirmation",
+    )
+    parser.add_argument(
+        "--no-backup",
+        action="store_true",
+        help="do not create a backup branch",
+    )
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        help="log every git command",
+    )
+    return parser
+
+
+def configure_logging(verbose: bool) -> None:
+    """Apply the requested logging level."""
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.WARNING,
+        format="%(message)s",
+        force=True,
+    )
+
+
+def print_plan(
+    source: Commit,
+    target: Commit,
+    parent: Commit | None,
+    between: Sequence[Commit],
+    backup: str,
+) -> None:
+    """Print what will be rewritten."""
+    print(f"Absorb {source.short} {source.subject}")
+    print(f"  into {target.short} {target.subject}")
+    if parent is None:
+        print("New parent: (none; new root commit)")
+    else:
+        print(f"New parent: {parent.short} {parent.subject}")
+    if between:
+        print(f"Also absorbing {len(between)} commit(s):")
+        for commit in between:
+            print(f"  {commit.short} {commit.subject}")
+    if backup:
+        print(f"Backup branch: {backup}")
+    else:
+        print("Backup branch: none (--no-backup)")
+
+
+def confirm() -> bool:
+    """Ask before rewriting history."""
+    if not sys.stdin.isatty():
+        raise AbsorbError(
+            "refusing to rewrite history without --yes when stdin is not a terminal"
+        )
+    try:
+        answer = input("Proceed? [y/N] ")
+    except EOFError:
+        return False
+    return answer.strip().lower() in {"y", "yes"}
+
+
+def create_commit(target: Commit, parent_sha: str | None) -> str:
+    """Create a commit with TARGET's tree and metadata and SOURCE's parent."""
+    env = os.environ.copy()
+    env["GIT_AUTHOR_NAME"] = target.author_name
+    env["GIT_AUTHOR_EMAIL"] = target.author_email
+    env["GIT_AUTHOR_DATE"] = target.author_date
+
+    args: list[str] = ["commit-tree", target.tree]
+    if parent_sha is not None:
+        args.extend(["-p", parent_sha])
+    args.extend(["-F", "-"])
+
+    result = git(args, input_text=target.message, env=env)
+    new_sha = result.stdout.strip()
+    if not new_sha:
+        raise AbsorbError("git commit-tree produced no commit")
+    return new_sha
+
+
+def verify_commit(new_sha: str, target: Commit, parent_sha: str | None) -> None:
+    """Verify the new commit before leaving the branch on it."""
+    if resolve("HEAD") != new_sha:
+        raise AbsorbError("HEAD did not move to the new commit")
+
+    tree = git(["rev-parse", f"{new_sha}^{{tree}}"]).stdout.strip()
+    if tree != target.tree:
+        raise AbsorbError("new commit tree does not match the target tree")
+
+    if parent_sha is not None:
+        actual_parent = git(["rev-parse", f"{new_sha}^"]).stdout.strip()
+        if actual_parent != parent_sha:
+            raise AbsorbError("new commit parent does not match the source parent")
+    else:
+        parents = git(["rev-list", "--parents", "-n", "1", new_sha]).stdout.split()
+        if len(parents) != 1:
+            raise AbsorbError("new root commit unexpectedly has a parent")
+
+
+def absorb(args: argparse.Namespace) -> int:
+    """Perform the requested rewrite."""
+    ensure_repo()
+    source = commit_metadata(args.source)
+    target = commit_metadata(args.target)
+
+    if source.sha == target.sha:
+        raise AbsorbError(f"source and target are the same commit: {source.short}")
+    if len(source.parents) > 1:
+        raise AbsorbError(
+            f"source {source.short} is a merge commit; refusing to absorb it"
+        )
+    if len(target.parents) > 1:
+        raise AbsorbError(
+            f"target {target.short} is a merge commit; refusing to rewrite it"
+        )
+    if not is_ancestor(source.sha, target.sha):
+        raise AbsorbError(
+            f"source {source.short} is not an ancestor of target {target.short}"
+        )
+
+    head = resolve("HEAD")
+    if target.sha != head:
+        raise AbsorbError(
+            f"target {target.short} is not HEAD; "
+            f"check out the branch whose tip is {target.short} and retry"
+        )
+    if source.sha not in first_parent_chain(target.sha):
+        raise AbsorbError(
+            f"source {source.short} is not on the first-parent history of "
+            f"target {target.short}"
+        )
+
+    parent_sha = source.parents[0] if source.parents else None
+    direct = bool(target.parents) and target.parents[0] == source.sha
+    if not direct and not args.include_between:
+        raise AbsorbError(
+            "source is not the direct parent of target; "
+            "pass --include-between to absorb the commits in between"
+        )
+
+    ensure_clean()
+
+    parent = commit_metadata(parent_sha) if parent_sha is not None else None
+    between: list[Commit] = []
+    if args.include_between and not direct:
+        between_shas = git(
+            [
+                "rev-list",
+                "--first-parent",
+                "--reverse",
+                f"{source.sha}..{target.sha}^",
+            ]
+        ).stdout.split()
+        between = [commit_metadata(sha) for sha in between_shas]
+
+    backup = "" if args.no_backup else backup_branch_name(source.sha)
+    print_plan(source, target, parent, between, backup)
+
+    if args.dry_run:
+        print("Dry run; no changes made.")
+        return 0
+
+    if not args.yes and not confirm():
+        print("Aborted.")
+        return 1
+
+    if backup:
+        git(["branch", backup, head])
+
+    new_sha = create_commit(target, parent_sha)
+    try:
+        git(
+            [
+                "update-ref",
+                "-m",
+                f"git absorb: absorb {source.short} into {target.short}",
+                "HEAD",
+                new_sha,
+                head,
+            ]
+        )
+        verify_commit(new_sha, target, parent_sha)
+    except AbsorbError:
+        if resolve("HEAD") == new_sha:
+            git(
+                [
+                    "update-ref",
+                    "-m",
+                    "git absorb: rollback",
+                    "HEAD",
+                    head,
+                    new_sha,
+                ]
+            )
+        raise
+
+    print(f"Created {new_sha[:7]} {target.subject}")
+    if backup:
+        print(f"Backup: {backup}")
+        print(f"Undo: git reset --soft {backup}")
+    else:
+        print(f"Undo: git reset --soft {head}")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the command-line interface."""
+    args = build_parser().parse_args(argv)
+    configure_logging(args.verbose)
+    try:
+        return absorb(args)
+    except AbsorbError as exc:
+        print(f"{PROG}: error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
