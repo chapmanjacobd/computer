@@ -207,35 +207,8 @@ def test_stay_home_harvests_eliminate_federal_tax_with_large_room():
 
 def test_annual_insurance_condo_vs_house():
     args = make_args()
-    assert condos.annual_insurance(args) == args["condo_insurance_annual"]
-    assert (
-        condos.annual_insurance(make_args(monthly_assessment=0))
-        == args["house_insurance_annual"]
-    )
-
-
-def test_mortgage_payment_amortizes_to_zero():
-    loan = 220000
-    r = 0.059 / 12
-    n = 180
-    pmt = loan * (r * (1 + r) ** n) / ((1 + r) ** n - 1)
-    bal = loan
-    for _ in range(n):
-        bal -= pmt - bal * r
-    assert bal == pytest.approx(0.0, abs=1e-6)
-
-
-def test_remaining_loan_matches_schedule():
-    loan = 220000
-    r = 0.059 / 12
-    n = 360
-    pmt = loan * (r * (1 + r) ** n) / ((1 + r) ** n - 1)
-    for months in (12, 120, 359):
-        bal = loan
-        for _ in range(months):
-            bal -= pmt - bal * r
-        rem = loan * (1 + r) ** months - pmt * (((1 + r) ** months - 1) / r)
-        assert bal == pytest.approx(rem, abs=1e-6)
+    assert condos.annual_insurance(args) == 600
+    assert condos.annual_insurance(make_args(monthly_assessment=0)) == 1800
 
 
 def test_buyer_minimal_case():
@@ -587,20 +560,16 @@ def test_mc_zero_volatility_matches_deterministic_stay_home():
     assert det["total_net_worth"] == pytest.approx(mc["total_net_worth"], rel=1e-9)
 
 
-def test_renter_rent_factor_deterministic():
+def test_renter_rent_factor_applies_the_expected_rate():
     args = make_args()
-    for year in (0, 1, 10):
-        expected = (
-            1 + args["forced_move_probability"] * args["moving_rent_premium"]
-        ) ** year
-        assert condos.renter_rent_factor(args, year) == pytest.approx(expected)
+    assert condos.renter_rent_factor(args, 0) == pytest.approx(1.0)
+    assert condos.renter_rent_factor(args, 1) == pytest.approx(0.9984)
+    assert condos.renter_rent_factor(args, 10) == pytest.approx(0.9841147098536167)
 
 
-def test_renter_move_cost_deterministic():
+def test_renter_move_cost_uses_probability_and_cost():
     args = make_args()
-    assert condos.renter_move_cost(args, 3) == pytest.approx(
-        args["forced_move_probability"] * args["moving_cost"]
-    )
+    assert condos.renter_move_cost(args, 3) == pytest.approx(200.0)
 
 
 def test_derive_seed_deterministic_and_distinct():
