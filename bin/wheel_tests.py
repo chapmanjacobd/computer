@@ -1,6 +1,7 @@
 #!/usr/bin/env pytest
 """Tests for wheel.py."""
 
+import errno
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,11 +27,19 @@ class FakeSink:
 
 
 class FakeDevice:
-    def __init__(self, name="Fake Mouse", phys="usb-fake/input0", path="/dev/input/event99", caps=None):
+    def __init__(
+        self,
+        name="Fake Mouse",
+        phys="usb-fake/input0",
+        path="/dev/input/event99",
+        caps=None,
+    ):
         self.name = name
         self.phys = phys
         self.path = path
-        self.info = SimpleNamespace(vendor=0x1234, product=0x5678, bustype=0x3, version=0x111)
+        self.info = SimpleNamespace(
+            vendor=0x1234, product=0x5678, bustype=0x3, version=0x111
+        )
         self._caps = caps if caps is not None else {}
 
     def capabilities(self, absinfo=False):
@@ -43,7 +52,9 @@ def ev(type, code, value):
 
 def make(remap_sides=False, has_hi_res=False):
     sink = FakeSink()
-    return wheel.WheelRemapper(sink, remap_sides=remap_sides, has_hi_res=has_hi_res), sink
+    return wheel.WheelRemapper(
+        sink, remap_sides=remap_sides, has_hi_res=has_hi_res
+    ), sink
 
 
 def keys(sink):
@@ -277,3 +288,267 @@ def test_select_mouse_rejects_unknown_name():
 def test_select_mouse_with_no_mice():
     with pytest.raises(LookupError):
         wheel.select_mouse([], "1")
+
+
+class ManagedFakeDevice(FakeDevice):
+    def __init__(self, *args, read_events=None, read_error=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.closed = 0
+        self.read_events = read_events or []
+        self.read_error = read_error
+
+    def close(self):
+        self.closed += 1
+
+    def grab_context(self):
+        import contextlib
+
+        return contextlib.nullcontext()
+
+    def read_loop(self):
+        if self.read_error is not None:
+            raise self.read_error
+        yield from self.read_events
+
+
+class FakeUI:
+    def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+        self.events = []
+        self.entered = 0
+        self.exited = 0
+
+    def __enter__(self):
+        self.entered += 1
+        return self
+
+    def __exit__(self, *args):
+        self.exited += 1
+
+    def write(self, type, code, value):
+        self.events.append((type, code, value))
+
+    def syn(self):
+        self.events.append(("syn",))
+
+
+def test_get_mice_filters_virtual_and_non_wheel_devices(monkeypatch):
+    wheels = FakeDevice(name="wheel", path="/a", caps={e.EV_REL: [e.REL_WHEEL]})
+    hires = FakeDevice(name="hires", path="/b", caps={e.EV_REL: [e.REL_WHEEL_HI_RES]})
+    virtual = FakeDevice(name="virtual", path="/c", phys=wheel.VIRTUAL_PHYS)
+    plain = FakeDevice(name="plain", path="/d", caps={e.EV_REL: [e.REL_X]})
+    devices = {"/a": wheels, "/b": hires, "/c": virtual, "/d": plain}
+
+    class CloseTracking(FakeDevice):
+        def close(self):
+            self.closed = getattr(self, "closed", 0) + 1
+
+    virtual.__class__ = CloseTracking
+    plain.__class__ = CloseTracking
+
+    def open_device(path):
+        if path == "/e":
+            raise wheel.evdev.EvdevError("permission denied")
+        return devices[path]
+
+    monkeypatch.setattr(
+        wheel.evdev, "list_devices", lambda: ["/a", "/b", "/c", "/d", "/e"]
+    )
+    monkeypatch.setattr(wheel.evdev, "InputDevice", open_device)
+
+    assert wheel.get_mice() == [wheels, hires]
+    assert virtual.closed == 1
+    assert plain.closed == 1
+
+
+def test_select_mouse_defaults_to_only_mouse():
+    only = FakeDevice(name="only")
+    assert wheel.select_mouse([only], None) is only
+
+    with pytest.raises(LookupError, match="Multiple mice"):
+        wheel.select_mouse([FakeDevice(name="a"), FakeDevice(name="b")], None)
+
+
+def test_create_uinput_preserves_identity(monkeypatch):
+    created = []
+
+    def fake_uinput(capabilities, **kwargs):
+        created.append((capabilities, kwargs))
+        return FakeUI()
+
+    monkeypatch.setattr(wheel, "UInput", fake_uinput)
+    device = FakeDevice(name="Mouse", caps={e.EV_REL: [e.REL_WHEEL]})
+    wheel.create_uinput(device)
+    capabilities, kwargs = created[0]
+    assert set(capabilities[e.EV_KEY]) == set(wheel.SYNTHESIZED_KEYS)
+    assert kwargs == {
+        "name": "Mouse",
+        "phys": wheel.VIRTUAL_PHYS,
+        "vendor": device.info.vendor,
+        "product": device.info.product,
+        "bustype": device.info.bustype,
+        "version": device.info.version,
+    }
+
+
+def test_right_wheel_hi_res_accumulates_negative_detents():
+    remapper, sink = make(has_hi_res=True)
+    remapper.feed(ev(e.EV_KEY, e.BTN_RIGHT, 1))
+    remapper.feed(ev(e.EV_REL, e.REL_WHEEL_HI_RES, -120))
+
+    assert keys(sink) == [
+        (e.EV_KEY, e.KEY_PAGEDOWN, 1),
+        (e.EV_KEY, e.KEY_PAGEDOWN, 0),
+    ]
+    assert remapper.hi_res_accum == 0
+
+
+def test_right_wheel_hi_res_partial_negative_is_kept():
+    remapper, sink = make(has_hi_res=True)
+    remapper.feed(ev(e.EV_KEY, e.BTN_RIGHT, 1))
+    remapper.feed(ev(e.EV_REL, e.REL_WHEEL_HI_RES, -60))
+
+    assert keys(sink) == []
+    assert remapper.hi_res_accum == -60
+
+
+def test_wait_for_device_reopens_by_path(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(wheel.time, "sleep", lambda delay: sleeps.append(delay))
+
+    other = ManagedFakeDevice(name="other", path="/other", phys="usb-other/input0")
+    replacement = ManagedFakeDevice(name="replacement", path="/old")
+    responses = iter([[other], [replacement]])
+    monkeypatch.setattr(wheel, "get_mice", lambda: next(responses))
+
+    old = ManagedFakeDevice(name="old", path="/old")
+    assert wheel.wait_for_device(old, delay=0.25) is replacement
+    assert sleeps == [0.25, 0.25]
+    assert other.closed == 1
+
+
+def test_wait_for_device_reopens_by_phys(monkeypatch):
+    monkeypatch.setattr(wheel.time, "sleep", lambda delay: None)
+    replacement = ManagedFakeDevice(name="replacement", path="/new", phys="usb-x")
+    monkeypatch.setattr(wheel, "get_mice", lambda: [replacement])
+
+    old = ManagedFakeDevice(name="old", path="/gone", phys="usb-x")
+    assert wheel.wait_for_device(old) is replacement
+
+
+def test_run_reports_uinput_failure(monkeypatch, capsys):
+    def fail(device):
+        raise OSError("no uinput")
+
+    monkeypatch.setattr(wheel, "create_uinput", fail)
+    assert wheel.run(ManagedFakeDevice(), remap_sides=False) == 1
+    assert "Cannot create virtual input device" in capsys.readouterr().err
+
+
+def test_run_reports_ebusy(monkeypatch, capsys):
+    ui = FakeUI()
+    monkeypatch.setattr(wheel, "create_uinput", lambda device: ui)
+    device = ManagedFakeDevice(name="Mouse", read_error=OSError(errno.EBUSY, "busy"))
+    assert wheel.run(device, remap_sides=False) == 1
+    assert ui.entered == 1
+    assert ui.exited == 1
+    assert "Could not grab Mouse" in capsys.readouterr().err
+
+
+def test_run_reconnects_after_disconnect(monkeypatch, capsys):
+    ui = FakeUI()
+    monkeypatch.setattr(wheel, "create_uinput", lambda device: ui)
+
+    first = ManagedFakeDevice(
+        name="Mouse", path="/one", read_error=OSError(errno.ENODEV, "gone")
+    )
+    second = ManagedFakeDevice(name="Mouse", path="/two")
+    monkeypatch.setattr(wheel, "wait_for_device", lambda old: second)
+
+    def read_loop():
+        raise KeyboardInterrupt
+
+    second.read_loop = read_loop
+    with pytest.raises(KeyboardInterrupt):
+        wheel.run(first, remap_sides=False)
+    assert first.closed == 1
+    captured = capsys.readouterr()
+    assert "Mouse disconnected" in captured.err
+    assert "Reconnected to Mouse (/two)" in captured.out
+
+
+def test_run_swallows_close_errors(monkeypatch):
+    ui = FakeUI()
+    monkeypatch.setattr(wheel, "create_uinput", lambda device: ui)
+
+    class BadClose(ManagedFakeDevice):
+        def close(self):
+            raise OSError("already closed")
+
+    first = BadClose(name="Mouse", read_error=OSError(errno.ENODEV, "gone"))
+    second = ManagedFakeDevice(name="Mouse", path="/two")
+
+    def read_loop():
+        raise KeyboardInterrupt
+
+    second.read_loop = read_loop
+    monkeypatch.setattr(wheel, "wait_for_device", lambda old: second)
+    with pytest.raises(KeyboardInterrupt):
+        wheel.run(first, remap_sides=False)
+
+
+def test_main_lists_mice(monkeypatch, capsys):
+    monkeypatch.setattr(wheel, "get_mice", list)
+    assert wheel.main([]) == 1
+    assert "No mouse wheels found" in capsys.readouterr().err
+
+    mice = [FakeDevice(name="Mouse A", path="/dev/input/event1")]
+    monkeypatch.setattr(wheel, "get_mice", lambda: mice)
+    assert wheel.main([]) == 0
+    output = capsys.readouterr().out
+    assert "Available mice:" in output
+    assert "1: Mouse A (path: /dev/input/event1)" in output
+
+
+def test_main_opens_explicit_device(monkeypatch, capsys):
+    device = FakeDevice(name="Mouse", path="/dev/input/event5")
+    monkeypatch.setattr(wheel.evdev, "InputDevice", lambda path: device)
+    monkeypatch.setattr(wheel, "get_mice", lambda: [device])
+    calls = []
+    monkeypatch.setattr(
+        wheel, "run", lambda dev, remap: calls.append((dev, remap)) or 0
+    )
+
+    assert wheel.main(["/dev/input/event5", "--remap-sides"]) == 0
+    assert calls == [(device, True)]
+    assert "Listening for events on Mouse" in capsys.readouterr().out
+
+
+def test_main_falls_back_to_selection(monkeypatch, capsys):
+    def missing(path):
+        raise OSError("not a device")
+
+    monkeypatch.setattr(wheel.evdev, "InputDevice", missing)
+    monkeypatch.setattr(wheel, "get_mice", list)
+
+    assert wheel.main(["/dev/input/event5"]) == 1
+    assert "No mouse wheels found!" in capsys.readouterr().err
+
+    selected = FakeDevice(name="Logitech", path="/dev/input/event9")
+    monkeypatch.setattr(wheel, "get_mice", lambda: [selected])
+    monkeypatch.setattr(wheel, "run", lambda dev, remap: 0)
+    assert wheel.main(["Logitech"]) == 0
+    assert "Listening for events on Logitech" in capsys.readouterr().out
+
+
+def test_main_handles_keyboard_interrupt(monkeypatch):
+    device = FakeDevice(name="Mouse", path="/dev/input/event5")
+    monkeypatch.setattr(wheel.evdev, "InputDevice", lambda path: device)
+    monkeypatch.setattr(wheel, "get_mice", lambda: [device])
+
+    def interrupted(dev, remap):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(wheel, "run", interrupted)
+    assert wheel.main(["/dev/input/event5"]) == 0

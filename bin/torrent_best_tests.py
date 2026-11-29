@@ -1,0 +1,1873 @@
+#!/usr/bin/env pytest
+
+import importlib.util
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import ClassVar
+
+import pytest
+from bs4 import BeautifulSoup
+from library.data.http_errors import (
+    HTTPTooManyRequestsError,
+    RecoverableError,
+    UnrecoverableError,
+)
+
+FIXTURES = Path(__file__).with_name("torrent.best.fixtures")
+MODULE_PATH = Path(__file__).with_name("torrent.best.py")
+
+spec = importlib.util.spec_from_file_location("torrent_best", MODULE_PATH)
+torrent_best = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(torrent_best)
+
+
+def read_fixture(name):
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def soup_for(name):
+    return BeautifulSoup(read_fixture(name), "html.parser")
+
+
+def make_row(
+    *,
+    title,
+    age="1 month",
+    size="1 GB",
+    seeders=1,
+    leechers=0,
+    completed=0,
+    audio=("tr",),
+    subtitles=("gb",),
+    free=False,
+    href=None,
+):
+    href = href or f"https://example.com/torrent/1-{title.replace(' ', '-').lower()}"
+
+    def flags(codes):
+        return "&nbsp;".join(
+            f'<a title="{title}"><i class="fa flag-icon flag-icon-{code}"></i></a>'
+            for code in codes
+        )
+
+    star = '<i class="fa fa-star text-gold"></i>' if free else ""
+    return f"""
+    <tr>
+        <td><i class="fa fa-film torrent-icon"></i></td>
+        <td>
+            <div class="torrent-file">
+                <a href="{href}" class="torrent-filename">{title}</a>
+                <div class="badge-extra"><strong>Audio:</strong> {flags(audio)}</div>
+                <div class="badge-extra"><strong>Sub:</strong> {flags(subtitles)}</div>
+                {star}
+            </div>
+        </td>
+        <td><a href="https://example.com/download/torrent/1.torrent" class="torrent-download-icon"></a></td>
+        <td>{age}</td>
+        <td>{size}</td>
+        <td>{seeders}</td>
+        <td>{leechers}</td>
+        <td>{completed}</td>
+    </tr>
+    """
+
+
+def make_table(*rows):
+    return BeautifulSoup(
+        f"""
+        <table>
+            <thead>
+                <tr>
+                    <th>Type</th>
+                    <th class="torrents-filename">Name</th>
+                    <th>Download</th>
+                    <th>Age</th>
+                    <th>Size</th>
+                    <th>Seeders</th>
+                    <th>Leechers</th>
+                    <th>Completed</th>
+                </tr>
+            </thead>
+            <tbody>{"".join(rows)}</tbody>
+        </table>
+        """,
+        "html.parser",
+    )
+
+
+def torrent_page(subtitle_rows=""):
+    return BeautifulSoup(
+        f"""
+        <table>
+            <tbody>
+                <tr><td><strong>Title</strong></td><td>Night of the Living Dead 1968 1080p BluRay</td></tr>
+                <tr>
+                    <td><strong>Download</strong></td>
+                    <td><a class="btn btn-primary" href="https://example.com/download/torrent/99.night.of.the.living.dead.1968.torrent">Download Torrent</a></td>
+                </tr>
+                <tr>
+                    <td><strong>Subtitles</strong></td>
+                    <td>
+                        <table>
+                            <thead>
+                                <tr><th>Language</th><th>Download</th><th>Size</th><th>Downloads</th><th>Uploaded</th></tr>
+                            </thead>
+                            <tbody>{subtitle_rows}</tbody>
+                        </table>
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+        """,
+        "html.parser",
+    )
+
+
+def subtitle_row(code, name, age, downloads=0, sid=1):
+    return f"""
+    <tr>
+        <td><i class="fa flag-icon flag-icon-{code}"></i> {name}</td>
+        <td><a class="btn" href="https://example.com/download/subtitle/{sid}-{name.lower()}.srt">Download</a></td>
+        <td>10 KB</td>
+        <td>{downloads}</td>
+        <td>{age}</td>
+    </tr>
+    """
+
+
+def test_parse_size_and_age():
+    assert torrent_best.parse_size("4.3 GB") == pytest.approx(4.3 * 1024**3)
+    assert torrent_best.parse_size("82.00 KB") == pytest.approx(82 * 1024)
+    assert torrent_best.parse_size("7.52 GiB") == pytest.approx(7.52 * 1024**3)
+    assert torrent_best.parse_size("garbage") == 0
+
+    assert torrent_best.age_years_from_text("4 months") == pytest.approx(4 * 30 / 365)
+    assert torrent_best.age_years_from_text("3 days 18 hours") == pytest.approx(
+        3.75 / 365
+    )
+    assert torrent_best.age_years_from_text("9 years ago") == pytest.approx(9)
+    assert torrent_best.age_years_from_text("2d ago") == pytest.approx(2 / 365)
+    assert torrent_best.age_years_from_text("3h ago") == pytest.approx(3 / 24 / 365)
+    assert torrent_best.age_years_from_text("1mo ago") == pytest.approx(30 / 365)
+    assert torrent_best.age_years_from_text("2y ago") == pytest.approx(2)
+    assert torrent_best.age_years_from_text("not a date") is None
+
+
+def test_age_years_from_absolute_date():
+    now = datetime(2026, 11, 26, 18, 1, 15)
+
+    assert torrent_best.age_years_from_text(
+        "2026-11-26 16:01:15", now=now
+    ) == pytest.approx(2 / 24 / 365)
+    assert torrent_best.age_years_from_text(
+        "2026-11-25 18:01:15", now=now
+    ) == pytest.approx(1 / 365)
+    assert torrent_best.age_years_from_text("2026-11-2716:01:15", now=now) == 0
+    assert torrent_best.age_years_from_text("not a date", now=now) is None
+
+
+def test_movie_page_picks_1080p_row():
+    candidate = torrent_best.best_torrent_from_soup(
+        soup_for("movie_page.html"),
+        "https://example.com/movie/night-of-the-living-dead-1968",
+    )
+
+    assert candidate is not None
+    assert candidate.title.startswith("Night of the Living Dead 1968 1080p")
+    assert (
+        candidate.url
+        == "https://example.com/torrent/71272-night-of-the-living-dead-1968-1080p-bluray-aac20-x264-public"
+    )
+    assert candidate.seeders == 2
+
+
+def test_seeders_are_required():
+    table = make_table(
+        make_row(
+            title="4K recent free",
+            age="1 day",
+            size="2 GB",
+            seeders=0,
+            subtitles=("gb",),
+            free=True,
+        ),
+        make_row(title="Old seeded 480p", age="10 years", size="700 MB", seeders=1),
+    )
+    candidate = torrent_best.best_torrent_from_soup(table)
+    assert candidate.title == "Old seeded 480p"
+
+
+def test_english_subtitles_break_ties_before_score():
+    table = make_table(
+        make_row(
+            title="No English but great",
+            age="1 day",
+            size="1 GB",
+            seeders=10,
+            completed=500,
+            audio=("tr", "en"),
+            subtitles=("fr", "de", "es"),
+        ),
+        make_row(
+            title="English but mediocre",
+            age="10 years",
+            size="10 GB",
+            seeders=1,
+            completed=0,
+            audio=("tr",),
+            subtitles=("gb",),
+        ),
+    )
+    candidate = torrent_best.best_torrent_from_soup(table)
+    assert candidate.title == "English but mediocre"
+
+
+def test_sort_torrent_rows_matches_comparator():
+    rows = make_table(
+        make_row(title="low", seeders=1, age="10 years", size="20 GB"),
+        make_row(title="high", seeders=8, age="1 day", size="1 GB", completed=100),
+    ).find_all("tr")[1:]
+    columns = torrent_best.DEFAULT_COLUMNS
+    ordered = torrent_best.sort_torrent_rows(rows, columns)
+    assert ordered[0].select_one("a.torrent-filename").get_text(strip=True) == "high"
+
+
+def test_table_without_thead_uses_default_columns():
+    page = BeautifulSoup(
+        f"<table><tbody>{make_row(title='No header table', seeders=3)}</tbody></table>",
+        "html.parser",
+    )
+    candidate = torrent_best.best_torrent_from_soup(page)
+    assert candidate is not None
+    assert candidate.title == "No header table"
+    assert candidate.seeders == 3
+
+
+def test_generic_table_without_site_specific_classes():
+    page = BeautifulSoup(
+        """
+        <table>
+            <thead><tr><th>File</th><th>Age</th><th>Size</th><th>S</th><th>L</th><th>C</th></tr></thead>
+            <tbody>
+                <tr>
+                    <td><a href="https://example.com/torrent/7-generic-movie">Generic Movie 1080p</a></td>
+                    <td>2 days</td><td>2 GB</td><td>5</td><td>0</td><td>100</td>
+                </tr>
+            </tbody>
+        </table>
+        """,
+        "html.parser",
+    )
+    candidate = torrent_best.best_torrent_from_soup(page)
+    assert candidate is not None
+    assert candidate.title == "Generic Movie 1080p"
+    assert candidate.url == "https://example.com/torrent/7-generic-movie"
+    assert candidate.columns["seeders"] == 3
+    assert candidate.columns["completed"] == 5
+
+
+def test_free_download_bonus():
+    page = make_table(
+        make_row(title="plain", seeders=2),
+        make_row(title="free", seeders=2, free=True),
+    )
+    candidate = torrent_best.best_torrent_from_soup(page)
+    assert candidate.title == "free"
+
+
+def test_related_torrents_panel():
+    soup = soup_for("related_torrents_panel.html")
+    candidate = torrent_best.best_torrent_from_soup(
+        soup, "https://example.com/movie/29620-muslum-2018"
+    )
+
+    assert candidate is not None
+    assert candidate.title == "Nosferatu 1922 1080p BluRay DTS H.264-PUBLIC"
+    assert (
+        candidate.url
+        == "https://example.com/torrent/29620-nosferatu-1922-1080p-bluray-dts-h264-public"
+    )
+    assert candidate.columns["seeders"] == 5
+    assert candidate.columns["completed"] == 7
+
+
+def test_detail_link_does_not_require_torrent_path():
+    html = read_fixture("related_torrents_panel.html").replace(
+        "https://example.com/torrent/29620-nosferatu-1922-1080p-bluray-dts-h264-public",
+        "https://example.com/t/29620-nosferatu-1922-1080p-bluray-dts-h264-public",
+    )
+    candidate = torrent_best.best_torrent_from_soup(BeautifulSoup(html, "html.parser"))
+    assert (
+        candidate.url
+        == "https://example.com/t/29620-nosferatu-1922-1080p-bluray-dts-h264-public"
+    )
+
+
+def test_detect_torrent_pages_by_content_not_url():
+    group_url = "https://example.com/torrents.php?id=4937"
+    detail_url = "https://example.com/torrents.php?id=4937&torrentid=502"
+
+    assert not torrent_best.is_torrent_detail_page(soup_for("group_page.html"))
+    assert torrent_best.is_torrent_detail_page(
+        BeautifulSoup(
+            '<html><body><a href="torrents.php?action=download&id=502">DL</a></body></html>',
+            "html.parser",
+        )
+    )
+    assert not torrent_best.is_torrent_url(group_url)
+    assert torrent_best.is_torrent_url(detail_url)
+
+
+def test_gazelle_group_page_table_layout():
+    soup = soup_for("group_page.html")
+    candidate = torrent_best.best_torrent_from_soup(
+        soup, "https://example.com/torrents.php?id=4937"
+    )
+
+    assert candidate is not None
+    assert candidate.title == "Ubuntu 24.04.1 Desktop amd64"
+    assert candidate.url == "https://example.com/torrents.php?id=4937&torrentid=502"
+    assert candidate.seeders == 12
+    assert candidate.columns["size"] == 1
+    assert candidate.columns["completed"] == 2
+    assert candidate.columns["seeders"] == 3
+    assert candidate.columns["leechers"] == 4
+    assert candidate.download_url == (
+        "https://example.com/torrents.php?action=download&id=502&authkey=abc&torrent_pass=xyz"
+    )
+    assert torrent_best.candidate_uses_direct_download(candidate)
+    assert len(torrent_best.table_rows(soup.select_one("table.torrent_table"))) == 4
+
+
+def test_process_gazelle_group_page_uses_action_download(monkeypatch, tmp_path):
+    group_url = "https://example.com/torrents.php?id=4937"
+    pages = {group_url: read_fixture("group_page.html")}
+    downloads = []
+
+    def fake_fetch(args, url):
+        return pages[url]  # any detail-page fetch fails the test with KeyError
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    torrent_best.process_url(args, group_url, state)
+
+    assert downloads == [
+        (
+            "https://example.com/torrents.php?action=download&id=502&authkey=abc&torrent_pass=xyz",
+            "502 Ubuntu 24.04.1 Desktop amd64.torrent",
+        )
+    ]
+    assert state.torrents_downloaded == 1
+    assert state.remaining_torrent_urls == []
+
+
+def test_horror_torrents_are_reported_and_skipped(monkeypatch, tmp_path, capsys):
+    group_url = "https://example.com/torrents.php?id=4937"
+    pages = {group_url: read_fixture("group_page.html")}
+    downloads = []
+
+    def fake_fetch(args, url):
+        return pages[url]
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    handled = torrent_best.process_url(args, group_url, state)
+
+    assert handled is True
+    assert downloads == [
+        (
+            "https://example.com/torrents.php?action=download&id=502&authkey=abc&torrent_pass=xyz",
+            "502 Ubuntu 24.04.1 Desktop amd64.torrent",
+        )
+    ]
+    assert (
+        "Horror: https://example.com/torrents.php?id=4937&torrentid=504"
+        in capsys.readouterr().err
+    )
+    assert state.torrents_downloaded == 1
+
+
+def test_horror_activity_cards_are_reported_and_skipped(capsys):
+    soup = soup_for("group_page_cards.html")
+    candidates = torrent_best.torrent_candidates(
+        soup, "https://example.com/torrents.php?id=4937"
+    )
+
+    assert torrent_best.report_horror_torrents(candidates) == [
+        "https://example.com/torrents.php?id=4937&torrentid=604"
+    ]
+    assert (
+        "Horror: https://example.com/torrents.php?id=4937&torrentid=604"
+        in capsys.readouterr().err
+    )
+    assert torrent_best.best_from_candidates(candidates).url == (
+        "https://example.com/torrents.php?id=4937&torrentid=601"
+    )
+
+
+def test_gazelle_group_page_activity_cards():
+    soup = soup_for("group_page_cards.html")
+    candidate = torrent_best.best_torrent_from_soup(
+        soup, "https://example.com/torrents.php?id=4937"
+    )
+
+    assert candidate is not None
+    assert candidate.title == "Ubuntu 24.04.1 Desktop amd64"
+    assert candidate.url == "https://example.com/torrents.php?id=4937&torrentid=601"
+    assert candidate.seeders == 15
+    assert candidate.download_url == (
+        "https://example.com/torrents.php?action=download&id=601&authkey=abc&torrent_pass=xyz"
+    )
+    assert torrent_best.candidate_uses_direct_download(candidate)
+
+
+def test_process_gazelle_detail_page_names_action_download(monkeypatch, tmp_path):
+    detail_url = "https://example.com/torrents.php?id=4937&torrentid=502"
+    pages = {
+        detail_url: """
+        <html><body>
+            <h1>Ubuntu 24.04.1 Desktop amd64</h1>
+            <a href="torrents.php?action=download&amp;id=502&amp;authkey=abc&amp;torrent_pass=xyz">DL</a>
+        </body></html>
+        """
+    }
+    downloads = []
+
+    def fake_fetch(args, url):
+        return pages[url]
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    torrent_best.process_url(args, detail_url, state)
+
+    assert downloads == [
+        (
+            "https://example.com/torrents.php?action=download&id=502&authkey=abc&torrent_pass=xyz",
+            "502 Ubuntu 24.04.1 Desktop amd64.torrent",
+        )
+    ]
+    assert state.torrents_downloaded == 1
+
+
+def test_parse_action_download_link_prefers_current_torrent():
+    page = BeautifulSoup(
+        """
+        <html><body>
+            <h1>Ubuntu 24.04.1 Desktop amd64</h1>
+            <a href="torrents.php?action=download&amp;id=501">DL 501</a>
+            <a href="torrents.php?action=download&amp;id=502">DL 502</a>
+        </body></html>
+        """,
+        "html.parser",
+    )
+    details = torrent_best.parse_torrent_page(
+        page,
+        "https://example.com/torrents.php?id=4937&torrentid=502",
+    )
+
+    assert details.title == "Ubuntu 24.04.1 Desktop amd64"
+    assert (
+        details.download_url
+        == "https://example.com/torrents.php?action=download&id=502"
+    )
+
+
+def test_torrent_page_without_downloadable_subtitle():
+    details = torrent_best.parse_torrent_page(soup_for("torrent_no_subtitle.html"))
+
+    assert details.title == "Ubuntu 24.04.1 Desktop amd64"
+    assert details.download_url.endswith(
+        "/download/torrent/54104.ubuntu.24.04.1.desktop.amd64.torrent"
+    )
+    assert details.subtitle_url is None
+    assert details.is_english_subtitle is False
+
+
+def test_torrent_page_with_downloadable_subtitle():
+    details = torrent_best.parse_torrent_page(soup_for("torrent_with_subtitle.html"))
+
+    assert details.title == "Metropolis 1927 720p BluRay AAC H.264"
+    assert details.download_url.endswith(
+        "/download/torrent/17357.metropolis.1927.720p.bluray.aac.h.264.torrent"
+    )
+    assert details.subtitle_url.endswith(
+        "/download/subtitle/16103-metropolis-1927-720p-bluray-aac-h264-english-subtitle.srt"
+    )
+    assert details.subtitle_age_years == pytest.approx(9)
+
+
+def test_newest_english_subtitle_wins():
+    page = torrent_page(
+        subtitle_row("gb", "English", "8 years ago", downloads=100, sid=1)
+        + subtitle_row("fr", "French", "1 day ago", downloads=999, sid=2)
+        + subtitle_row("gb", "English", "2 months ago", downloads=2, sid=3)
+    )
+    details = torrent_best.parse_torrent_page(page)
+
+    assert details.subtitle_url.endswith("/download/subtitle/3-english.srt")
+    assert details.subtitle_age_years == pytest.approx(2 * 30 / 365)
+
+
+def test_process_url_selects_then_downloads_torrent_and_subtitle(monkeypatch, tmp_path):
+    pages = {
+        "https://example.com/movie/night-of-the-living-dead-1968": read_fixture(
+            "movie_page.html"
+        ),
+        "https://example.com/torrent/71272-night-of-the-living-dead-1968-1080p-bluray-aac20-x264-public": read_fixture(
+            "torrent_with_subtitle.html"
+        ),
+    }
+    downloaded = []
+
+    monkeypatch.setattr(torrent_best, "fetch_html", lambda args, url: pages[url])
+    monkeypatch.setattr(
+        torrent_best,
+        "download_file",
+        lambda args, url, output_name=None: (
+            downloaded.append(url)
+            or str(tmp_path / torrent_best.filename_from_url(url))
+        ),
+    )
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    torrent_best.process_url(
+        args, "https://example.com/movie/night-of-the-living-dead-1968", state
+    )
+
+    assert downloaded == [
+        "https://example.com/download/torrent/17357.metropolis.1927.720p.bluray.aac.h.264.torrent",
+        "https://example.com/download/subtitle/16103-metropolis-1927-720p-bluray-aac-h264-english-subtitle.srt",
+    ]
+    assert state.torrents_downloaded == 1
+
+
+def test_print_download_summary(capsys):
+    torrent_best.print_download_summary(torrent_best.RunState(torrents_downloaded=4))
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "Total .torrent files downloaded: 4\n"
+
+
+def test_iso_page_selects_and_extracts_direct_download():
+    candidate = torrent_best.best_torrent_from_soup(
+        soup_for("iso_page.html"),
+        "https://example.com/isos/12372",
+    )
+
+    assert candidate is not None
+    assert candidate.url == "https://example.com/torrents/33910"
+    assert candidate.download_url == "https://example.com/torrents/33910/download"
+    assert candidate.title == "Ubuntu 24.04.1 Desktop amd64"
+    assert candidate.columns["size"] == 2
+    assert candidate.columns["seeders"] == 3
+    assert candidate.columns["completed"] == 5
+    assert candidate.columns["age"] == 6
+    assert torrent_best.candidate_uses_direct_download(candidate)
+
+
+def test_process_iso_page_uses_download_link_without_torrents_page(
+    monkeypatch, tmp_path
+):
+    iso_url = "https://example.com/isos/12372"
+    pages = {iso_url: read_fixture("iso_page.html")}
+    downloads = []
+
+    def fake_fetch(args, url):
+        return pages[url]  # any /torrents/ fetch fails the test with KeyError
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    torrent_best.process_url(args, iso_url, state)
+
+    assert downloads == [
+        (
+            "https://example.com/torrents/33910/download",
+            "33910 Ubuntu 24.04.1 Desktop amd64.torrent",
+        )
+    ]
+    assert state.torrents_downloaded == 1
+    assert state.remaining_torrent_urls == []
+
+
+def test_grouped_similar_torrents_table():
+    soup = soup_for("similar_torrents_grouped.html")
+    base_url = "https://example.com/movies/m-other-1999"
+    tables = torrent_best.find_torrent_tables(soup)
+
+    assert len(tables) == 1
+    assert len(torrent_best.table_rows(tables[0])) == 3
+
+    candidates = torrent_best.torrent_candidates(soup, base_url)
+    assert len(candidates) == 3
+    by_id = {
+        torrent_best.torrent_id_from_url(candidate.url): candidate
+        for candidate in candidates
+    }
+
+    full_disc = by_id["29726"]
+    assert full_disc.title == "M/OTHER 1999 576p FRA DVD PAL DD 2.0 DIY-ADC"
+    assert full_disc.columns["size"] == ".torrent-search--grouped__size"
+    assert torrent_best.get_size_mb(full_disc.row, full_disc.columns) == pytest.approx(
+        7.52 * 1024
+    )
+    assert torrent_best.get_seeders(full_disc.row, full_disc.columns) == 4
+    assert torrent_best.get_completed(full_disc.row, full_disc.columns) == 3
+    assert torrent_best.get_age_years(
+        full_disc.row, full_disc.columns
+    ) == pytest.approx(2 / 365)
+    assert full_disc.download_url == "https://example.com/torrents/download/29726"
+    assert torrent_best.candidate_uses_direct_download(full_disc)
+    assert torrent_best.get_resolution_rank(full_disc.row) == 10
+    assert (
+        torrent_best.get_resolution_rank(by_id["29727"].row) == 10
+    )  # inherits its tbody type
+
+    assert by_id["14960"].seeders == 5
+    assert by_id["14960"].download_url == "https://example.com/torrents/download/14960"
+    assert (
+        torrent_best.best_torrent_from_soup(soup, base_url).url
+        == "https://example.com/torrents/14960"
+    )
+
+
+def test_unit3d_similar_list_candidates():
+    soup = soup_for("unit3d_similar_list.html")
+    base_url = "https://example.com/torrents/similar/1.12345"
+
+    assert not torrent_best.is_torrent_detail_page(soup)
+    assert torrent_best.is_listing_url(base_url)
+
+    candidates = torrent_best.torrent_candidates(soup, base_url)
+    assert len(candidates) == 5
+    by_id = {
+        torrent_best.torrent_id_from_url(candidate.url): candidate
+        for candidate in candidates
+    }
+
+    freeleech = by_id["299261"]
+    assert (
+        freeleech.title
+        == "REPACK 2160p AMZN WEB-DL DD+ 5.1 Atmos DV HDR10+ H.265-CHORTLE"
+    )
+    assert freeleech.url == "https://example.com/torrents/299261"
+    assert freeleech.download_url == "https://example.com/torrents/download/299261"
+    assert torrent_best.candidate_uses_direct_download(freeleech)
+    assert torrent_best.get_seeders(freeleech.row, freeleech.columns) == 124
+    assert torrent_best.get_completed(freeleech.row, freeleech.columns) == 64
+    assert torrent_best.get_size_mb(freeleech.row, freeleech.columns) == pytest.approx(
+        18.86 * 1024
+    )
+    assert torrent_best.get_age_years(
+        freeleech.row, freeleech.columns
+    ) == pytest.approx(2 / 365)
+    assert torrent_best.has_free_download(freeleech.row)
+    assert not torrent_best.has_free_download(by_id["299336"].row)
+
+    assert torrent_best.get_resolution_rank(by_id["299900"].row) == 10
+
+    best = torrent_best.best_torrent_from_soup(soup, base_url)
+    assert best.url == "https://example.com/torrents/299267"
+    assert best.seeders == 266
+
+
+def test_detail_page_with_similar_rows_stays_detail():
+    html = read_fixture("torrent_with_subtitle.html") + read_fixture(
+        "unit3d_similar_list.html"
+    )
+    soup = BeautifulSoup(html, "html.parser")
+
+    assert torrent_best.is_torrent_detail_page(soup)
+
+
+def test_unit3d_browse_table_candidates():
+    soup = soup_for("unit3d_browse_table.html")
+    base_url = "https://example.com/torrents/browse/index/query/Test%25202099"
+
+    assert not torrent_best.is_torrent_detail_page(soup)
+    tables = torrent_best.find_torrent_tables(soup)
+    assert len(tables) == 1
+    assert len(torrent_best.table_rows(tables[0])) == 3
+
+    candidates = torrent_best.torrent_candidates(soup, base_url)
+    assert len(candidates) == 3
+    by_id = {
+        torrent_best.torrent_id_from_url(candidate.url): candidate
+        for candidate in candidates
+    }
+
+    # The first header spans three columns, so the td-* classes must win over
+    # header indexes or every column would be shifted.
+    first = by_id["241889082"]
+    assert first.columns == torrent_best.UNIT3D_TORRENTS_COLUMNS
+    assert first.title == "Test 2099 S01 1080p WEBRip 10Bit DDP5 1 H265-d3g"
+    assert first.url == "https://example.com/torrent/241889082"
+    assert first.download_url == (
+        "https://example.com/download/241889082/"
+        "Test.2099.S01.1080p.WEBRip.10Bit.DDP5.1.H265-d3g.torrent"
+    )
+    assert torrent_best.candidate_uses_direct_download(first)
+    assert torrent_best.get_size_mb(first.row, first.columns) == pytest.approx(
+        14.8 * 1024
+    )
+    assert torrent_best.get_seeders(first.row, first.columns) == 91
+    assert torrent_best.get_completed(first.row, first.columns) == 195
+    assert torrent_best.get_age_years(first.row, first.columns) > 0
+    assert torrent_best.has_free_download(first.row)
+
+    second = by_id["241889051"]
+    assert (
+        second.title
+        == "Test 2099 S01 NORDiC 2160p SDR WEB-DL DDP5 1 Atmos H 265-NorTekst"
+    )
+    assert torrent_best.get_size_mb(second.row, second.columns) == pytest.approx(
+        46.5 * 1024
+    )
+    assert torrent_best.get_seeders(second.row, second.columns) == 47
+    assert torrent_best.get_completed(second.row, second.columns) == 116
+    assert torrent_best.get_resolution_rank(second.row) == 9
+
+    third = by_id["241888528"]
+    assert torrent_best.get_size_mb(third.row, third.columns) == pytest.approx(
+        13.3 * 1024
+    )
+    assert torrent_best.get_seeders(third.row, third.columns) == 106
+    assert torrent_best.get_completed(third.row, third.columns) == 228
+    assert torrent_best.get_resolution_rank(third.row) == 0.1
+
+    best = torrent_best.best_torrent_from_soup(soup, base_url)
+    assert best.url == "https://example.com/torrent/241888528"
+    assert best.seeders == 106
+
+
+def test_process_unit3d_browse_table_downloads_directly(monkeypatch, tmp_path):
+    listing_url = "https://example.com/torrents/browse/index/query/Test%25202099"
+    pages = {listing_url: read_fixture("unit3d_browse_table.html")}
+    downloads = []
+
+    def fake_fetch(args, url):
+        assert url == listing_url  # the selected /torrent/ page should not be fetched
+        return pages[url]
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    torrent_best.process_url(args, listing_url, state)
+
+    assert downloads == [
+        (
+            (
+                "https://example.com/download/241888528/"
+                "Test.2099.S01.720p.AMZN.WEB-DL.DDP5.1.Atmos.H.264-FLUX.torrent"
+            ),
+            "241888528 Test 2099 S01 720p AMZN WEB-DL DDP5 1 Atmos H 264-FLUX.torrent",
+        )
+    ]
+    assert state.torrents_downloaded == 1
+    assert state.remaining_torrent_urls == []
+
+
+def test_process_unit3d_similar_list_downloads_directly(monkeypatch, tmp_path):
+    listing_url = "https://example.com/torrents/similar/1.12345"
+    pages = {listing_url: read_fixture("unit3d_similar_list.html")}
+    downloads = []
+
+    def fake_fetch(args, url):
+        assert url == listing_url  # the selected /torrents/ page should not be fetched
+        return pages[url]
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    torrent_best.process_url(args, listing_url, state)
+
+    assert downloads == [
+        (
+            "https://example.com/torrents/download/299267",
+            "299267 REPACK2 1080p AMZN WEB-DL DD+ 5.1 Atmos H.264-CHORTLE.torrent",
+        )
+    ]
+    assert state.torrents_downloaded == 1
+    assert state.remaining_torrent_urls == []
+
+
+def test_process_grouped_similar_torrents_downloads_directly(monkeypatch, tmp_path):
+    listing_url = "https://example.com/movies/m-other-1999"
+    pages = {listing_url: read_fixture("similar_torrents_grouped.html")}
+    downloads = []
+
+    def fake_fetch(args, url):
+        assert url == listing_url  # the selected /torrents/ page should not be fetched
+        return pages[url]
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    torrent_best.process_url(args, listing_url, state)
+
+    assert downloads == [
+        (
+            "https://example.com/torrents/download/14960",
+            "14960 M/OTHER 1999 1080p Hulu WEB-DL AAC2.0 H.264-ZETA.torrent",
+        )
+    ]
+    assert state.torrents_downloaded == 1
+    assert state.remaining_torrent_urls == []
+
+
+def test_direct_torrents_url_tries_reverse_download_shape(monkeypatch, tmp_path):
+    downloads = []
+
+    def fake_fetch(args, url):
+        raise AssertionError("direct /torrents/ URL should not be fetched")
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        if url.endswith("/29726/download"):
+            raise UnrecoverableError("HTTP404: HTTPNotFound")
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    torrent_best.process_url(args, "https://example.com/torrents/29726", state)
+
+    assert downloads == [
+        ("https://example.com/torrents/29726/download", "29726.torrent"),
+        ("https://example.com/torrents/download/29726", "29726.torrent"),
+    ]
+    assert state.torrents_downloaded == 1
+
+
+def test_direct_torrents_url_uses_download_link_without_fetch(monkeypatch, tmp_path):
+    downloads = []
+
+    def fake_fetch(args, url):
+        raise AssertionError("direct /torrents/ URL should not be fetched")
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    torrent_best.process_url(args, "https://example.com/torrents/33913", state)
+
+    assert downloads == [
+        ("https://example.com/torrents/33913/download", "33913.torrent")
+    ]
+    assert state.torrents_downloaded == 1
+
+
+def test_filename_from_url_is_safe():
+    assert (
+        torrent_best.filename_from_url(
+            "https://example.com/download/torrent/99.night.of.the.living.dead.1968.torrent?token=abc"
+        )
+        == "99.night.of.the.living.dead.1968.torrent"
+    )
+
+
+def test_pace_links_sleeps_between_calls(monkeypatch):
+    sleeps = []
+    clock = [100.0]
+    monkeypatch.setattr(torrent_best.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        torrent_best.time, "sleep", lambda seconds: sleeps.append(seconds)
+    )
+    args = SimpleNamespace(sleep_links=3)
+
+    torrent_best.pace_links(args)
+    torrent_best.mark_link_finished(args)
+    clock[0] = 101.0
+    torrent_best.pace_links(args)
+    torrent_best.mark_link_finished(args)
+
+    assert sleeps == [2.0]
+
+
+def test_is_stop_error_for_403_and_429():
+    assert torrent_best.is_stop_error(HTTPTooManyRequestsError())
+    assert torrent_best.is_stop_error(RecoverableError("HTTP403"))
+    assert not torrent_best.is_stop_error(RecoverableError("HTTP404"))
+
+
+def test_html_looks_blocked():
+    assert torrent_best.html_looks_blocked(
+        "<html><title>429 Too Many Requests</title></html>"
+    )
+    assert torrent_best.html_looks_blocked("<html><title>403 Forbidden</title></html>")
+    assert torrent_best.html_looks_blocked("<html><title>Access Denied</title></html>")
+    assert torrent_best.html_looks_blocked(
+        "<html><title>Just a moment...</title></html>"
+    )
+    assert not torrent_best.html_looks_blocked(
+        "<html><title>Night of the Living Dead 1968</title></html>"
+    )
+    assert not torrent_best.html_looks_blocked("<html><title>Flight 429</title></html>")
+    assert not torrent_best.html_looks_blocked(
+        "<html><title>Forbidden Planet</title></html>"
+    )
+
+
+@pytest.mark.parametrize(
+    "error_factory",
+    [
+        pytest.param(HTTPTooManyRequestsError, id="429"),
+        pytest.param(lambda: RecoverableError("HTTP403"), id="403"),
+    ],
+)
+def test_download_403_or_429_blocks_further_downloads_but_keeps_evaluating(
+    monkeypatch, error_factory
+):
+    first_movie = "https://example.com/movie/night-of-the-living-dead-1968"
+    second_movie = "https://example.com/movie/night-of-the-living-dead-1968-copy"
+    second_page = read_fixture("movie_page.html").replace("71272", "99999")
+    pages = {
+        first_movie: read_fixture("movie_page.html"),
+        second_movie: second_page,
+        "https://example.com/torrent/71272-night-of-the-living-dead-1968-1080p-bluray-aac20-x264-public": read_fixture(
+            "torrent_with_subtitle.html"
+        ),
+    }
+    downloads = []
+
+    def fake_fetch(args, url):
+        return pages[url]
+
+    def fake_download(args, url, output_name=None):
+        downloads.append(url)
+        raise error_factory()
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    state = torrent_best.RunState()
+    args = SimpleNamespace(local_html=False, select_only=False, prefix="/tmp")
+    torrent_best.process_url(args, first_movie, state)
+    torrent_best.process_url(args, second_movie, state)
+
+    assert state.downloads_blocked is True
+    assert state.remaining_torrent_urls == [
+        "https://example.com/torrent/71272-night-of-the-living-dead-1968-1080p-bluray-aac20-x264-public",
+        "https://example.com/torrent/99999-night-of-the-living-dead-1968-1080p-bluray-aac20-x264-public",
+    ]
+    assert len(downloads) == 1  # no second download attempt
+
+
+@pytest.mark.parametrize(
+    "error_factory",
+    [
+        pytest.param(HTTPTooManyRequestsError, id="429"),
+        pytest.param(lambda: RecoverableError("HTTP403"), id="403"),
+    ],
+)
+def test_fetch_403_or_429_stops_network_and_queues_direct_torrent(
+    monkeypatch, error_factory
+):
+    args = SimpleNamespace(local_html=False, select_only=False, prefix="/tmp")
+    state = torrent_best.RunState()
+
+    def fake_fetch(args, url):
+        raise error_factory()
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    torrent_best.process_url(
+        args, "https://example.com/movie/night-of-the-living-dead-1968", state
+    )
+    assert state.network_stopped is True
+    assert state.remaining_torrent_urls == []
+
+    direct_url = "https://example.com/torrent/71272-night-of-the-living-dead-1968"
+    torrent_best.process_url(args, direct_url, state)
+    assert state.remaining_torrent_urls == [direct_url]
+
+
+def test_save_remaining_torrents_appends_and_dedupes(tmp_path):
+    first = [
+        "https://example.com/torrent/1-one",
+        "https://example.com/torrent/2-two",
+    ]
+    torrent_best.save_remaining_torrents(first, base_dir=tmp_path)
+    torrent_best.save_remaining_torrents(
+        first
+        + ["https://example.com/torrent/3-three", "https://example.org/torrent/4-four"],
+        base_dir=tmp_path,
+    )
+
+    assert (tmp_path / "example.com.list").read_text().splitlines() == [
+        "https://example.com/torrent/1-one",
+        "https://example.com/torrent/2-two",
+        "https://example.com/torrent/3-three",
+    ]
+    assert (tmp_path / "example.org.list").read_text().splitlines() == [
+        "https://example.org/torrent/4-four",
+    ]
+
+
+def test_parse_args_local_html_and_flags(monkeypatch):
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "torrent.best.py",
+            "--no-selenium",
+            "--local-html",
+            "--select-only",
+            "--wait",
+            "0",
+            "--sleep-links",
+            "0",
+            "page.html",
+        ],
+    )
+    args = torrent_best.parse_args()
+    assert args.local_html is True
+    assert args.selenium is False
+    assert args.select_only is True
+    assert args.wait == 0
+    assert args.sleep_links == 0
+    assert args.paths == ["page.html"]
+
+
+def test_parse_args_drain_backlog_ignores_paths(monkeypatch, caplog):
+    monkeypatch.setattr(
+        "sys.argv",
+        ["torrent.best.py", "--no-selenium", "--drain-backlog", "ignored.html"],
+    )
+    args = torrent_best.parse_args()
+    assert args.drain_backlog is True
+    assert "Ignoring positional paths" in caplog.text
+
+
+def test_parse_args_rejects_invalid_wait(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["torrent.best.py", "--wait", "soon"])
+    with pytest.raises(SystemExit):
+        torrent_best.parse_args()
+
+
+def test_disable_429_retry_drops_only_429():
+    class Retry:
+        status_forcelist: ClassVar[list[int]] = [429, 500]
+
+        def new(self, **kwargs):
+            return SimpleNamespace(**kwargs)
+
+    adapter = SimpleNamespace(max_retries=Retry())
+    session = SimpleNamespace(get_adapter=lambda prefix: adapter)
+    torrent_best.disable_429_retry(session)
+    assert adapter.max_retries.status_forcelist == [500]
+
+    torrent_best.disable_429_retry(
+        SimpleNamespace(get_adapter=lambda prefix: SimpleNamespace())
+    )
+
+
+def test_header_cells_variants():
+    bare = BeautifulSoup(
+        "<table><tr><td>Name</td><td>Size</td><td>Seeders</td></tr></table>",
+        "html.parser",
+    ).table
+    assert [cell.get_text(strip=True) for cell in torrent_best.header_cells(bare)] == [
+        "Name",
+        "Size",
+        "Seeders",
+    ]
+
+    th_only = BeautifulSoup(
+        "<table><tr><th>Name</th><th>Size</th></tr></table>", "html.parser"
+    ).table
+    assert len(torrent_best.header_cells(th_only)) == 2
+
+    no_header = BeautifulSoup(
+        "<table><tr><td><a href='/x'>x</a></td></tr></table>", "html.parser"
+    ).table
+    assert torrent_best.header_cells(no_header) == []
+
+
+def test_build_column_map_reads_comments_header():
+    table = BeautifulSoup(
+        """
+        <table><thead><tr>
+            <th>Name</th><th>Size</th><th>Seeders</th><th>Comments</th>
+        </tr></thead></table>
+        """,
+        "html.parser",
+    ).table
+    assert torrent_best.build_column_map(table)["comments"] == 3
+
+
+def test_size_and_age_missing_cells():
+    row = BeautifulSoup("<tr><td>x</td></tr>", "html.parser").tr
+    assert torrent_best.get_size_mb(row, {}) == 0
+    assert torrent_best.get_age_years(row, {}) == 0
+    assert torrent_best.age_years_from_text("2026-99-99") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("576p", 0.2),
+        ("540p", 0.8),
+        ("1080p", 1.2),
+        ("bdrip", 1.1),
+        ("480p", 3),
+        ("720i", 4),
+        ("576i", 4.2),
+        ("540i", 4.8),
+        ("1080i", 5.2),
+        ("480i", 6),
+        ("dvdrip", 10),
+        ("720p", 0.1),
+        ("2160p", 9),
+        ("4k", 9),
+        ("plain", 7),
+    ],
+)
+def test_resolution_rank_table(text, expected):
+    row = BeautifulSoup(f"<tr><td>{text}</td></tr>", "html.parser").tr
+    assert torrent_best.get_resolution_rank(row) == expected
+
+
+def test_compare_rows_ties_and_subtitle_branch():
+    tie = BeautifulSoup(
+        '<tr><td><a href="/torrent/1">Title</a></td></tr>', "html.parser"
+    ).tr
+    assert torrent_best.compare_rows(tie, tie, {}) == 0
+
+    seeded = make_table(
+        make_row(title="with subs", seeders=2, subtitles=("gb",)),
+        make_row(title="no subs", seeders=2, subtitles=()),
+    ).find_all("tr")[1:]
+    assert (
+        torrent_best.compare_rows(seeded[0], seeded[1], torrent_best.DEFAULT_COLUMNS)
+        == -1
+    )
+    assert (
+        torrent_best.compare_rows(seeded[1], seeded[0], torrent_best.DEFAULT_COLUMNS)
+        == 1
+    )
+
+
+def test_element_classes_and_detail_link_helpers():
+    cell = BeautifulSoup('<td class="A B">x</td>', "html.parser").td
+    assert torrent_best.element_classes(cell) == {"a", "b"}
+
+    assert not torrent_best.is_torrent_detail_link(
+        "https://example.com/torrents.php?action=download&id=1"
+    )
+    assert torrent_best.absolute_url("") is None
+    assert torrent_best.absolute_url("/x", "https://example.com/a") == (
+        "https://example.com/x"
+    )
+    assert torrent_best.absolute_url("/x") == "/x"
+
+
+def test_detail_url_from_row_relative_fallbacks():
+    row = BeautifulSoup(
+        """
+        <tr><td>
+            <a href="/download/x">DL</a>
+            <a href="/info/x">Info</a>
+        </td></tr>
+        """,
+        "html.parser",
+    ).tr
+    assert torrent_best.detail_url_from_row(row, columns={"filename": 0}) == "/info/x"
+
+    fallback = BeautifulSoup(
+        '<tr><td><a href="/torrent/5-x">Title</a></td></tr>', "html.parser"
+    ).tr
+    assert torrent_best.detail_url_from_row(fallback, columns={"filename": 99}) == (
+        "/torrent/5-x"
+    )
+
+
+def test_row_title_and_text_without_labels():
+    row = BeautifulSoup(
+        '<tr><td><span class="label">1080p</span> Plain Title</td></tr>',
+        "html.parser",
+    ).tr
+    assert torrent_best.row_title(row, {"filename": 0}) == "Plain Title"
+    assert (
+        torrent_best.row_title(
+            BeautifulSoup("<tr><td>Plain</td></tr>", "html.parser").tr
+        )
+        == "Plain"
+    )
+
+
+def test_torrent_id_and_candidate_helpers():
+    assert (
+        torrent_best.torrent_id_from_url("https://example.com/torrents.php?id=x")
+        is None
+    )
+    assert (
+        torrent_best.torrent_id_from_url("https://example.com/torrents.php?id=12")
+        == "12"
+    )
+
+    candidate = torrent_best.TorrentCandidate(
+        url="https://example.com/torrent/1",
+        title="x",
+        row=None,
+        columns={},
+        score=0,
+        seeders=0,
+        has_english_subtitles=False,
+    )
+    assert not torrent_best.candidate_uses_direct_download(candidate)
+
+
+def test_action_download_filename_variants():
+    details = SimpleNamespace(download_url="https://example.com/x", title="Title")
+    assert (
+        torrent_best.action_download_filename(details, "https://example.com/torrent/1")
+        is None
+    )
+
+    details = SimpleNamespace(
+        download_url="https://example.com/torrents.php?action=download&id=2",
+        title="",
+    )
+    assert torrent_best.action_download_filename(
+        details, "https://example.com/torrent/1"
+    ) == ("2 torrent.torrent")
+
+    details = SimpleNamespace(
+        download_url="https://example.com/torrents.php?action=download",
+        title="",
+    )
+    assert torrent_best.action_download_filename(details, "not a torrent") is None
+
+
+def test_activity_card_fallbacks():
+    html = """
+    <div class="torrent_card">
+        <div class="activity_info"><div>Seeders</div><div>1.5 GB</div></div>
+        <a class="name" href="https://example.com/torrent/9-nine">Nine</a>
+        <a class="dl" href="https://example.com/download/torrent/9.torrent">DL</a>
+    </div>
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    candidates = torrent_best.activity_info_candidates(soup, "https://example.com/base")
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert candidate.url == "https://example.com/torrent/9-nine"
+    assert candidate.download_url == "https://example.com/download/torrent/9.torrent"
+    assert candidate.seeders == 0
+    assert torrent_best.parse_size("1.5 GB") == 1.5 * 1024**3
+
+
+def test_activity_without_any_anchor_is_ignored():
+    soup = BeautifulSoup(
+        '<div class="activity_info"><div>Seeders</div><div>1 GB</div></div>',
+        "html.parser",
+    )
+    assert torrent_best.activity_info_candidates(soup) == []
+
+
+def test_similar_row_without_name_is_ignored():
+    soup = BeautifulSoup(
+        '<article class="similar-torrent-row"><span>no link</span></article>',
+        "html.parser",
+    )
+    assert torrent_best.similar_row_candidates(soup) == []
+
+
+def test_best_candidates_empty_and_without_urls():
+    assert torrent_best.best_from_candidates([]) is None
+    soup = BeautifulSoup(
+        '<html><body><div class="torrent_row">no link</div></body></html>',
+        "html.parser",
+    )
+    assert torrent_best.best_torrent_from_soup(soup) is None
+
+
+def test_is_listing_url_non_listing_path():
+    assert not torrent_best.is_listing_url("https://example.com/torrents/123")
+
+
+def test_details_helpers_handle_missing_cells():
+    assert torrent_best.details_value(None, "Title") is None
+    assert torrent_best.download_link(None, "/download/") is None
+    assert torrent_best.subtitle_candidates(None) == []
+
+
+def test_subtitle_candidates_skip_and_fallback_rows():
+    page = torrent_page(
+        """
+        <tr><td>English</td></tr>
+        <tr><td>French</td><td><a href="https://example.com/download/subtitle/1-fr.srt">DL</a></td></tr>
+        <tr><td>English</td><td><a href="https://example.com/not-a-subtitle">DL</a></td></tr>
+        <tr>
+            <td><i class="fa flag-icon flag-icon-gb"></i> English</td>
+            <td><a href="https://example.com/download/subtitle/4-en.srt">DL</a></td>
+            <td>10 KB</td>
+            <td>7</td>
+            <td>3 days ago</td>
+        </tr>
+        """
+    )
+    details = torrent_best.parse_torrent_page(page)
+    assert details.subtitle_url == "https://example.com/download/subtitle/4-en.srt"
+    assert details.subtitle_age_years == pytest.approx(3 / 365)
+
+
+def test_subtitle_candidates_upload_and_downloads_columns():
+    page = BeautifulSoup(
+        """
+        <table>
+          <tr><td><strong>Title</strong></td><td>Movie</td></tr>
+          <tr><td><strong>Download</strong></td>
+              <td><a href="https://example.com/download/torrent/5.torrent">DL</a></td></tr>
+          <tr><td><strong>Subtitles</strong></td>
+            <td><table>
+              <thead><tr><th>Language</th><th>Download</th><th>Size</th><th>Downloads</th></tr></thead>
+              <tbody>
+                <tr><td>English</td>
+                    <td><a href="https://example.com/download/subtitle/5-en.srt">DL</a></td>
+                    <td>2 days ago</td><td>42</td></tr>
+                <tr><td>English</td>
+                    <td><a href="https://example.com/download/subtitle/6-en.srt">DL</a></td>
+                    <td>no age</td><td>1</td></tr>
+              </tbody>
+            </table></td></tr>
+        </table>
+        """,
+        "html.parser",
+    )
+    details = torrent_best.parse_torrent_page(page)
+    assert details.subtitle_url == "https://example.com/download/subtitle/5-en.srt"
+    assert details.subtitle_age_years == pytest.approx(2 / 365)
+
+
+def test_action_download_url_variants():
+    assert (
+        torrent_best.action_download_url(BeautifulSoup("<p>x</p>", "html.parser"))
+        is None
+    )
+
+    soup = BeautifulSoup(
+        """
+        <a href="torrents.php?action=download&id=1">one</a>
+        <a href="torrents.php?action=download&id=2">two</a>
+        """,
+        "html.parser",
+    )
+    assert torrent_best.action_download_url(soup) == "torrents.php?action=download&id=1"
+
+
+def test_parse_torrent_page_link_outside_download_row():
+    soup = BeautifulSoup(
+        """
+        <html><body>
+          <h1>Fallback Title</h1>
+          <table><tr><td><strong>Title</strong></td><td>Table Title</td></tr></table>
+          <a href="https://example.com/download/torrent/77.torrent">DL</a>
+        </body></html>
+        """,
+        "html.parser",
+    )
+    details = torrent_best.parse_torrent_page(soup, "https://example.com")
+    assert details.download_url == "https://example.com/download/torrent/77.torrent"
+
+
+def test_is_stop_error_response_status_and_empty_html():
+    class WithResponse(Exception):
+        response = SimpleNamespace(status_code=403)
+
+    assert torrent_best.is_stop_error(WithResponse())
+    assert not torrent_best.html_looks_blocked("")
+    assert torrent_best.state_blocked(torrent_best.RunState(downloads_blocked=True))
+    assert not torrent_best.state_blocked(torrent_best.RunState())
+
+
+def test_torrent_list_helpers(tmp_path):
+    assert torrent_best.torrent_list_files(tmp_path) == []
+    (tmp_path / "a.list").write_text("x\n")
+    (tmp_path / "b.list").write_text("x\n")
+    assert [path.name for path in torrent_best.torrent_list_files(tmp_path)] == [
+        "a.list",
+        "b.list",
+    ]
+    assert torrent_best.read_torrent_list(tmp_path / "absent.list") == []
+
+    path = tmp_path / "a.list"
+    torrent_best.save_torrent_list(path, ["one", "two"])
+    assert path.read_text() == "one\ntwo\n"
+    assert torrent_best.read_torrent_list(path) == ["one", "two"]
+    torrent_best.save_torrent_list(path, [])
+    assert not path.exists()
+    torrent_best.save_torrent_list(path, [])
+
+    assert torrent_best.torrent_list_path("https://host/repo/x", tmp_path) == (
+        tmp_path / "host.list"
+    )
+    assert (
+        torrent_best.torrent_list_path("/local", tmp_path) == tmp_path / "unknown.list"
+    )
+
+
+def test_process_torrent_lists_handles_files(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(torrent_best, "TORRENT_LIST_ROOT", tmp_path)
+    empty = tmp_path / "empty.example.list"
+    empty.write_text("\n")
+    remaining = tmp_path / "host.example.list"
+    remaining.write_text("https://host/torrent/1-one\nhttps://host/torrent/2-two\n")
+
+    processed = []
+
+    def process(args, url, state):
+        processed.append(url)
+        if url.endswith("1-one"):
+            state.torrents_downloaded += 1
+            return True
+        state.network_stopped = True
+        return False
+
+    monkeypatch.setattr(torrent_best, "process_url", process)
+    state = torrent_best.RunState()
+    torrent_best.process_torrent_lists(SimpleNamespace(), state)
+    assert processed == [
+        "https://host/torrent/1-one",
+        "https://host/torrent/2-two",
+    ]
+    assert state.torrents_downloaded == 1
+    assert not empty.exists()
+    assert torrent_best.read_torrent_list(remaining) == ["https://host/torrent/2-two"]
+    assert "HTTP 429/403 on this domain" in caplog.text
+
+    monkeypatch.setattr(torrent_best, "TORRENT_LIST_ROOT", tmp_path / "none")
+    torrent_best.process_torrent_lists(SimpleNamespace(), state)
+    assert "No .list files found" in caplog.text
+
+
+def test_save_remaining_torrents_no_new_links_and_missing_newline(tmp_path):
+    path = tmp_path / "example.com.list"
+    path.write_text("https://example.com/torrent/1-one")
+    written = torrent_best.save_remaining_torrents(
+        ["https://example.com/torrent/1-one", "https://example.com/torrent/2-two"],
+        base_dir=tmp_path,
+    )
+    assert written == [path]
+    assert path.read_text() == (
+        "https://example.com/torrent/1-one\nhttps://example.com/torrent/2-two\n"
+    )
+    assert (
+        torrent_best.save_remaining_torrents(
+            ["https://example.com/torrent/1-one"], base_dir=tmp_path
+        )
+        == []
+    )
+
+
+def test_wait_for_selenium_content(monkeypatch):
+    torrent_best.wait_for_selenium_content(SimpleNamespace(wait=0, driver=None))
+
+    class Driver:
+        def find_elements(self, by, selector):
+            raise RuntimeError("not ready")
+
+    torrent_best.wait_for_selenium_content(SimpleNamespace(wait=1, driver=Driver()))
+
+
+def test_fetch_html_local_and_blocked(tmp_path, monkeypatch):
+    local = tmp_path / "page.html"
+    local.write_text("<html>Game</html>")
+    assert (
+        torrent_best.fetch_html(SimpleNamespace(local_html=True), str(local))
+        == "<html>Game</html>"
+    )
+
+    selected = tmp_path / "torrent.html"
+    selected.write_text("<html>Selected</html>")
+    args = SimpleNamespace(local_html=True, torrent_html=str(selected))
+    assert torrent_best.fetch_html(args, "https://host/torrent/1") == (
+        "<html>Selected</html>"
+    )
+
+    with pytest.raises(FileNotFoundError, match="use --torrent-html"):
+        torrent_best.fetch_html(
+            SimpleNamespace(local_html=True, torrent_html=None),
+            "https://host/torrent/1",
+        )
+    with pytest.raises(FileNotFoundError, match="Local HTML file not found"):
+        torrent_best.fetch_html(
+            SimpleNamespace(local_html=True), str(tmp_path / "absent.html")
+        )
+
+    blocked = SimpleNamespace(text="<title>Access Denied</title>")
+    monkeypatch.setattr(torrent_best.web, "get", lambda args, url: blocked)
+    with pytest.raises(HTTPTooManyRequestsError):
+        torrent_best.fetch_html(SimpleNamespace(), "https://host/page")
+
+
+def test_fetch_html_requests_and_selenium(monkeypatch):
+    finished = []
+    monkeypatch.setattr(torrent_best, "pace_links", lambda args: None)
+    monkeypatch.setattr(
+        torrent_best, "mark_link_finished", lambda args: finished.append(True)
+    )
+    monkeypatch.setattr(
+        torrent_best.web,
+        "get",
+        lambda args, url: SimpleNamespace(text="<html>ok</html>"),
+    )
+    assert torrent_best.fetch_html(SimpleNamespace(), "https://host/page") == (
+        "<html>ok</html>"
+    )
+
+    monkeypatch.setattr(torrent_best.web, "selenium_get_page", lambda args, url: None)
+    monkeypatch.setattr(torrent_best, "wait_for_selenium_content", lambda args: None)
+    driver = SimpleNamespace(page_source="<html>selenium</html>")
+    assert (
+        torrent_best.fetch_html(
+            SimpleNamespace(selenium=True, driver=driver), "https://host/page"
+        )
+        == "<html>selenium</html>"
+    )
+    assert finished == [True, True]
+
+
+def test_download_file_uses_prefix(monkeypatch, tmp_path):
+    called = []
+    monkeypatch.setattr(
+        torrent_best.web,
+        "download_url",
+        lambda args, url, path: called.append((url, path)) or path,
+    )
+    args = SimpleNamespace(prefix=str(tmp_path))
+    result = torrent_best.download_file(
+        args, "https://host/download/torrent/1.torrent", output_name="1.torrent"
+    )
+    assert result == str(tmp_path / "1.torrent")
+    assert called == [
+        ("https://host/download/torrent/1.torrent", str(tmp_path / "1.torrent"))
+    ]
+
+
+def test_download_selected_without_download_url(caplog):
+    state = torrent_best.RunState()
+    details = torrent_best.TorrentPage("x", None, None, None, False)
+    assert not torrent_best.download_selected(
+        SimpleNamespace(), "https://host/torrent/1", details, state
+    )
+    assert "Could not find a download link" in caplog.text
+
+
+def test_download_selected_subtitle_stop_error(monkeypatch):
+    calls = []
+
+    def download(args, url, output_name=None):
+        calls.append(url)
+        if "subtitle" in url:
+            raise HTTPTooManyRequestsError()
+        return "/tmp/1.torrent"
+
+    monkeypatch.setattr(torrent_best, "download_file", download)
+    details = torrent_best.TorrentPage(
+        "x",
+        "https://host/download/torrent/1.torrent",
+        "https://host/download/subtitle/1.srt",
+        1.0,
+        True,
+    )
+    state = torrent_best.RunState()
+    assert torrent_best.download_selected(
+        SimpleNamespace(), "https://host/torrent/1", details, state
+    )
+    assert state.downloads_blocked
+    assert state.remaining_torrent_urls == ["https://host/torrent/1"]
+    assert state.torrents_downloaded == 1
+    assert calls == [
+        "https://host/download/torrent/1.torrent",
+        "https://host/download/subtitle/1.srt",
+    ]
+
+
+def test_download_selected_subtitle_raises_other_errors(monkeypatch):
+    def download(args, url, output_name=None):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(torrent_best, "download_file", download)
+    details = torrent_best.TorrentPage(
+        "x",
+        "https://host/download/torrent/1.torrent",
+        "https://host/download/subtitle/1.srt",
+        1.0,
+        True,
+    )
+    with pytest.raises(RuntimeError):
+        torrent_best.download_selected(
+            SimpleNamespace(),
+            "https://host/torrent/1",
+            details,
+            torrent_best.RunState(),
+        )
+
+
+def test_direct_torrents_fallback_errors(monkeypatch):
+    def raises_non_404(args, url, output_name=None):
+        raise UnrecoverableError("HTTP500")
+
+    monkeypatch.setattr(torrent_best, "download_file", raises_non_404)
+    with pytest.raises(UnrecoverableError):
+        torrent_best.download_direct_torrents(
+            SimpleNamespace(), "https://host/torrents/1", torrent_best.RunState()
+        )
+
+    def always_404(args, url, output_name=None):
+        raise UnrecoverableError("HTTP404")
+
+    monkeypatch.setattr(torrent_best, "download_file", always_404)
+    assert not torrent_best.download_direct_torrents(
+        SimpleNamespace(), "https://host/torrents/1", torrent_best.RunState()
+    )
+
+
+def test_process_url_stopped_and_torrents_modes(monkeypatch, capsys):
+    state = torrent_best.RunState(network_stopped=True)
+    assert not torrent_best.process_url(
+        SimpleNamespace(local_html=False), "https://host/page", state
+    )
+
+    url = "https://host/torrents/1"
+    assert torrent_best.process_url(
+        SimpleNamespace(local_html=False, select_only=True), url
+    )
+    assert capsys.readouterr().out.strip() == url
+
+    blocked = torrent_best.RunState(downloads_blocked=True)
+    assert not torrent_best.process_url(
+        SimpleNamespace(local_html=False, select_only=False), url, blocked
+    )
+    assert blocked.remaining_torrent_urls == [url]
+
+
+def test_process_url_non_stop_fetch_error(monkeypatch):
+    def broken(args, url):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(torrent_best, "fetch_html", broken)
+    with pytest.raises(RuntimeError):
+        torrent_best.process_url(
+            SimpleNamespace(local_html=False), "https://host/movie/x"
+        )
+
+
+def test_process_url_empty_html(monkeypatch):
+    monkeypatch.setattr(torrent_best, "fetch_html", lambda args, url: "")
+    assert not torrent_best.process_url(
+        SimpleNamespace(local_html=False), "https://host/movie/x"
+    )
+
+
+def test_process_url_detail_select_only_and_blocked(monkeypatch, capsys):
+    detail = "https://host/torrent/1-one"
+    monkeypatch.setattr(
+        torrent_best,
+        "fetch_html",
+        lambda args, url: (
+            '<html><body><a href="torrents.php?action=download&id=1">DL</a></body></html>'
+        ),
+    )
+    assert torrent_best.process_url(
+        SimpleNamespace(local_html=False, select_only=True), detail
+    )
+    assert capsys.readouterr().out.strip() == detail
+
+    state = torrent_best.RunState(downloads_blocked=True)
+    assert not torrent_best.process_url(
+        SimpleNamespace(local_html=False, select_only=False), detail, state
+    )
+    assert state.remaining_torrent_urls == [detail]
+
+
+def test_process_url_no_candidate_branches(monkeypatch, caplog):
+    horror_html = """
+    <table><thead><tr><th>Name</th><th>Size</th><th>Seeders</th></tr></thead>
+    <tbody><tr class="torrent_row">
+      <td><a href="https://host/torrent/1">One</a>
+          <a href="https://host/taglist=horror">horror</a></td>
+      <td>1 GB</td><td>1</td>
+    </tr></tbody></table>
+    """
+    monkeypatch.setattr(torrent_best, "fetch_html", lambda args, url: horror_html)
+    state = torrent_best.RunState()
+    assert torrent_best.process_url(
+        SimpleNamespace(local_html=False), "https://host/movie/x", state
+    )
+    assert "Skipped 1 horror torrent" in caplog.text
+
+    rows_without_links = """
+    <table><thead><tr><th>Name</th><th>Size</th><th>Seeders</th></tr></thead>
+    <tbody><tr class="torrent_row"><td>One</td><td>1 GB</td><td>1</td></tr></tbody></table>
+    """
+    monkeypatch.setattr(
+        torrent_best, "fetch_html", lambda args, url: rows_without_links
+    )
+    assert not torrent_best.process_url(
+        SimpleNamespace(local_html=False), "https://host/movie/x"
+    )
+    assert "none had a usable detail link" in caplog.text
+
+    monkeypatch.setattr(torrent_best, "fetch_html", lambda args, url: "<html></html>")
+    assert not torrent_best.process_url(
+        SimpleNamespace(local_html=False), "https://host/movie/x"
+    )
+    assert "Could not find any torrent rows" in caplog.text
+
+
+def test_process_url_candidate_select_only_and_blocked(monkeypatch, capsys):
+    page = read_fixture("movie_page.html")
+    monkeypatch.setattr(torrent_best, "fetch_html", lambda args, url: page)
+    listing = "https://host/movie/night-of-the-living-dead-1968"
+    assert torrent_best.process_url(
+        SimpleNamespace(local_html=False, select_only=True), listing
+    )
+    selected = "https://example.com/torrent/71272-night-of-the-living-dead-1968-1080p-bluray-aac20-x264-public"
+    assert capsys.readouterr().out.strip() == selected
+
+    state = torrent_best.RunState(downloads_blocked=True)
+    assert not torrent_best.process_url(
+        SimpleNamespace(local_html=False, select_only=False), listing, state
+    )
+    assert state.remaining_torrent_urls == [selected]
+
+
+def test_process_url_nested_torrent_fetch_errors(monkeypatch):
+    detail = "https://example.com/torrent/71272-night-of-the-living-dead-1968-1080p-bluray-aac20-x264-public"
+    listing = "https://host/movie/night-of-the-living-dead-1968"
+    page = read_fixture("movie_page.html")
+    calls = []
+
+    def fetch(args, url):
+        calls.append(url)
+        if url == listing:
+            return page
+        raise HTTPTooManyRequestsError()
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fetch)
+    state = torrent_best.RunState()
+    assert not torrent_best.process_url(
+        SimpleNamespace(local_html=False), listing, state
+    )
+    assert state.remaining_torrent_urls == [detail]
+    assert state.network_stopped
+
+    def broken(args, url):
+        if url == listing:
+            return page
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(torrent_best, "fetch_html", broken)
+    with pytest.raises(RuntimeError):
+        torrent_best.process_url(SimpleNamespace(local_html=False), listing)
+
+    def empty(args, url):
+        return page if url == listing else ""
+
+    monkeypatch.setattr(torrent_best, "fetch_html", empty)
+    assert not torrent_best.process_url(
+        SimpleNamespace(local_html=False), listing, torrent_best.RunState()
+    )
+
+
+def test_main_processes_paths_and_saves_remaining(monkeypatch, capsys):
+    args = SimpleNamespace(drain_backlog=False, selenium=False)
+    monkeypatch.setattr(torrent_best, "parse_args", lambda: args)
+    monkeypatch.setattr(
+        torrent_best.shell_utils, "gen_paths", lambda args: ["https://host/movie/x"]
+    )
+
+    def process(args, url, state):
+        state.remaining_torrent_urls.append(url)
+        state.torrents_downloaded += 1
+
+    monkeypatch.setattr(torrent_best, "process_url", process)
+    saved = []
+    monkeypatch.setattr(
+        torrent_best,
+        "save_remaining_torrents",
+        lambda urls: saved.append(list(urls)),
+    )
+    assert torrent_best.main() is None
+    assert saved == [["https://host/movie/x"]]
+    assert "Total .torrent files downloaded: 1" in capsys.readouterr().err
+
+
+def test_main_drain_backlog_and_selenium_shutdown(monkeypatch):
+    driver = object()
+    args = SimpleNamespace(drain_backlog=True, selenium=True, driver=driver)
+    monkeypatch.setattr(torrent_best, "parse_args", lambda: args)
+    called = []
+    monkeypatch.setattr(
+        torrent_best,
+        "process_torrent_lists",
+        lambda args, state: called.append("backlog"),
+    )
+    quit_calls = []
+    monkeypatch.setattr(
+        torrent_best.web, "quit_selenium", lambda args: quit_calls.append(args)
+    )
+    monkeypatch.setattr(
+        torrent_best,
+        "print_download_summary",
+        lambda state: called.append("summary"),
+    )
+    assert torrent_best.main() is None
+    assert called == ["backlog", "summary"]
+    assert quit_calls == [args]

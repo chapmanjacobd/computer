@@ -42,6 +42,7 @@ import locale
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -488,7 +489,7 @@ Wants=systemd-modules-load.service
 
 [Service]
 Type=oneshot
-ExecStart={executable} restore
+ExecStart={shlex.quote(executable)} restore
 RemainAfterExit=yes
 
 [Install]

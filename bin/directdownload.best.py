@@ -570,8 +570,8 @@ def is_listing_page(page):
 
 
 def link_matches_words(link, words):
-    # Whole tokens only: "nano" must not match a different game such as
-    # "Nanoha" and send the crawler down the wrong page.
+    # Whole tokens only: "port" must not match a different word such as
+    # "portable" and send the crawler down the wrong page.
     tokens = set(
         re.findall(r"[a-z0-9]+", unquote(f"{link.label} {link.url}").casefold())
     )
