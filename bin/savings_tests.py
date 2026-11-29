@@ -430,7 +430,14 @@ def test_optimizer_returns_a_dollar_split():
     allocation, summary = savings.optimize_allocation(
         args, simulations=2, seed=5, objective="median"
     )
-    assert set(allocation) == set(savings._account_names(args))
+    assert set(allocation) == {
+        "emergency_fund_primary",
+        "roth_ira_primary",
+        "solo_401k_primary",
+        "roth_401k_primary",
+        "brokerage_primary",
+        "hsa_primary",
+    }
     assert sum(allocation.values()) == pytest.approx(1.0)
     assert summary["allocation"] == allocation
 
@@ -462,9 +469,7 @@ def test_limits_and_brackets_are_inflation_indexed_by_projection_year():
     )
     assert allocated["roth_ira_jacob"] == pytest.approx(7700.0)
     assert allocated["roth_ira_dorothy"] == pytest.approx(2300.0)
-    assert savings.federal_brackets(args, 1.10)[0][0] == pytest.approx(
-        args["federal_brackets_mfj"][0][0] * 1.10
-    )
+    assert savings.federal_brackets(args, 1.10)[0][0] == pytest.approx(27280.0)
 
 
 def test_rmd_is_taxed_and_reinvested_after_tax():
