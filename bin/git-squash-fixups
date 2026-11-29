@@ -11,13 +11,18 @@ it, and then builds a corrected history before running the rebase.
 
 The three modes are::
 
-    git squash-fixups                 # print the ownership report
-    git squash-fixups --apply --yes   # rewrite with the proposed routing
-    git squash-fixups --interactive   # view hunks, reassign, then rewrite
+    git squash-fixups                    # print the ownership report
+    git squash-fixups --apply --yes      # rewrite with the proposed routing
+    git squash-fixups --interactive      # edit hunk owners, then rewrite
 
 The first positional argument is the base commit.  It defaults to
 ``@{upstream}``.  Only linear history is supported, and only ``fixup!``
 subjects are recognised (not ``squash!``).
+
+``--interactive`` opens a hunk plan in the editor git would use
+(``GIT_EDITOR``, ``core.editor``, ``VISUAL``, or ``EDITOR``).  Each hunk has
+a line ``hN gM``; change the group token to reassign that hunk.  Delete all
+hunk lines to abort.
 
 A hunk's owner is chosen in this order:
 
@@ -46,7 +51,6 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TextIO
 
 PROG = "git squash-fixups"
 LOG = logging.getLogger("git-squash-fixups")
@@ -788,152 +792,136 @@ def print_plan(plan: Plan, *, show_hunks: bool = True, all_hunks: bool = False) 
         )
 
 
-def label_maps(
-    plan: Plan,
-) -> tuple[dict[str, Hunk], dict[str, Group]]:
-    """Return the user-facing labels for hunks and groups."""
-    hunks = {plan.hunk_label(hunk): hunk for hunk in plan.hunks}
-    groups = {group.label: group for group in plan.groups.values()}
-    return hunks, groups
-
-
-def parse_label(
-    token: str,
-    hunks: dict[str, Hunk],
-    groups: dict[str, Group],
-    *,
-    kind: str,
-) -> Hunk | Group:
-    """Resolve an ``hN`` or ``gN`` label."""
-    if token in hunks:
-        return hunks[token]
-    if token in groups:
-        return groups[token]
-    raise SquashError(f"unknown {kind}: {token}")
-
-
-def interactive_reassign(
-    plan: Plan,
-    *,
-    stdin: TextIO | None = None,
-    stdout: TextIO | None = None,
-) -> bool:
-    """Let the user reassign hunks, then return whether to apply."""
-    stdin = stdin if stdin is not None else sys.stdin
-    stdout = stdout if stdout is not None else sys.stdout
-    hunks, groups = label_maps(plan)
-    if not hunks:
-        return True
-
-    print_plan(plan, show_hunks=False)
-    print()
-    print("Hunks:")
+def render_todo(plan: Plan) -> str:
+    """Render the editable hunk assignment file."""
+    lines: list[str] = []
+    lines.append("# git-squash-fixups hunk plan")
+    lines.append("#")
+    lines.append("# Groups:")
+    for sha in plan.group_order:
+        group = plan.groups[sha]
+        lines.append(f"#   {group.label}  {group.target.short}  {group.target.subject}")
+    lines.append("#")
+    lines.append("# Each hunk line is:  <hunk> <group>")
+    lines.append("# Change <group> to reassign the hunk.")
+    lines.append(
+        "# Delete all hunk lines to abort. Lines beginning with # are ignored."
+    )
+    current_commit = ""
     for hunk in plan.hunks:
+        if hunk.commit.sha != current_commit:
+            current_commit = hunk.commit.sha
+            lines.append("#")
+            lines.append(f"# {hunk.commit.short}  {hunk.commit.subject}")
         stated = plan.group_label(hunk.stated_group)
         owner = plan.group_label(hunk.owner_group)
+        proposed = plan.group_label(hunk.proposed_group)
         flag = "MOVE" if hunk.owner_group != hunk.stated_group else "ok"
-        print(
-            f"  {plan.hunk_label(hunk)}  {hunk.commit.short}  "
-            f"{hunk.path}  {hunk.display_header}"
+        lines.append(f"# {plan.hunk_label(hunk)}  {hunk.path}  {hunk.display_header}")
+        lines.append(
+            f"#     stated {stated}  proposed {proposed}  current {owner}  {flag}"
         )
-        print(f"      stated {stated}  owner {owner}  {flag}")
         summary = hunk_summary(hunk)
         if summary:
-            print(f"      {summary}")
-    print()
-    print("Commands: list, groups, show HUNK, assign HUNK GROUP, reset,")
-    print("          apply, abort, help")
+            lines.append(f"#     {summary}")
+        if hunk.owner_group != hunk.stated_group:
+            for line in (hunk.header + hunk.body).splitlines():
+                lines.append(f"#   {line}")
+        lines.append(f"{plan.hunk_label(hunk)} {owner}")
+    lines.append("")
+    return "\n".join(lines)
 
-    while True:
-        stdout.write("> ")
-        stdout.flush()
-        line = stdin.readline()
-        if not line:
-            return False
-        try:
-            words = shlex.split(line)
-        except ValueError as exc:
-            print(f"error: {exc}")
-            continue
-        if not words:
-            continue
-        command = words[0].lower()
 
-        if command in {"apply", "done", "save"}:
+def parse_todo(text: str, plan: Plan) -> dict[str, str]:
+    """Parse hunk-to-group assignments from the edited file."""
+    hunk_by_label = {plan.hunk_label(hunk): hunk for hunk in plan.hunks}
+    group_by_label = {group.label: group for group in plan.groups.values()}
+    assignments: dict[str, str] = {}
+    for number, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = stripped.split()
+        if len(parts) != 2:
+            raise SquashError(f"line {number}: expected '<hunk> <group>', got {line!r}")
+        hunk_label, group_label = parts
+        if hunk_label not in hunk_by_label:
+            raise SquashError(f"line {number}: unknown hunk {hunk_label!r}")
+        group = group_by_label.get(group_label)
+        if group is None:
+            raise SquashError(f"line {number}: unknown group {group_label!r}")
+        if hunk_label in assignments:
+            raise SquashError(f"line {number}: duplicate hunk {hunk_label!r}")
+        assignments[hunk_label] = group.target.sha
+
+    if not assignments:
+        return {}
+    missing = [label for label in hunk_by_label if label not in assignments]
+    if missing:
+        raise SquashError("todo is missing hunks: " + ", ".join(missing))
+    return assignments
+
+
+def open_editor(path: Path) -> None:
+    """Open *path* in the editor git would use."""
+    editor = git(["var", "GIT_EDITOR"], check=False).stdout.strip()
+    if not editor:
+        editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+    command = f"{editor} {shlex.quote(str(path))}"
+    LOG.debug("$ %s", command)
+    result = subprocess.run(command, shell=True, check=False)
+    if result.returncode != 0:
+        raise SquashError(
+            f"editor exited with status {result.returncode}; nothing changed"
+        )
+
+
+def edit_assignments(plan: Plan) -> bool:
+    """Open the hunk assignment file and apply the edited owners."""
+    if not plan.hunks:
+        return True
+    handle, name = tempfile.mkstemp(
+        prefix="squash-fixups-plan-", suffix=".txt", text=True
+    )
+    path = Path(name)
+    with os.fdopen(handle, "w") as stream:
+        stream.write(render_todo(plan))
+    try:
+        while True:
+            open_editor(path)
+            text = path.read_text()
+            try:
+                assignments = parse_todo(text, plan)
+            except SquashError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                if not sys.stdin.isatty():
+                    raise
+                answer = input("Re-edit? [Y/n] ")
+                if answer.strip().lower() in {"n", "no"}:
+                    raise
+                continue
+            if not assignments:
+                return False
+            for hunk in plan.hunks:
+                group_sha = assignments[plan.hunk_label(hunk)]
+                if group_sha != hunk.owner_group:
+                    hunk.reason = "assigned in the todo editor"
+                hunk.owner_group = group_sha
             return True
-        if command in {"abort", "quit", "q"}:
-            return False
-        if command in {"list", "l"}:
-            print_plan(plan, show_hunks=False)
-            for hunk in plan.hunks:
-                stated = plan.group_label(hunk.stated_group)
-                owner = plan.group_label(hunk.owner_group)
-                flag = "MOVE" if hunk.owner_group != hunk.stated_group else "ok"
-                print(
-                    f"  {plan.hunk_label(hunk)}  {hunk.commit.short}  "
-                    f"{hunk.path}  {hunk.display_header}"
-                )
-                print(f"      stated {stated}  owner {owner}  {flag}")
-            continue
-        if command in {"groups", "g"}:
-            for group in groups.values():
-                print(f"  {group.label}  {group.target.short}  {group.target.subject}")
-            continue
-        if command in {"show", "s"}:
-            if len(words) != 2:
-                print("usage: show HUNK")
-                continue
-            try:
-                hunk = parse_label(words[1], hunks, groups, kind="hunk")
-            except SquashError as exc:
-                print(f"error: {exc}")
-                continue
-            if not isinstance(hunk, Hunk):
-                print("error: expected a hunk")
-                continue
-            print(hunk.patch)
-            continue
-        if command in {"assign", "a"}:
-            if len(words) != 3:
-                print("usage: assign HUNK GROUP")
-                continue
-            try:
-                hunk = parse_label(words[1], hunks, groups, kind="hunk")
-                group = parse_label(words[2], hunks, groups, kind="group")
-            except SquashError as exc:
-                print(f"error: {exc}")
-                continue
-            if not isinstance(hunk, Hunk) or not isinstance(group, Group):
-                print("error: expected a hunk and a group")
-                continue
-            hunk.owner_group = group.target.sha
-            hunk.reason = "reassigned interactively"
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def warn_assignments(plan: Plan) -> None:
+    """Warn about hunks assigned to a group that never touched their path."""
+    for hunk in plan.hunks:
+        group = plan.groups.get(hunk.owner_group)
+        if group is not None and hunk.path not in group.paths:
             print(
-                f"{plan.hunk_label(hunk)} now belongs to {group.label} "
-                f"({group.target.subject})"
+                f"warning: {plan.hunk_label(hunk)} is assigned to {group.label}, "
+                f"which does not touch {hunk.path}; the rebase may conflict",
+                file=sys.stderr,
             )
-            if hunk.path not in group.paths:
-                print(
-                    f"warning: {group.label} does not touch {hunk.path}; "
-                    "the rebase may conflict"
-                )
-            continue
-        if command == "reset":
-            for hunk in plan.hunks:
-                hunk.owner_group = hunk.proposed_group
-                hunk.reason = "reset to proposed owner"
-            print("assignments reset to the proposed owners")
-            continue
-        if command in {"help", "h", "?"}:
-            print("list                 show groups and hunks")
-            print("groups               show group labels")
-            print("show HUNK            print a hunk's patch")
-            print("assign HUNK GROUP    move a hunk to another group")
-            print("reset                undo assignments from this session")
-            print("apply                write the rewrite")
-            print("abort                leave history alone")
-            continue
-        print(f"unknown command: {command}")
 
 
 def apply_hunk_to_index(hunk: Hunk, env: dict[str, str]) -> None:
@@ -1278,7 +1266,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--interactive",
         "-i",
         action="store_true",
-        help="view and reassign hunks before rewriting",
+        help="open the hunk assignment file in your editor before rewriting",
     )
     parser.add_argument(
         "--sign",
@@ -1365,9 +1353,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not sys.stdin.isatty():
                 raise SquashError("--interactive requires a terminal")
             print()
-            if not interactive_reassign(plan):
+            if not edit_assignments(plan):
                 print("Aborted; nothing changed.")
                 return 0
+            warn_assignments(plan)
             print()
             print_plan(plan, all_hunks=args.verbose >= 1)
             if args.dry_run:
