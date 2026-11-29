@@ -775,18 +775,25 @@ def build_plan(
     )
 
 
-def absorb(args: argparse.Namespace) -> int:
+def absorb(
+    *,
+    source: str | None,
+    target: str | None,
+    dry_run: bool,
+    yes: bool,
+    no_backup: bool,
+) -> int:
     """Perform the requested rewrite."""
-    plan = build_plan(args.source, args.target, no_backup=args.no_backup)
-    if not args.dry_run:
+    plan = build_plan(source, target, no_backup=no_backup)
+    if not dry_run:
         ensure_clean()
     print_plan(plan)
 
-    if args.dry_run:
+    if dry_run:
         print("Dry run; no changes made.")
         return 0
 
-    if not args.yes and not confirm():
+    if not yes and not confirm():
         print("Aborted; nothing changed.")
         return 0
 
@@ -805,7 +812,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     configure_logging(args.verbose)
     try:
-        return absorb(args)
+        return absorb(
+            source=args.source,
+            target=args.target,
+            dry_run=args.dry_run,
+            yes=args.yes,
+            no_backup=args.no_backup,
+        )
     except (AbsorbError, OSError) as exc:
         sys.stdout.flush()
         print(f"{PROG}: error: {exc}", file=sys.stderr)
