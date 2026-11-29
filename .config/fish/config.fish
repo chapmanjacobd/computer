@@ -6,7 +6,6 @@ set -gx LESS_SHELL_COPTION -
 set NPM_PACKAGES "$HOME/.npm-packages"
 
 # Keep agent configuration and instruction sources in user config only.
-set -gx OPENCODE_CONFIG_DIR "$HOME/.config/opencode"
 set -gx OPENCODE_CONFIG_PROJECT_DISABLE 1
 set -gx OPENCODE_DISABLE_CLAUDE_CODE 1
 set -gx COPILOT_CUSTOM_INSTRUCTIONS_DIRS "$HOME/.config/copilot"
