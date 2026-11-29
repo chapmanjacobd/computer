@@ -552,54 +552,47 @@ def test_repair_proton_template_leaves_a_complete_template_alone(tmp_path, monke
     wg.repair_proton_template(str(runner))
 
 
+REPAIR_HELPER = """#!/bin/sh
+mkdir -p "$1/files/share/default_pfx/drive_c/windows/system32"
+printf x > "$1/files/share/default_pfx/drive_c/windows/system32/nvcuda.dll"
+"""
+
+
 def test_repair_proton_template_runs_the_helper(tmp_path, monkeypatch):
     runner = tmp_path / "Proton" / "proton"
     (runner.parent / "files" / "share" / "default_pfx").mkdir(parents=True)
-    helper = write_file(tmp_path / "proton.repair")
+    helper = write_file(tmp_path / "proton.repair", REPAIR_HELPER.encode())
+    helper.chmod(0o755)
     sentinel = (
         runner.parent / "files/share/default_pfx/drive_c/windows/system32/nvcuda.dll"
     )
-    calls = []
-
-    def fake_run(command, check):
-        calls.append((command, check))
-        sentinel.parent.mkdir(parents=True)
-        sentinel.write_text("x", encoding="utf-8")
 
     monkeypatch.setattr(
         wg.shutil,
         "which",
         lambda name: str(helper) if name == "proton.repair" else None,
     )
-    monkeypatch.setattr(wg.subprocess, "run", fake_run)
 
     wg.repair_proton_template(str(runner))
 
-    assert calls == [([str(helper), str(runner.parent)], True)]
+    assert sentinel.read_text() == "x"
 
 
 def test_repair_proton_template_uses_a_sibling_helper(tmp_path, monkeypatch):
     runner = tmp_path / "Proton" / "proton"
     (runner.parent / "files" / "share" / "default_pfx").mkdir(parents=True)
-    helper = write_file(tmp_path / "proton.repair")
+    helper = write_file(tmp_path / "proton.repair", REPAIR_HELPER.encode())
     helper.chmod(0o755)
     sentinel = (
         runner.parent / "files/share/default_pfx/drive_c/windows/system32/nvcuda.dll"
     )
-    calls = []
-
-    def fake_run(command, check):
-        calls.append(command)
-        sentinel.parent.mkdir(parents=True)
-        sentinel.write_text("x", encoding="utf-8")
 
     monkeypatch.setattr(wg, "__file__", str(tmp_path / "wine.game"))
     monkeypatch.setattr(wg.shutil, "which", lambda name: None)
-    monkeypatch.setattr(wg.subprocess, "run", fake_run)
 
     wg.repair_proton_template(str(runner))
 
-    assert calls == [[str(helper), str(runner.parent)]]
+    assert sentinel.read_text() == "x"
 
 
 def test_repair_proton_template_stops_when_no_helper_exists(tmp_path, monkeypatch):
