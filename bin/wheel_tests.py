@@ -691,40 +691,47 @@ def test_main_lists_mice(monkeypatch, capsys):
 
 
 def test_main_opens_explicit_device(monkeypatch, capsys):
-    device = FakeDevice(name="Mouse", path="/dev/input/event5")
+    device = ManagedFakeDevice(name="Mouse", path="/dev/input/event5")
+    device.read_events = [
+        ev(e.EV_KEY, e.BTN_SIDE, 1),
+        ev(e.EV_KEY, e.BTN_SIDE, 0),
+    ]
+
+    def read_loop():
+        yield from device.read_events
+        raise KeyboardInterrupt
+
+    device.read_loop = read_loop
+    ui = FakeUI()
     monkeypatch.setattr(wheel.evdev, "InputDevice", lambda path: device)
     monkeypatch.setattr(wheel, "get_mice", lambda: [device])
-    calls = []
-    monkeypatch.setattr(
-        wheel,
-        "run",
-        lambda dev, remap, **options: calls.append((dev, remap, options)) or 0,
-    )
+    monkeypatch.setattr(wheel, "create_uinput", lambda device: ui)
 
     assert wheel.main(["/dev/input/event5", "--remap-sides"]) == 0
-    assert calls == [
-        (
-            device,
-            True,
-            {
-                "drag_buttons": (e.BTN_MIDDLE,),
-                "drag_pixels_per_detent": 40,
-            },
-        )
+    assert [event for event in ui.events if event[0] == e.EV_KEY] == [
+        (e.EV_KEY, e.KEY_PAGEDOWN, 1),
+        (e.EV_KEY, e.KEY_PAGEDOWN, 0),
     ]
     assert "Listening for events on Mouse" in capsys.readouterr().out
 
 
 def test_main_accepts_drag_scroll_options(monkeypatch):
-    device = FakeDevice(name="Mouse", path="/dev/input/event5")
+    device = ManagedFakeDevice(name="Mouse", path="/dev/input/event5")
+    device.read_events = [
+        ev(e.EV_KEY, e.BTN_RIGHT, 1),
+        ev(e.EV_REL, e.REL_X, 80),
+        ev(e.EV_KEY, e.BTN_RIGHT, 0),
+    ]
+
+    def read_loop():
+        yield from device.read_events
+        raise KeyboardInterrupt
+
+    device.read_loop = read_loop
+    ui = FakeUI()
     monkeypatch.setattr(wheel.evdev, "InputDevice", lambda path: device)
     monkeypatch.setattr(wheel, "get_mice", lambda: [device])
-    calls = []
-    monkeypatch.setattr(
-        wheel,
-        "run",
-        lambda dev, remap, **options: calls.append((dev, remap, options)) or 0,
-    )
+    monkeypatch.setattr(wheel, "create_uinput", lambda device: ui)
 
     assert wheel.main(
         [
@@ -735,16 +742,10 @@ def test_main_accepts_drag_scroll_options(monkeypatch):
             "80",
         ]
     ) == 0
-    assert calls == [
-        (
-            device,
-            False,
-            {
-                "drag_buttons": (e.BTN_RIGHT,),
-                "drag_pixels_per_detent": 80,
-            },
-        )
+    assert [event for event in ui.events if event[0] == e.EV_REL] == [
+        (e.EV_REL, e.REL_HWHEEL, 1)
     ]
+    assert not [event for event in ui.events if event[:2] == (e.EV_KEY, e.BTN_RIGHT)]
 
 
 def test_main_rejects_zero_drag_scroll_pixels(monkeypatch, capsys):
