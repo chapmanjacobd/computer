@@ -6,8 +6,8 @@ if [ -f /etc/bashrc ]; then
 fi
 
 # User specific aliases and functions
-export PATH="$HOME/bin:$HOME/.cargo/bin:$PATH"
-export GOPATH=$HOME/.go
+export PATH="$HOME/bin:${XDG_DATA_HOME:-$HOME/.local/share}/cargo/bin:$PATH"
+export GOPATH="${XDG_DATA_HOME:-$HOME/.local/share}/go"
 export VISUAL=nano
 export EDITOR="$VISUAL"
 

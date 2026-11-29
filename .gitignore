@@ -13,7 +13,6 @@
 /*.srt
 /*.wmv
 /.*fakexinerama
-/.android/
 /.ansible-console_history
 /.antigravity
 /.aqbanking
@@ -49,6 +48,7 @@
 /.config/corectrl/
 /.config/czkawka
 /.config/darktable/
+/.config/dbt/
 /.config/dconf/
 /.config/device_automounter_kcmrc
 /.config/disco
@@ -79,6 +79,7 @@
 /.config/freerdp/
 /.config/gallery-dl/config.json
 /.config/gcloud/boto
+/.config/gemini/
 /.config/gh/
 /.config/GIMP/
 /.config/glogg/

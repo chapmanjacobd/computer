@@ -1,5 +1,5 @@
 set history save
-set history filename ~/.gdb_history
+set history filename ~/.local/state/gdb/history
 set history size 16384
 
 set listsize 40
@@ -18,10 +18,10 @@ set print object on
 set print pretty on
 
 define bl
-    source ~/.gdb.breakpoints
+    source ~/.local/state/gdb/breakpoints
 end
 define bs
-    save breakpoints ~/.gdb.breakpoints
+    save breakpoints ~/.local/state/gdb/breakpoints
 end
 alias il = info locals
 
