@@ -5,7 +5,6 @@ if [ -f ~/.bashrc ]; then
 	. ~/.bashrc
 fi
 
-GTK_USE_PORTAL=1
 #export LD_PRELOAD=/home/xk/.local/\$LIB/libstderred.so
 
 eval "$(dircolors)"

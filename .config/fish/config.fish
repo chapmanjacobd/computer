@@ -5,11 +5,6 @@ set -gx LESS_SHELL_COPTION -
 
 set NPM_PACKAGES "$HOME/.npm-packages"
 
-# Keep agent configuration and instruction sources in user config only.
-set -gx OPENCODE_CONFIG_PROJECT_DISABLE 1
-set -gx OPENCODE_DISABLE_CLAUDE_CODE 1
-set -gx COPILOT_CUSTOM_INSTRUCTIONS_DIRS "$HOME/.config/copilot"
-
 # Fedora installs the ccache wrappers in /usr/lib64/ccache and prepends them
 # from /etc/profile.d/ccache.sh, which is POSIX-only and never read by fish.
 # Put them first explicitly so gcc, g++, cc, c++ and the cross compilers such
