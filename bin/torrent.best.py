@@ -10,8 +10,9 @@ activity_info cards, grouped similar-torrents tables, the UNIT3D
 /torrents/similar/{category}.{tmdb} article.similar-torrent-row lists) are
 detected from their contents rather than by URL. Torrents carrying a
 taglist=horror link are printed to stderr and skipped.
-Rows with a direct download link are downloaded without fetching the detail page;
-other selected /torrent/ pages download their .torrent plus the newest
+Tracker details.php pages are loaded and their download.php link is downloaded as
+the .torrent. Rows with a direct download link are downloaded without fetching the
+detail page; other selected /torrent/ pages download their .torrent plus the newest
 downloadable English subtitle into --prefix (default: ~/Downloads).
 
 Links are paced with --sleep-links (default: 3 seconds). If a 429 or 403 is
@@ -98,6 +99,9 @@ UNIT3D_TORRENTS_COLUMNS = {
 ISO_DATE_PATTERN = re.compile(
     r"\b(\d{4})-(\d{2})-(\d{2})(?:[ T]?(\d{2}):(\d{2})(?::(\d{2}))?)?"
 )
+
+DETAILS_PHP_PATTERN = re.compile(r"(?:^|/)details\.php$", re.IGNORECASE)
+DOWNLOAD_PHP_PATTERN = re.compile(r"(?:^|/)download\.php$", re.IGNORECASE)
 
 AGE_UNITS = [
     (r"(\d+(?:\.\d+)?)\s*years?", 365),
@@ -547,6 +551,16 @@ def is_download_href(href):
     return path.endswith("/download") or "/download/" in path or is_action_download(href)
 
 
+def is_details_php_url(url):
+    """Detect tracker detail pages such as /details.php?id=123."""
+    return bool(DETAILS_PHP_PATTERN.search(urlparse(url or "").path)) and bool(url_query(url).get("id"))
+
+
+def is_download_php_href(href):
+    """Detect tracker download links such as /download.php?id=123."""
+    return bool(DOWNLOAD_PHP_PATTERN.search(urlparse(href or "").path))
+
+
 def is_torrent_detail_link(href):
     if is_download_href(href):
         return False
@@ -737,11 +751,8 @@ def direct_download_filename(candidate):
     return path_utils.clean_path(f"{prefix}{candidate.title}.torrent".encode(), max_name_len=255)
 
 
-def action_download_filename(details, torrent_url):
-    """Name a Gazelle ?action=download response after its torrent, not torrents.php."""
-    if not is_action_download(details.download_url or ""):
-        return None
-
+def query_download_filename(details, torrent_url):
+    """Name a script-based download response after its torrent, not the script itself."""
     torrent_id = torrent_id_from_url(details.download_url) or torrent_id_from_url(torrent_url)
     title = details.title.strip()
     if not torrent_id and not title:
@@ -750,6 +761,20 @@ def action_download_filename(details, torrent_url):
     prefix = f"{torrent_id} - " if torrent_id else ""
     suffix = title or "torrent"
     return path_utils.clean_path(f"{prefix}{suffix}.torrent".encode(), max_name_len=255)
+
+
+def action_download_filename(details, torrent_url):
+    """Name a Gazelle ?action=download response after its torrent, not torrents.php."""
+    if not is_action_download(details.download_url or ""):
+        return None
+    return query_download_filename(details, torrent_url)
+
+
+def download_php_filename(details, torrent_url):
+    """Name a download.php response after its torrent, not download.php."""
+    if not is_download_php_href(details.download_url or ""):
+        return None
+    return query_download_filename(details, torrent_url)
 
 
 def has_horror_tag(element):
@@ -1069,6 +1094,41 @@ def action_download_url(soup, base_url=None):
             if torrent_id_from_url(anchor["href"]) == wanted:
                 return anchor["href"]
     return anchors[0]["href"]
+
+
+def details_php_download_url(soup, base_url=None):
+    """Find the download.php link on a details.php page, preferring the page's own id."""
+    anchors = [anchor for anchor in soup.find_all("a", href=True) if is_download_php_href(anchor["href"])]
+    if not anchors:
+        return None
+
+    wanted = torrent_id_from_url(base_url)
+    if wanted:
+        for anchor in anchors:
+            if torrent_id_from_url(anchor["href"]) == wanted:
+                return absolute_url(anchor["href"], base_url)
+    return absolute_url(anchors[0]["href"], base_url)
+
+
+def details_php_title(soup):
+    for selector in ("h1", "title"):
+        element = soup.select_one(selector)
+        if element is not None:
+            title = element.get_text(" ", strip=True)
+            if title:
+                return title
+    return ""
+
+
+def parse_details_php_page(soup, base_url=None):
+    """Parse a details.php page; its only needed content is the download.php link."""
+    return TorrentPage(
+        title=details_php_title(soup),
+        download_url=details_php_download_url(soup, base_url),
+        subtitle_url=None,
+        subtitle_age_years=None,
+        is_english_subtitle=False,
+    )
 
 
 def parse_torrent_page(soup, base_url=None):
@@ -1399,7 +1459,7 @@ def process_url(args, url, state=None):
     state = state or RunState()
 
     if state.network_stopped and not getattr(args, "local_html", False):
-        if is_torrent_url(url) or is_torrents_url(url):
+        if is_torrent_url(url) or is_torrents_url(url) or is_details_php_url(url):
             add_remaining(state, url)
             log.warning("Queued %s (network stopped after HTTP 429/403)", url)
         else:
@@ -1418,6 +1478,7 @@ def process_url(args, url, state=None):
         return download_direct_torrents(args, torrent_url, state)
 
     direct_torrent_url = is_torrent_url(url)
+    details_php_url = is_details_php_url(url)
 
     try:
         html = fetch_html(args, url)
@@ -1426,7 +1487,7 @@ def process_url(args, url, state=None):
             raise
         state.downloads_blocked = True
         state.network_stopped = True
-        if direct_torrent_url:
+        if direct_torrent_url or details_php_url:
             add_remaining(state, url)
             log.warning("HTTP 429/403 while fetching %s; queued it and stopping network requests", url)
         else:
@@ -1440,7 +1501,7 @@ def process_url(args, url, state=None):
     soup = BeautifulSoup(html, "html.parser")
     base_url = None if getattr(args, "local_html", False) else url
 
-    if direct_torrent_url or (is_torrent_detail_page(soup) and not is_listing_url(url)):
+    if direct_torrent_url or details_php_url or (is_torrent_detail_page(soup) and not is_listing_url(url)):
         torrent_url = url
         if getattr(args, "select_only", False):
             print(torrent_url)
@@ -1449,6 +1510,16 @@ def process_url(args, url, state=None):
             add_remaining(state, torrent_url)
             log.warning("Downloads disabled after HTTP 429/403; queued %s", torrent_url)
             return False
+        if details_php_url:
+            details = parse_details_php_page(soup, base_url)
+            return download_selected(
+                args,
+                torrent_url,
+                details,
+                state,
+                output_name=download_php_filename(details, torrent_url),
+                has_subtitle_info=False,
+            )
         details = parse_torrent_page(soup, base_url)
         return download_selected(
             args,

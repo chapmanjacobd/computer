@@ -494,6 +494,80 @@ def test_parse_action_download_link_prefers_current_torrent():
     )
 
 
+def test_parse_details_php_page_uses_download_php_link():
+    details = torrent_best.parse_details_php_page(
+        soup_for("details_php_page.html"),
+        "https://example.com/details.php?id=5123",
+    )
+
+    assert details.title == "Ubuntu 24.04.1 Desktop amd64"
+    assert details.download_url == (
+        "https://example.com/download.php?id=5123&type=torrent&passkey=abc"
+    )
+    assert details.subtitle_url is None
+    assert details.is_english_subtitle is False
+
+
+def test_parse_details_php_page_without_download_link():
+    page = BeautifulSoup(
+        "<html><body><h1>Nothing here</h1></body></html>", "html.parser"
+    )
+    details = torrent_best.parse_details_php_page(
+        page, "https://example.com/details.php?id=1"
+    )
+
+    assert details.download_url is None
+
+
+def test_details_php_url_detection():
+    assert torrent_best.is_details_php_url("https://example.com/details.php?id=5123")
+    assert not torrent_best.is_details_php_url("https://example.com/details.php")
+    assert not torrent_best.is_details_php_url("https://example.com/torrent/5123")
+
+
+def test_process_details_php_page_downloads_download_php_link(monkeypatch, tmp_path):
+    details_url = "https://example.com/details.php?id=5123"
+    pages = {details_url: read_fixture("details_php_page.html")}
+    downloads = []
+
+    def fake_fetch(args, url):
+        assert url == details_url
+        return pages[url]
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    torrent_best.process_url(args, details_url, state)
+
+    assert downloads == [
+        (
+            "https://example.com/download.php?id=5123&type=torrent&passkey=abc",
+            "5123 Ubuntu 24.04.1 Desktop amd64.torrent",
+        )
+    ]
+    assert state.torrents_downloaded == 1
+    assert state.remaining_torrent_urls == []
+
+
+def test_details_php_page_is_queued_when_network_stopped():
+    args = SimpleNamespace(local_html=False, select_only=False, prefix="/tmp")
+    state = torrent_best.RunState(network_stopped=True)
+
+    assert (
+        torrent_best.process_url(args, "https://example.com/details.php?id=5123", state)
+        is False
+    )
+    assert state.remaining_torrent_urls == [
+        "https://example.com/details.php?id=5123"
+    ]
+
+
 def test_torrent_page_without_downloadable_subtitle():
     details = torrent_best.parse_torrent_page(soup_for("torrent_no_subtitle.html"))
 
@@ -1291,6 +1365,26 @@ def test_action_download_filename_variants():
         title="",
     )
     assert torrent_best.action_download_filename(details, "not a torrent") is None
+
+
+def test_download_php_filename_variants():
+    details = SimpleNamespace(
+        download_url="https://example.com/download.php?id=7&type=torrent",
+        title="Some Torrent",
+    )
+    assert (
+        torrent_best.download_php_filename(details, "https://example.com/details.php?id=1")
+        == "7 Some Torrent.torrent"
+    )
+
+    details = SimpleNamespace(
+        download_url="https://example.com/torrents.php?action=download&id=7",
+        title="Some Torrent",
+    )
+    assert (
+        torrent_best.download_php_filename(details, "https://example.com/torrent/7")
+        is None
+    )
 
 
 def test_activity_card_fallbacks():
