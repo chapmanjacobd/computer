@@ -1702,11 +1702,8 @@ def test_download_selected_without_download_url(caplog):
     assert "Could not find a download link" in caplog.text
 
 
-def test_download_selected_subtitle_stop_error(monkeypatch):
-    calls = []
-
+def test_download_selected_subtitle_stop_error(monkeypatch, caplog):
     def download(args, url, output_name=None):
-        calls.append(url)
         if "subtitle" in url:
             raise HTTPTooManyRequestsError()
         return "/tmp/1.torrent"
@@ -1726,10 +1723,7 @@ def test_download_selected_subtitle_stop_error(monkeypatch):
     assert state.downloads_blocked
     assert state.remaining_torrent_urls == ["https://host/torrent/1"]
     assert state.torrents_downloaded == 1
-    assert calls == [
-        "https://host/download/torrent/1.torrent",
-        "https://host/download/subtitle/1.srt",
-    ]
+    assert "while downloading the subtitle" in caplog.text
 
 
 def test_download_selected_subtitle_raises_other_errors(monkeypatch):
@@ -1920,9 +1914,10 @@ def test_process_url_nested_torrent_fetch_errors(monkeypatch):
     )
 
 
-def test_main_processes_paths_and_saves_remaining(monkeypatch, capsys):
+def test_main_processes_paths_and_saves_remaining(monkeypatch, capsys, tmp_path):
     args = SimpleNamespace(drain_backlog=False, selenium=False)
     monkeypatch.setattr(torrent_best, "parse_args", lambda: args)
+    monkeypatch.setattr(torrent_best, "TORRENT_LIST_ROOT", tmp_path)
     monkeypatch.setattr(
         torrent_best.shell_utils, "gen_paths", lambda args: ["https://host/movie/x"]
     )
@@ -1932,36 +1927,32 @@ def test_main_processes_paths_and_saves_remaining(monkeypatch, capsys):
         state.torrents_downloaded += 1
 
     monkeypatch.setattr(torrent_best, "process_url", process)
-    saved = []
-    monkeypatch.setattr(
-        torrent_best,
-        "save_remaining_torrents",
-        lambda urls: saved.append(list(urls)),
-    )
+
     assert torrent_best.main() is None
-    assert saved == [["https://host/movie/x"]]
+    assert (tmp_path / "host.list").read_text().splitlines() == [
+        "https://host/movie/x"
+    ]
     assert "Total .torrent files downloaded: 1" in capsys.readouterr().err
 
 
-def test_main_drain_backlog_and_selenium_shutdown(monkeypatch):
-    driver = object()
-    args = SimpleNamespace(drain_backlog=True, selenium=True, driver=driver)
+def test_main_drain_backlog_and_selenium_shutdown(
+    monkeypatch, capsys, caplog, tmp_path
+):
+    class FakeDriver:
+        def __init__(self):
+            self.quits = 0
+
+        def quit(self):
+            self.quits += 1
+
+    driver = FakeDriver()
+    args = SimpleNamespace(
+        drain_backlog=True, selenium=True, driver=driver, verbose=0, manual=True
+    )
     monkeypatch.setattr(torrent_best, "parse_args", lambda: args)
-    called = []
-    monkeypatch.setattr(
-        torrent_best,
-        "process_torrent_lists",
-        lambda args, state: called.append("backlog"),
-    )
-    quit_calls = []
-    monkeypatch.setattr(
-        torrent_best.web, "quit_selenium", lambda args: quit_calls.append(args)
-    )
-    monkeypatch.setattr(
-        torrent_best,
-        "print_download_summary",
-        lambda state: called.append("summary"),
-    )
+    monkeypatch.setattr(torrent_best, "TORRENT_LIST_ROOT", tmp_path)
+
     assert torrent_best.main() is None
-    assert called == ["backlog", "summary"]
-    assert quit_calls == [args]
+    assert "No .list files found" in caplog.text
+    assert "Total .torrent files downloaded: 0" in capsys.readouterr().err
+    assert driver.quits == 1
