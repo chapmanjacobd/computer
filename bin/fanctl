@@ -384,8 +384,9 @@ def set_max(channel: Channel) -> None:
         channel.value = 255
 
 
-def read_snapshot(path: Path = SNAPSHOT_PATH) -> list[dict[str, int | str]]:
+def read_snapshot(path: Path | None = None) -> list[dict[str, int | str]]:
     """Read the boot snapshot, returning an empty list if absent or corrupt."""
+    path = path or SNAPSHOT_PATH
     try:
         raw = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
