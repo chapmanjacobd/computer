@@ -7,7 +7,6 @@ import importlib.machinery
 import importlib.util
 import io
 import json
-import subprocess
 import sys
 import types
 from pathlib import Path
@@ -261,6 +260,22 @@ def make_channel(
     )
 
 
+@pytest.fixture
+def fake_systemctl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put a fake systemctl first on PATH and return its invocation log."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "systemctl.log"
+    script = bin_dir / "systemctl"
+    script.write_text(
+        '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$SYSTEMCTL_LOG"\nexit "${SYSTEMCTL_EXIT:-0}"\n'
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setenv("SYSTEMCTL_LOG", str(log))
+    return log
+
+
 def test_channel_properties() -> None:
     channel = fc.Channel(
         chip="nct6798",
@@ -351,30 +366,27 @@ def test_resolve_target_rejects_empty_and_malformed() -> None:
         fc.resolve_target("nct6798:banana", [])
 
 
-def test_set_auto_prefers_first_available_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    writes: list[tuple[Path, int | str]] = []
-    monkeypatch.setattr(
-        fc, "write_attr", lambda path, value: writes.append((path, value))
-    )
-    channel = make_channel()
+def test_set_auto_prefers_first_available_mode(tmp_path: Path) -> None:
+    device = make_chip(tmp_path, "hwmon0", "nct6798", pwm1=128, pwm1_enable=1)
+    channel = fc.discover(tmp_path)[0]
+
     assert fc.set_auto(channel) == 2
+    assert (device / "pwm1_enable").read_text().strip() == "2"
     assert channel.enable == 2
-    assert [value for _, value in writes] == [2]
 
 
-def test_set_auto_falls_back_to_other_modes(monkeypatch: pytest.MonkeyPatch) -> None:
-    attempts: list[int | str] = []
-
+def test_set_auto_falls_back_when_preferred_mode_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     def writing(path: Path, value: int | str) -> None:
-        attempts.append(value)
-        if value != 5:
+        if value == 2:
             raise OSError("unsupported")
 
     monkeypatch.setattr(fc, "write_attr", writing)
     channel = make_channel()
+
     assert fc.set_auto(channel) == 5
     assert channel.enable == 5
-    assert attempts == [2, 5]
 
 
 def test_set_auto_reports_all_failures(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -486,67 +498,70 @@ def test_service_unit_text_and_executable_quoting() -> None:
     )
 
 
-def test_run_systemctl_missing_and_failing(
-    monkeypatch: pytest.MonkeyPatch,
+def test_run_systemctl_missing_returns_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(fc.shutil, "which", lambda name: None)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+
     assert fc.run_systemctl("daemon-reload") is False
 
-    monkeypatch.setattr(fc.shutil, "which", lambda name: "/usr/bin/systemctl")
-    calls: list[list[str]] = []
 
-    def failing(command: list[str], **kwargs: object) -> None:
-        calls.append(command)
-        raise subprocess.CalledProcessError(1, command)
+def test_run_systemctl_passes_arguments(
+    fake_systemctl: Path,
+) -> None:
+    assert fc.run_systemctl("enable", "fanctl.service") is True
+    assert fake_systemctl.read_text().splitlines() == ["enable fanctl.service"]
 
-    monkeypatch.setattr(fc.subprocess, "run", failing)
+
+def test_run_systemctl_failure_returns_false(
+    fake_systemctl: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SYSTEMCTL_EXIT", "1")
+
     assert fc.run_systemctl("enable", "fanctl.service") is False
-    assert calls == [["/usr/bin/systemctl", "enable", "fanctl.service"]]
-
-
-def test_run_systemctl_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(fc.shutil, "which", lambda name: "/usr/bin/systemctl")
-    calls: list[list[str]] = []
-    monkeypatch.setattr(
-        fc.subprocess,
-        "run",
-        lambda command, **kwargs: calls.append(command),
-    )
-    assert fc.run_systemctl("daemon-reload") is True
-    assert calls == [["/usr/bin/systemctl", "daemon-reload"]]
+    assert fake_systemctl.read_text().splitlines() == ["enable fanctl.service"]
 
 
 def test_install_boot_writes_snapshot_and_unit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_systemctl: Path
 ) -> None:
     snapshot = tmp_path / "boot.json"
     unit = tmp_path / "fanctl.service"
     monkeypatch.setattr(fc, "SNAPSHOT_PATH", snapshot)
     monkeypatch.setattr(fc, "UNIT_PATH", unit)
-    calls: list[tuple[str, ...]] = []
-    monkeypatch.setattr(fc, "run_systemctl", lambda *args: calls.append(args) or True)
 
     entries = [{"chip": "nct6798", "pwm": 1, "enable": 1, "value": 64}]
     fc.install_boot(entries)
+
     assert fc.read_snapshot(snapshot) == entries
     assert "ExecStart=" in unit.read_text()
-    assert calls == [("daemon-reload",), ("enable", "--now", fc.SERVICE_NAME)]
+    assert fake_systemctl.read_text().splitlines() == [
+        "daemon-reload",
+        f"enable --now {fc.SERVICE_NAME}",
+    ]
 
 
 def test_install_boot_warns_when_enable_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fake_systemctl: Path,
 ) -> None:
     monkeypatch.setattr(fc, "SNAPSHOT_PATH", tmp_path / "boot.json")
     monkeypatch.setattr(fc, "UNIT_PATH", tmp_path / "fanctl.service")
-    monkeypatch.setattr(fc, "run_systemctl", lambda *args: False)
+    monkeypatch.setenv("SYSTEMCTL_EXIT", "1")
+
     fc.install_boot([])
+
     captured = capsys.readouterr()
     assert "could not enable fanctl.service" in captured.err
     assert "systemctl daemon-reload" in captured.err
 
 
 def test_remove_boot_disables_and_deletes_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_systemctl: Path
 ) -> None:
     snapshot = tmp_path / "boot.json"
     unit = tmp_path / "fanctl.service"
@@ -554,25 +569,29 @@ def test_remove_boot_disables_and_deletes_files(
     unit.write_text("unit")
     monkeypatch.setattr(fc, "SNAPSHOT_PATH", snapshot)
     monkeypatch.setattr(fc, "UNIT_PATH", unit)
-    calls: list[tuple[str, ...]] = []
-    monkeypatch.setattr(fc, "run_systemctl", lambda *args: calls.append(args) or True)
 
     fc.remove_boot()
+
     assert not snapshot.exists()
     assert not unit.exists()
-    assert calls == [
-        ("disable", "--now", fc.SERVICE_NAME),
-        ("daemon-reload",),
+    assert fake_systemctl.read_text().splitlines() == [
+        f"disable --now {fc.SERVICE_NAME}",
+        "daemon-reload",
     ]
 
 
 def test_remove_boot_tolerates_missing_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_systemctl: Path
 ) -> None:
     monkeypatch.setattr(fc, "SNAPSHOT_PATH", tmp_path / "absent.json")
     monkeypatch.setattr(fc, "UNIT_PATH", tmp_path / "absent.service")
-    monkeypatch.setattr(fc, "run_systemctl", lambda *args: True)
+
     fc.remove_boot()
+
+    assert fake_systemctl.read_text().splitlines() == [
+        f"disable --now {fc.SERVICE_NAME}",
+        "daemon-reload",
+    ]
 
 
 def test_restore_snapshot_without_entries(capsys: pytest.CaptureFixture[str]) -> None:
