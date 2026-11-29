@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Mirror audio to the USB dongle (with its channels swapped) and to HDMI for
+# as long as this runs. Both extra sinks disappear again when the script
+# exits, Ctrl-C included.
+#
+# The permanent combine_sink mirrors to every real output at once; this is the
+# occasional "two devices as one" setup instead.
+#
+# Pass --verbose to see the pactl calls.
+set -Eeuo pipefail
+
+DONGLE=${DONGLE:-alsa_output.usb-Apple__Inc._USB-C_to_3.5mm_Headphone_Jack_Adapter_DWH152405TPJKLTA5-00.analog-stereo}
+HDMI=${HDMI:-alsa_output.pci-0000_01_00.1.hdmi-stereo-extra4}
+# Must keep the surround_ prefix: combine_sink skips node names matching
+# ^(combine_sink|surround_) so it does not feed this sink as well.
+NAME=${NAME:-surround_sink}
+DESCRIPTION=${DESCRIPTION:-Surround Sound}
+
+usage() {
+    sed -n '2,9p' "$0" | sed 's/^# \?//'
+}
+
+case ${1:-} in
+    -h|--help) usage; exit 0 ;;
+    -v|--verbose) set -x ;;
+    "") ;;
+    *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
+esac
+
+modules=()
+sleeper=
+
+cleanup() {
+    trap - EXIT INT TERM HUP
+    local module
+    if [[ -n $sleeper ]]; then
+        kill "$sleeper" 2>/dev/null || true
+        wait "$sleeper" 2>/dev/null || true
+    fi
+    (( ${#modules[@]} )) || return 0
+    for module in "${modules[@]}"; do
+        pactl unload-module "$module" >/dev/null 2>&1 || true
+    done
+    modules=()
+    echo "Removed $DESCRIPTION." >&2
+}
+trap cleanup EXIT INT TERM HUP
+
+# The dongle has its channels swapped, so give it its own corrected sink.
+modules+=("$(pactl load-module module-remap-sink \
+    sink_name="${NAME%_sink}_dongle" \
+    master="$DONGLE" \
+    master_channel_map=front-right,front-left \
+    channel_map=front-left,front-right)")
+
+# latency_compensate lines the devices up dynamically instead of a fixed delay.
+# The module argument parser splits values on spaces, so the description uses a
+# non-breaking space to keep it readable as "Surround Sound".
+nbsp=$'\u00a0'
+modules+=("$(pactl load-module module-combine-sink \
+    sink_name="$NAME" \
+    sinks="${NAME%_sink}_dongle,$HDMI" \
+    sink_properties="device.description=${DESCRIPTION// /$nbsp}" \
+    latency_compensate=1)")
+
+echo "$DESCRIPTION is up as '$NAME'. Pick it in the mixer; Ctrl-C to remove it." >&2
+
+sleep infinity &
+sleeper=$!
+wait "$sleeper"
