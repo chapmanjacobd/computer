@@ -20,18 +20,23 @@ into it.
 
 ``git absorb BASE..TIP`` squashes the git range after BASE through TIP into a
 single commit on top of BASE, keeping TIP's message, author, and tree. BASE is
-kept. This form accepts ranges that are not on the first-parent chain:
+kept. This form accepts ranges that are not on the first-parent chain and folds
+any merge commits inside the range into the result:
 
     git absorb 6b9b402..HEAD^
 
 TIP must be on the first-parent history of HEAD. Commits after TIP up to HEAD
-are replayed with their trees and authors unchanged, so the working tree is
-never changed. A backup branch is created unless --no-backup.
+are replayed with their trees, authors, and committers unchanged, so the
+working tree is never changed. A backup branch is created unless --no-backup.
 
-The rewritten commit gets a new committer timestamp. Commit hooks and GPG
-signing are not run. Merge commits and merge side branches are refused in the
-SOURCE TARGET form. The final tree is verified against HEAD before the branch
-is moved.
+The collapsed commit gets a new committer timestamp. Commit hooks and GPG
+signing are not run, and existing signatures and encoding headers are dropped.
+Merge commits and merge side branches are refused in the SOURCE TARGET form.
+The rewritten tip's tree is verified against the original HEAD tree after the
+branch moves, and the move is rolled back if they differ.
+
+This is unrelated to Phillip Wood's ``git-absorb``, which folds staged changes
+into earlier commits.
 """
 
 from __future__ import annotations
@@ -50,7 +55,7 @@ from pathlib import Path
 
 PROG = "git absorb"
 LOG = logging.getLogger("git-absorb")
-AUTHOR_DATE_RE = re.compile(r"\d+ [+-]\d{4}")
+AUTHOR_DATE_RE = re.compile(r"-?\d+ [+-]\d{4}")
 
 
 class AbsorbError(RuntimeError):
@@ -67,6 +72,9 @@ class Commit:
     author_name: str
     author_email: str
     author_date: str
+    committer_name: str
+    committer_email: str
+    committer_date: str
     message: str
 
     @property
@@ -78,6 +86,38 @@ class Commit:
     def subject(self) -> str:
         """Return the first line of the commit message."""
         return self.message.splitlines()[0] if self.message else ""
+
+
+def parse_identity(line: str, role: str) -> tuple[str, str, str]:
+    """Split an author or committer line into name, email, and date.
+
+    Parameters
+    ----------
+    line
+        The value after the ``author`` or ``committer`` header keyword.
+    role
+        Either ``"author"`` or ``"committer"``, used in error messages.
+
+    Returns
+    -------
+    tuple[str, str, str]
+        The name, email, and raw date.
+
+    Examples
+    --------
+    >>> parse_identity("Alice <alice@example.com> 1700000000 +0000", "author")
+    ('Alice', 'alice@example.com', '1700000000 +0000')
+    """
+    if "> " not in line:
+        raise AbsorbError(f"cannot parse {role} line: {line!r}")
+
+    name_email, date = line.rsplit("> ", 1)
+    if " <" not in name_email:
+        raise AbsorbError(f"cannot parse {role} name and email: {name_email!r}")
+    name, email = name_email.rsplit(" <", 1)
+    if not AUTHOR_DATE_RE.fullmatch(date):
+        raise AbsorbError(f"cannot parse {role} date: {date!r}")
+    return name, email, date
 
 
 def parse_raw_commit(raw: str) -> Commit:
@@ -99,6 +139,7 @@ def parse_raw_commit(raw: str) -> Commit:
     ...     "tree " + "a" * 40 + "\\n"
     ...     "parent " + "b" * 40 + "\\n"
     ...     "author Alice <alice@example.com> 1700000000 +0000\\n"
+    ...     "committer Bob <bob@example.com> 1700000001 +0000\\n"
     ...     "\\n"
     ...     "Subject\\n"
     ... )
@@ -109,6 +150,8 @@ def parse_raw_commit(raw: str) -> Commit:
     True
     >>> commit.author_name, commit.author_email, commit.author_date
     ('Alice', 'alice@example.com', '1700000000 +0000')
+    >>> commit.committer_name, commit.committer_email, commit.committer_date
+    ('Bob', 'bob@example.com', '1700000001 +0000')
     >>> commit.message
     'Subject\\n'
     """
@@ -119,6 +162,7 @@ def parse_raw_commit(raw: str) -> Commit:
     tree = ""
     parents: list[str] = []
     author_line = ""
+    committer_line = ""
     for line in header.splitlines():
         if line.startswith("tree "):
             tree = line[5:]
@@ -126,18 +170,16 @@ def parse_raw_commit(raw: str) -> Commit:
             parents.append(line[7:])
         elif line.startswith("author "):
             author_line = line[7:]
+        elif line.startswith("committer "):
+            committer_line = line[10:]
 
-    if not tree or not author_line:
-        raise AbsorbError("commit object is missing its tree or author")
-    if "> " not in author_line:
-        raise AbsorbError(f"cannot parse author line: {author_line!r}")
+    if not tree or not author_line or not committer_line:
+        raise AbsorbError("commit object is missing its tree, author, or committer")
 
-    name_email, author_date = author_line.rsplit("> ", 1)
-    if " <" not in name_email:
-        raise AbsorbError(f"cannot parse author name and email: {name_email!r}")
-    author_name, author_email = name_email.rsplit(" <", 1)
-    if not AUTHOR_DATE_RE.fullmatch(author_date):
-        raise AbsorbError(f"cannot parse author date: {author_date!r}")
+    author_name, author_email, author_date = parse_identity(author_line, "author")
+    committer_name, committer_email, committer_date = parse_identity(
+        committer_line, "committer"
+    )
 
     return Commit(
         sha="",
@@ -146,6 +188,9 @@ def parse_raw_commit(raw: str) -> Commit:
         author_name=author_name,
         author_email=author_email,
         author_date=author_date,
+        committer_name=committer_name,
+        committer_email=committer_email,
+        committer_date=committer_date,
         message=message,
     )
 
@@ -315,25 +360,43 @@ def configure_logging(verbose: bool) -> None:
 
 
 def print_plan(
-    source: Commit,
-    target: Commit,
+    absorbed: Commit,
+    onto: Commit,
     between: Sequence[Commit],
     later: Sequence[Commit],
     backup: str,
     *,
     range_label: str | None = None,
 ) -> None:
-    """Print what will be rewritten."""
+    """Print what will be rewritten.
+
+    Parameters
+    ----------
+    absorbed
+        The commit whose subject heads the plan. In the range form this is the
+        tip and it is listed with the commits that will be folded into it.
+    onto
+        The commit the result lands on: the target of the pair form, or the
+        base of the range form.
+    between
+        Commits that will be folded in alongside *absorbed*.
+    later
+        Commits that will be replayed on top.
+    backup
+        The backup branch name, or an empty string when there is none.
+    range_label
+        The ``BASE..TIP`` label, or ``None`` for the pair form.
+    """
     if range_label is None:
-        print(f"Absorb {source.short} {source.subject}")
+        print(f"Absorb {absorbed.short} {absorbed.subject}")
         for commit in between:
             print(f"       {commit.short} {commit.subject}")
-        print(f"  into {target.short} {target.subject}")
+        print(f"  into {onto.short} {onto.subject}")
     else:
         print(f"Absorb range {range_label}")
-        for commit in [*between, target]:
+        for commit in [*between, absorbed]:
             print(f"       {commit.short} {commit.subject}")
-        print(f"  onto {source.short} {source.subject}")
+        print(f"  onto {onto.short} {onto.subject}")
     print()
     if later:
         plural = "" if len(later) == 1 else "s"
@@ -357,19 +420,43 @@ def confirm() -> bool:
     return answer.strip().lower() in {"y", "yes"}
 
 
-def create_commit(target: Commit, tree: str, parent_sha: str | None) -> str:
-    """Create a commit with *tree* and TARGET's metadata on *parent_sha*."""
+def create_commit(
+    metadata: Commit,
+    tree: str,
+    parent_sha: str | None,
+    *,
+    preserve_committer: bool = False,
+) -> str:
+    """Create a commit with *tree* and *metadata* on *parent_sha*.
+
+    Parameters
+    ----------
+    metadata
+        Supplies the author and message, and the committer when
+        *preserve_committer* is set.
+    tree
+        The tree to record.
+    parent_sha
+        The parent commit, or ``None`` for a root commit.
+    preserve_committer
+        Keep *metadata*'s committer identity and date. Used when replaying
+        commits that are not part of the absorbed range.
+    """
     env = os.environ.copy()
-    env["GIT_AUTHOR_NAME"] = target.author_name
-    env["GIT_AUTHOR_EMAIL"] = target.author_email
-    env["GIT_AUTHOR_DATE"] = target.author_date
+    env["GIT_AUTHOR_NAME"] = metadata.author_name
+    env["GIT_AUTHOR_EMAIL"] = metadata.author_email
+    env["GIT_AUTHOR_DATE"] = metadata.author_date
+    if preserve_committer:
+        env["GIT_COMMITTER_NAME"] = metadata.committer_name
+        env["GIT_COMMITTER_EMAIL"] = metadata.committer_email
+        env["GIT_COMMITTER_DATE"] = metadata.committer_date
 
     args: list[str] = ["commit-tree", tree]
     if parent_sha is not None:
         args.extend(["-p", parent_sha])
     args.extend(["-F", "-"])
 
-    result = git(args, input_text=target.message, env=env)
+    result = git(args, input_text=metadata.message, env=env)
     new_sha = result.stdout.strip()
     if not new_sha:
         raise AbsorbError("git commit-tree produced no commit")
@@ -481,7 +568,8 @@ def absorb(args: argparse.Namespace) -> int:
                 f"range tip {tip.short} is not on the first-parent history of HEAD"
             )
 
-        ensure_clean()
+        if not args.dry_run:
+            ensure_clean()
 
         parent_sha: str | None = base.sha
         between_shas = git(
@@ -493,6 +581,7 @@ def absorb(args: argparse.Namespace) -> int:
             ]
         ).stdout.split()
         between = [commit_metadata(sha) for sha in between_shas if sha != tip.sha]
+        absorbed, onto = tip, base
         metadata = tip
         tree = tip.tree
         newer = tip
@@ -529,7 +618,8 @@ def absorb(args: argparse.Namespace) -> int:
                 f"{newer_role} {newer.short}"
             )
 
-        ensure_clean()
+        if not args.dry_run:
+            ensure_clean()
 
         parent_sha = older.parents[0] if older.parents else None
         between_shas = git(
@@ -541,6 +631,13 @@ def absorb(args: argparse.Namespace) -> int:
             ]
         ).stdout.split()
         between = [commit_metadata(sha) for sha in between_shas]
+        for commit in between:
+            if len(commit.parents) > 1:
+                raise AbsorbError(
+                    f"commit {commit.short} between the endpoints is a merge "
+                    "commit; refusing to absorb it"
+                )
+        absorbed, onto = source, target
         metadata = target
         tree = newer.tree
         range_label = None
@@ -563,8 +660,8 @@ def absorb(args: argparse.Namespace) -> int:
 
     backup = "" if args.no_backup else backup_branch_name(newer.sha)
     print_plan(
-        source,
-        metadata,
+        absorbed,
+        onto,
         between,
         later,
         backup,
@@ -576,8 +673,8 @@ def absorb(args: argparse.Namespace) -> int:
         return 0
 
     if not args.yes and not confirm():
-        print("Aborted.")
-        return 1
+        print("Aborted; nothing changed.")
+        return 0
 
     if backup:
         git(["branch", backup, head])
@@ -587,7 +684,12 @@ def absorb(args: argparse.Namespace) -> int:
 
     new_head = new_sha
     for commit in later:
-        new_head = create_commit(commit, commit.tree, new_head)
+        new_head = create_commit(
+            commit,
+            commit.tree,
+            new_head,
+            preserve_committer=True,
+        )
 
     try:
         git(
@@ -602,7 +704,11 @@ def absorb(args: argparse.Namespace) -> int:
         )
         verify_head(new_head, head_tree)
     except AbsorbError:
-        if resolve("HEAD") == new_head:
+        try:
+            moved = resolve("HEAD") == new_head
+        except AbsorbError:
+            moved = False
+        if moved:
             git(
                 [
                     "update-ref",
@@ -631,6 +737,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return absorb(args)
     except AbsorbError as exc:
+        sys.stdout.flush()
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return 1
 
