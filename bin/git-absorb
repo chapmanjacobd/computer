@@ -50,16 +50,24 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 PROG = "git absorb"
 LOG = logging.getLogger("git-absorb")
 AUTHOR_DATE_RE = re.compile(r"-?\d+ [+-]\d{4}")
+BACKUP_PREFIX = "backup/absorb"
+SHORT_SHA_LEN = 7
+ROLLBACK_MESSAGE = "git absorb: rollback"
 
 
 class AbsorbError(RuntimeError):
     """Raised when a safe absorb cannot be completed."""
+
+
+def abbrev(sha: str) -> str:
+    """Return the short form of *sha* used in output and backup names."""
+    return sha[:SHORT_SHA_LEN]
 
 
 @dataclass(frozen=True)
@@ -80,7 +88,7 @@ class Commit:
     @property
     def short(self) -> str:
         """Return the abbreviated SHA."""
-        return self.sha[:7]
+        return abbrev(self.sha)
 
     @property
     def subject(self) -> str:
@@ -120,18 +128,20 @@ def parse_identity(line: str, role: str) -> tuple[str, str, str]:
     return name, email, date
 
 
-def parse_raw_commit(raw: str) -> Commit:
+def parse_raw_commit(raw: str, sha: str = "") -> Commit:
     """Parse output from ``git cat-file commit``.
 
     Parameters
     ----------
     raw
         The complete commit object, including headers, blank line, and message.
+    sha
+        The commit's object name, when the caller already knows it.
 
     Returns
     -------
     Commit
-        The parsed commit with an empty ``sha``; the caller fills it in.
+        The parsed commit.
 
     Examples
     --------
@@ -182,7 +192,7 @@ def parse_raw_commit(raw: str) -> Commit:
     )
 
     return Commit(
-        sha="",
+        sha=sha,
         tree=tree,
         parents=tuple(parents),
         author_name=author_name,
@@ -216,24 +226,32 @@ def git(
         check=False,
     )
     if check and result.returncode != 0:
-        detail = result.stderr.strip() or f"git {shlex.join(args)} failed"
+        detail = result.stderr.strip() or f"{shlex.join(command)} failed"
         raise AbsorbError(detail)
     return result
 
 
 def resolve(revision: str) -> str:
     """Resolve a revision to a full commit SHA."""
-    result = git(["rev-parse", "--verify", f"{revision}^{{commit}}"], check=False)
+    result = git(
+        ["rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"],
+        check=False,
+    )
     if result.returncode != 0:
         raise AbsorbError(f"not a commit: {revision}")
     return result.stdout.strip()
+
+
+def tree_of(revision: str) -> str:
+    """Return the tree SHA recorded by *revision*."""
+    return git(["rev-parse", f"{revision}^{{tree}}"]).stdout.strip()
 
 
 def commit_metadata(revision: str) -> Commit:
     """Read the tree, parents, author, and message of a commit."""
     sha = resolve(revision)
     raw = git(["cat-file", "commit", sha]).stdout
-    return replace(parse_raw_commit(raw), sha=sha)
+    return parse_raw_commit(raw, sha)
 
 
 def is_ancestor(ancestor: str, descendant: str) -> bool:
@@ -255,7 +273,7 @@ def ref_exists(ref: str) -> bool:
 
 def backup_branch_name(source_sha: str, *, now: float | None = None) -> str:
     """Return an unused backup branch name for *source_sha*."""
-    base = f"backup/absorb-{source_sha[:7]}"
+    base = f"{BACKUP_PREFIX}-{abbrev(source_sha)}"
     if not ref_exists(f"refs/heads/{base}"):
         return base
 
@@ -283,6 +301,7 @@ def ensure_clean() -> None:
             "worktree has staged or unstaged changes; commit or stash them first"
         )
 
+    git_dir = Path(git(["rev-parse", "--git-dir"]).stdout.strip())
     for marker in (
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
@@ -290,8 +309,7 @@ def ensure_clean() -> None:
         "rebase-merge",
         "rebase-apply",
     ):
-        path = git(["rev-parse", "--git-path", marker]).stdout.strip()
-        if path and Path(path).exists():
+        if (git_dir / marker).exists():
             raise AbsorbError(f"{marker} is in progress; finish it before absorbing")
 
 
@@ -465,8 +483,7 @@ def create_commit(
 
 def verify_commit(new_sha: str, tree: str, parent_sha: str | None) -> None:
     """Verify the collapsed commit before moving the branch."""
-    actual_tree = git(["rev-parse", f"{new_sha}^{{tree}}"]).stdout.strip()
-    if actual_tree != tree:
+    if tree_of(new_sha) != tree:
         raise AbsorbError("new commit tree does not match the expected tree")
 
     if parent_sha is not None:
@@ -484,8 +501,7 @@ def verify_head(new_head: str, tree: str) -> None:
     if resolve("HEAD") != new_head:
         raise AbsorbError("HEAD did not move to the rewritten tip")
 
-    actual_tree = git(["rev-parse", f"{new_head}^{{tree}}"]).stdout.strip()
-    if actual_tree != tree:
+    if tree_of(new_head) != tree:
         raise AbsorbError("rewritten HEAD tree does not match the original tree")
 
 
@@ -555,7 +571,7 @@ def absorb(args: argparse.Namespace) -> int:
         raise AbsorbError(f"source and target are the same commit: {source.short}")
 
     head = resolve("HEAD")
-    head_tree = git(["rev-parse", f"{head}^{{tree}}"]).stdout.strip()
+    head_tree = tree_of(head)
 
     if ranged:
         base, tip = source, target
@@ -713,7 +729,7 @@ def absorb(args: argparse.Namespace) -> int:
                 [
                     "update-ref",
                     "-m",
-                    "git absorb: rollback",
+                    ROLLBACK_MESSAGE,
                     "HEAD",
                     head,
                     new_head,
@@ -721,7 +737,7 @@ def absorb(args: argparse.Namespace) -> int:
             )
         raise
 
-    print(f"Created {new_sha[:7]} {metadata.subject}")
+    print(f"Created {abbrev(new_sha)} {metadata.subject}")
     if backup:
         print(f"Backup: {backup}")
         print(f"Undo: git reset --soft {backup}")
@@ -736,7 +752,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     configure_logging(args.verbose)
     try:
         return absorb(args)
-    except AbsorbError as exc:
+    except (AbsorbError, OSError) as exc:
         sys.stdout.flush()
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return 1
