@@ -192,13 +192,13 @@ def test_mtime_only_change_with_same_contents_is_not_recopied(
     mon = make_mon(settled, src, dst)
 
     mon.check_once()
-    inode = (dst / "a.txt").stat().st_ino
+    keeper = trees[0].parent / "keeper"
+    os.link(dst / "a.txt", keeper)
     os.utime(source, (3000, 3000))
     clock.now = 1010
     mon.check_once()
 
-    copied = (dst / "a.txt").stat().st_ino
-    assert copied == inode
+    assert os.path.samefile(dst / "a.txt", keeper)
     assert (dst / "a.txt").read_text() == "same"
 
 
@@ -247,11 +247,12 @@ def test_unchanged_file_is_not_copied_twice(settled, trees, monkeypatch):
     mon = make_mon(settled, src, dst)
 
     mon.check_once()
-    inode = (dst / "a.txt").stat().st_ino
+    keeper = trees[0].parent / "keeper"
+    os.link(dst / "a.txt", keeper)
     clock.now = 1010
     mon.check_once()
 
-    assert (dst / "a.txt").stat().st_ino == inode
+    assert os.path.samefile(dst / "a.txt", keeper)
     assert (dst / "a.txt").read_text() == "hello"
 
 
@@ -262,13 +263,14 @@ def test_existing_identical_target_is_skipped(settled, trees, monkeypatch, keep_
     source = src / "a.txt"
     source.write_text("hello")
     (dst / "a.txt").write_text("hello")
-    inode = (dst / "a.txt").stat().st_ino
+    keeper = trees[0].parent / "keeper"
+    os.link(dst / "a.txt", keeper)
 
     mon = make_mon(settled, src, dst, keep_src=keep_src)
 
     mon.check_once()
 
-    assert (dst / "a.txt").stat().st_ino == inode
+    assert os.path.samefile(dst / "a.txt", keeper)
     assert (dst / "a.txt").read_text() == "hello"
     if keep_src:
         assert source.exists()
