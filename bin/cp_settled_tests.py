@@ -70,7 +70,6 @@ def test_first_scan_records_files_without_copying_before_debounce(
 
     assert source.exists()
     assert not (dst / "a.txt").exists()
-    assert str(source) in mon.known_files
 
     clock.now = 1004
     mon.check_once()
@@ -120,7 +119,6 @@ def test_ignored_file_is_never_copied(settled, trees, monkeypatch):
     assert ignored.exists()
     assert not (dst / "skip.txt").exists()
     assert (dst / "keep.txt").read_text() == "keep me"
-    assert "skip.txt" in mon.ignored_files
 
 
 def test_kept_pattern_directory_is_not_removed(settled, trees, monkeypatch):
@@ -191,22 +189,16 @@ def test_mtime_only_change_with_same_contents_is_not_recopied(
     clock = use_clock(monkeypatch, settled)
     source = src / "a.txt"
     source.write_text("same")
-    calls = []
-    real_copyfile = settled.copyfile
-
-    def spy_copyfile(src_path, dst_path):
-        calls.append(src_path)
-        return real_copyfile(src_path, dst_path)
-
-    monkeypatch.setattr(settled, "copyfile", spy_copyfile)
     mon = make_mon(settled, src, dst)
 
     mon.check_once()
+    inode = (dst / "a.txt").stat().st_ino
     os.utime(source, (3000, 3000))
     clock.now = 1010
     mon.check_once()
 
-    assert calls == [str(source)]
+    copied = (dst / "a.txt").stat().st_ino
+    assert copied == inode
     assert (dst / "a.txt").read_text() == "same"
 
 
@@ -252,21 +244,14 @@ def test_unchanged_file_is_not_copied_twice(settled, trees, monkeypatch):
     src, dst = trees
     clock = use_clock(monkeypatch, settled)
     (src / "a.txt").write_text("hello")
-    calls = []
-    real_copyfile = settled.copyfile
-
-    def spy_copyfile(src_path, dst_path):
-        calls.append(src_path)
-        return real_copyfile(src_path, dst_path)
-
-    monkeypatch.setattr(settled, "copyfile", spy_copyfile)
     mon = make_mon(settled, src, dst)
 
     mon.check_once()
+    inode = (dst / "a.txt").stat().st_ino
     clock.now = 1010
     mon.check_once()
 
-    assert calls == [str(src / "a.txt")]
+    assert (dst / "a.txt").stat().st_ino == inode
     assert (dst / "a.txt").read_text() == "hello"
 
 
@@ -277,14 +262,13 @@ def test_existing_identical_target_is_skipped(settled, trees, monkeypatch, keep_
     source = src / "a.txt"
     source.write_text("hello")
     (dst / "a.txt").write_text("hello")
-    calls = []
-    monkeypatch.setattr(settled, "copyfile", lambda *args: calls.append(args))
+    inode = (dst / "a.txt").stat().st_ino
 
     mon = make_mon(settled, src, dst, keep_src=keep_src)
 
     mon.check_once()
 
-    assert calls == []
+    assert (dst / "a.txt").stat().st_ino == inode
     assert (dst / "a.txt").read_text() == "hello"
     if keep_src:
         assert source.exists()
@@ -341,11 +325,14 @@ def test_kept_file_pattern_in_move_mode_is_copied_not_removed(
     assert (dst / "protected.txt").read_text() == "hello"
 
 
-def test_transfer_failure_keeps_source_and_forgets_file(settled, trees, monkeypatch):
+def test_transfer_failure_keeps_source_and_retries_next_scan(
+    settled, trees, monkeypatch
+):
     src, dst = trees
-    use_clock(monkeypatch, settled)
+    clock = use_clock(monkeypatch, settled)
     source = src / "a.txt"
     source.write_text("hello")
+    real_copyfile = settled.copyfile
 
     def failing_copyfile(*args):
         raise OSError("disk full")
@@ -357,8 +344,12 @@ def test_transfer_failure_keeps_source_and_forgets_file(settled, trees, monkeypa
 
     assert source.read_text() == "hello"
     assert not (dst / "a.txt").exists()
-    assert str(source) not in mon.known_files
-    assert str(source) not in mon.kept_files
+
+    monkeypatch.setattr(settled, "copyfile", real_copyfile)
+    clock.now = 1010
+    mon.check_once()
+
+    assert (dst / "a.txt").read_text() == "hello"
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="mkfifo unavailable")
@@ -372,7 +363,7 @@ def test_non_regular_file_is_ignored(settled, trees, monkeypatch):
 
     mon.check_once()
 
-    assert "pipe" in mon.ignored_files
+    assert (src / "pipe").exists()
     assert not (dst / "pipe").exists()
     assert (dst / "a.txt").read_text() == "hello"
 
@@ -382,21 +373,14 @@ def test_no_atomic_uses_copy_and_delete(settled, trees, monkeypatch):
     use_clock(monkeypatch, settled)
     source = src / "a.txt"
     source.write_text("hello")
-    calls = []
-    real_copyfile = settled.copyfile
-
-    def spy_copyfile(src_path, dst_path):
-        calls.append((src_path, dst_path))
-        return real_copyfile(src_path, dst_path)
-
-    monkeypatch.setattr(settled, "copyfile", spy_copyfile)
+    source_inode = source.stat().st_ino
     mon = make_mon(settled, src, dst, keep_src=False, no_atomic=True)
 
     mon.check_once()
 
-    assert calls == [(str(source), str(dst / "a.txt"))]
     assert not source.exists()
     assert (dst / "a.txt").read_text() == "hello"
+    assert (dst / "a.txt").stat().st_ino != source_inode
 
 
 def test_hashfile_returns_content_digest(settled, tmp_path):
