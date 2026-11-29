@@ -23,6 +23,31 @@ SYNTHESIZED_KEYS = (
 
 HI_RES_PER_DETENT = 120
 
+# Buttons that can be held to scroll by moving the device, named after the
+# ``--drag-scroll`` argument.
+DRAG_SCROLL_BUTTONS = {
+    "none": (),
+    "middle": (e.BTN_MIDDLE,),
+    "right": (e.BTN_RIGHT,),
+    "both": (e.BTN_MIDDLE, e.BTN_RIGHT),
+}
+
+# Axis moved while a drag-scroll button is held, and the wheel axis it drives.
+# The kernel reports motion and wheel movement in the same direction, so no
+# sign change is needed.
+DRAG_SCROLL_AXES = {
+    e.REL_X: e.REL_HWHEEL,
+    e.REL_Y: e.REL_WHEEL,
+}
+
+# Movement below this many pixels is treated as jitter from pressing the
+# button, so it neither scrolls nor turns the click into a scroll.
+DRAG_SCROLL_DEADZONE = 3.0
+
+# Axes we may synthesize on the virtual device even if the physical one lacks
+# them.  The kernel drops any event code a device does not advertise.
+SYNTHESIZED_REL = (e.REL_HWHEEL, e.REL_WHEEL)
+
 
 def get_mice():
     mice = []
@@ -81,7 +106,7 @@ def uinput_capabilities(dev):
         if event_type not in (e.EV_SYN, e.EV_FF)
     }
     caps[e.EV_KEY] = tuple(sorted(set(caps.get(e.EV_KEY, ())) | set(SYNTHESIZED_KEYS)))
-    caps.setdefault(e.EV_REL, ())
+    caps[e.EV_REL] = tuple(sorted(set(caps.get(e.EV_REL, ())) | set(SYNTHESIZED_REL)))
     return caps
 
 
@@ -105,16 +130,32 @@ class WheelRemapper:
     synthesized events are flushed by the following SYN.  Clicks are the
     exception: libinput drops a button press and release that arrive in the
     same frame, so a click is split across two frames with ``sink.syn()``.
+
+    With ``drag_buttons`` set, holding one of those buttons turns movement
+    into scrolling instead of pointer motion, and a press without movement
+    still becomes an ordinary click on release.
     """
 
-    def __init__(self, sink, remap_sides=False, has_hi_res=False):
+    def __init__(
+        self,
+        sink,
+        remap_sides=False,
+        has_hi_res=False,
+        drag_buttons=(),
+        drag_pixels_per_detent=40,
+    ):
         self.sink = sink
         self.remap_sides = remap_sides
         self.has_hi_res = has_hi_res
+        self.drag_buttons = frozenset(drag_buttons)
+        self.drag_pixels_per_detent = drag_pixels_per_detent
         self.right_pressed = False
         self.pressed_action = False
         self.swallowed_middle = False
         self.hi_res_accum = 0
+        self.drag_button = None
+        self.drag_moved = False
+        self.drag_acc = {}
 
     def feed(self, event):
         if event.type == e.EV_KEY:
@@ -132,15 +173,16 @@ class WheelRemapper:
                 self.right_pressed = True
                 self.pressed_action = False
                 self.hi_res_accum = 0
+                if code in self.drag_buttons:
+                    self._start_drag(code)
             elif value == 0:
-                if not self.pressed_action:
+                if not self.pressed_action and not self._drag_scrolled(code):
                     # Right button pressed and released without another action:
                     # emit a plain right click, in two frames.
-                    self.sink.write(e.EV_KEY, e.BTN_RIGHT, 1)
-                    self.sink.syn()
-                    self.sink.write(e.EV_KEY, e.BTN_RIGHT, 0)
+                    self._click(code)
                 self.right_pressed = False
                 self.hi_res_accum = 0
+                self._finish_drag(code)
             return
 
         if code == e.BTN_MIDDLE:
@@ -152,6 +194,14 @@ class WheelRemapper:
                 self._tap_ctrl_w()
                 self.pressed_action = True
                 self.swallowed_middle = True
+                return
+            if code in self.drag_buttons:
+                if value == 1:
+                    self._start_drag(code)
+                else:
+                    if not self._drag_scrolled(code):
+                        self._click(code)
+                    self._finish_drag(code)
                 return
             self.sink.write(event.type, code, value)
             return
@@ -169,6 +219,10 @@ class WheelRemapper:
     def _rel(self, event):
         code, value = event.code, event.value
 
+        if self.drag_button is not None and code in DRAG_SCROLL_AXES:
+            self._drag_motion(code, value)
+            return
+
         if code in (e.REL_WHEEL, e.REL_WHEEL_HI_RES) and self.right_pressed:
             if code == e.REL_WHEEL_HI_RES:
                 self._page_hi_res(value)
@@ -178,6 +232,41 @@ class WheelRemapper:
             return
 
         self.sink.write(event.type, code, value)
+
+    def _start_drag(self, code):
+        if self.drag_button is not None:
+            return
+        self.drag_button = code
+        self.drag_moved = False
+        self.drag_acc = {axis: 0.0 for axis in DRAG_SCROLL_AXES}
+
+    def _finish_drag(self, code):
+        if self.drag_button != code:
+            return
+        self.drag_button = None
+        self.drag_moved = False
+
+    def _drag_scrolled(self, code):
+        return self.drag_button == code and self.drag_moved
+
+    def _drag_motion(self, axis, value):
+        self.drag_acc[axis] += value
+        if not self.drag_moved:
+            travel = max(abs(moved) for moved in self.drag_acc.values())
+            if travel < DRAG_SCROLL_DEADZONE:
+                return
+            self.drag_moved = True
+
+        detents = int(self.drag_acc[axis] / self.drag_pixels_per_detent)
+        if detents == 0:
+            return
+        self.drag_acc[axis] -= detents * self.drag_pixels_per_detent
+        self.sink.write(e.EV_REL, DRAG_SCROLL_AXES[axis], detents)
+
+    def _click(self, code):
+        self.sink.write(e.EV_KEY, code, 1)
+        self.sink.syn()
+        self.sink.write(e.EV_KEY, code, 0)
 
     def _tap_ctrl_w(self):
         self.sink.write(e.EV_KEY, e.KEY_LEFTCTRL, 1)
@@ -217,7 +306,7 @@ def wait_for_device(old, delay=1.0):
             return found
 
 
-def run(device, remap_sides):
+def run(device, remap_sides, drag_buttons=(), drag_pixels_per_detent=40):
     while True:
         try:
             ui = create_uinput(device)
@@ -230,7 +319,13 @@ def run(device, remap_sides):
             return 1
 
         with ui:
-            remapper = WheelRemapper(ui, remap_sides=remap_sides, has_hi_res=has_hi_res(device))
+            remapper = WheelRemapper(
+                ui,
+                remap_sides=remap_sides,
+                has_hi_res=has_hi_res(device),
+                drag_buttons=drag_buttons,
+                drag_pixels_per_detent=drag_pixels_per_detent,
+            )
             try:
                 with device.grab_context():  # get exclusive access
                     for event in device.read_loop():
@@ -253,7 +348,23 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Select a mouse device with a scroll wheel.")
     parser.add_argument("device", nargs="?", help="Path to the device (e.g., /dev/input/eventX).")
     parser.add_argument("--remap-sides", action="store_true", help="Enable remapping of side buttons to PageUp/PageDown.")
+    parser.add_argument(
+        "--drag-scroll",
+        choices=tuple(DRAG_SCROLL_BUTTONS),
+        default="middle",
+        help="Button to hold while moving the device to scroll by movement (default: middle).",
+    )
+    parser.add_argument(
+        "--drag-scroll-pixels",
+        type=int,
+        default=40,
+        metavar="PIXELS",
+        help="Device movement in pixels per scroll notch while drag scrolling (default: 40).",
+    )
     args = parser.parse_args(argv)
+
+    if args.drag_scroll_pixels < 1:
+        parser.error("--drag-scroll-pixels must be at least 1")
 
     mice = get_mice()
 
@@ -278,7 +389,12 @@ def main(argv=None):
     print(f"Listening for events on {device.name} ({device.path})", flush=True)
 
     try:
-        return run(device, args.remap_sides)
+        return run(
+            device,
+            args.remap_sides,
+            drag_buttons=DRAG_SCROLL_BUTTONS[args.drag_scroll],
+            drag_pixels_per_detent=args.drag_scroll_pixels,
+        )
     except KeyboardInterrupt:
         return 0
 

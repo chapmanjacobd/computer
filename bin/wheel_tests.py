@@ -50,10 +50,14 @@ def ev(type, code, value):
     return wheel.evdev.InputEvent(0, 0, type, code, value)
 
 
-def make(remap_sides=False, has_hi_res=False):
+def make(remap_sides=False, has_hi_res=False, drag_buttons=(), drag_pixels=40):
     sink = FakeSink()
     return wheel.WheelRemapper(
-        sink, remap_sides=remap_sides, has_hi_res=has_hi_res
+        sink,
+        remap_sides=remap_sides,
+        has_hi_res=has_hi_res,
+        drag_buttons=drag_buttons,
+        drag_pixels_per_detent=drag_pixels,
     ), sink
 
 
@@ -131,6 +135,134 @@ def test_plain_middle_click_is_forwarded():
         (e.EV_KEY, e.BTN_MIDDLE, 1),
         (e.EV_KEY, e.BTN_MIDDLE, 0),
     ]
+
+
+def test_middle_drag_scrolls_horizontally():
+    remapper, sink = make(drag_buttons=(e.BTN_MIDDLE,))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 1))
+    remapper.feed(ev(e.EV_REL, e.REL_X, 40))
+
+    assert rels(sink) == [(e.EV_REL, e.REL_HWHEEL, 1)]
+    assert keys(sink) == []
+
+
+def test_middle_drag_scrolls_vertically():
+    remapper, sink = make(drag_buttons=(e.BTN_MIDDLE,))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 1))
+    remapper.feed(ev(e.EV_REL, e.REL_Y, -40))
+
+    assert rels(sink) == [(e.EV_REL, e.REL_WHEEL, -1)]
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ([-40], [(e.EV_REL, e.REL_HWHEEL, -1)]),
+        ([30, 30, 20], [(e.EV_REL, e.REL_HWHEEL, 1), (e.EV_REL, e.REL_HWHEEL, 1)]),
+        ([30], []),
+    ],
+)
+def test_middle_drag_accumulates_movement_into_notches(values, expected):
+    remapper, sink = make(drag_buttons=(e.BTN_MIDDLE,))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 1))
+    for value in values:
+        remapper.feed(ev(e.EV_REL, e.REL_X, value))
+
+    assert rels(sink) == expected
+
+
+def test_middle_click_without_movement_is_click_when_dragging():
+    remapper, sink = make(drag_buttons=(e.BTN_MIDDLE,))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 1))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 0))
+
+    assert sink.events == [
+        (e.EV_KEY, e.BTN_MIDDLE, 1),
+        ("syn",),
+        (e.EV_KEY, e.BTN_MIDDLE, 0),
+    ]
+
+
+def test_middle_click_with_jitter_is_click_when_dragging():
+    remapper, sink = make(drag_buttons=(e.BTN_MIDDLE,))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 1))
+    remapper.feed(ev(e.EV_REL, e.REL_X, 2))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 0))
+
+    assert rels(sink) == []
+    assert keys(sink) == [
+        (e.EV_KEY, e.BTN_MIDDLE, 1),
+        (e.EV_KEY, e.BTN_MIDDLE, 0),
+    ]
+
+
+def test_middle_click_after_drag_is_suppressed():
+    remapper, sink = make(drag_buttons=(e.BTN_MIDDLE,))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 1))
+    remapper.feed(ev(e.EV_REL, e.REL_X, 120))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 0))
+
+    assert keys(sink) == []
+    assert rels(sink) == [(e.EV_REL, e.REL_HWHEEL, 3)]
+
+
+def test_motion_without_drag_button_is_forwarded():
+    remapper, sink = make(drag_buttons=(e.BTN_MIDDLE,))
+    remapper.feed(ev(e.EV_REL, e.REL_X, 40))
+
+    assert rels(sink) == [(e.EV_REL, e.REL_X, 40)]
+
+
+def test_middle_drag_disabled_keeps_click_and_motion():
+    remapper, sink = make()
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 1))
+    remapper.feed(ev(e.EV_REL, e.REL_X, 40))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 0))
+
+    assert rels(sink) == [(e.EV_REL, e.REL_X, 40)]
+    assert keys(sink) == [
+        (e.EV_KEY, e.BTN_MIDDLE, 1),
+        (e.EV_KEY, e.BTN_MIDDLE, 0),
+    ]
+
+
+def test_right_drag_scrolls_when_configured():
+    remapper, sink = make(drag_buttons=(e.BTN_RIGHT,))
+    remapper.feed(ev(e.EV_KEY, e.BTN_RIGHT, 1))
+    remapper.feed(ev(e.EV_REL, e.REL_X, 80))
+    remapper.feed(ev(e.EV_KEY, e.BTN_RIGHT, 0))
+
+    assert rels(sink) == [(e.EV_REL, e.REL_HWHEEL, 2)]
+    assert keys(sink) == []
+
+
+def test_right_click_without_movement_is_click_when_dragging():
+    remapper, sink = make(drag_buttons=(e.BTN_RIGHT,))
+    remapper.feed(ev(e.EV_KEY, e.BTN_RIGHT, 1))
+    remapper.feed(ev(e.EV_KEY, e.BTN_RIGHT, 0))
+
+    assert sink.events == [
+        (e.EV_KEY, e.BTN_RIGHT, 1),
+        ("syn",),
+        (e.EV_KEY, e.BTN_RIGHT, 0),
+    ]
+
+
+def test_right_middle_chord_still_closes_tab_when_middle_drags():
+    remapper, sink = make(drag_buttons=(e.BTN_MIDDLE,))
+    remapper.feed(ev(e.EV_KEY, e.BTN_RIGHT, 1))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 1))
+    remapper.feed(ev(e.EV_REL, e.REL_X, 80))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 0))
+    remapper.feed(ev(e.EV_KEY, e.BTN_RIGHT, 0))
+
+    assert keys(sink) == [
+        (e.EV_KEY, e.KEY_LEFTCTRL, 1),
+        (e.EV_KEY, e.KEY_W, 1),
+        (e.EV_KEY, e.KEY_W, 0),
+        (e.EV_KEY, e.KEY_LEFTCTRL, 0),
+    ]
+    assert rels(sink) == [(e.EV_REL, e.REL_X, 80)]
 
 
 @pytest.mark.parametrize(
@@ -245,7 +377,13 @@ def test_uinput_capabilities_keep_source_and_add_synthesized_keys():
         e.KEY_LEFTCTRL,
         e.KEY_W,
     }
-    assert set(result[e.EV_REL]) == {e.REL_X, e.REL_Y, e.REL_WHEEL, e.REL_WHEEL_HI_RES}
+    assert set(result[e.EV_REL]) == {
+        e.REL_X,
+        e.REL_Y,
+        e.REL_WHEEL,
+        e.REL_WHEEL_HI_RES,
+        e.REL_HWHEEL,
+    }
 
 
 def test_uinput_capabilities_drop_syn():
@@ -517,12 +655,62 @@ def test_main_opens_explicit_device(monkeypatch, capsys):
     monkeypatch.setattr(wheel, "get_mice", lambda: [device])
     calls = []
     monkeypatch.setattr(
-        wheel, "run", lambda dev, remap: calls.append((dev, remap)) or 0
+        wheel,
+        "run",
+        lambda dev, remap, **options: calls.append((dev, remap, options)) or 0,
     )
 
     assert wheel.main(["/dev/input/event5", "--remap-sides"]) == 0
-    assert calls == [(device, True)]
+    assert calls == [
+        (
+            device,
+            True,
+            {
+                "drag_buttons": (e.BTN_MIDDLE,),
+                "drag_pixels_per_detent": 40,
+            },
+        )
+    ]
     assert "Listening for events on Mouse" in capsys.readouterr().out
+
+
+def test_main_accepts_drag_scroll_options(monkeypatch):
+    device = FakeDevice(name="Mouse", path="/dev/input/event5")
+    monkeypatch.setattr(wheel.evdev, "InputDevice", lambda path: device)
+    monkeypatch.setattr(wheel, "get_mice", lambda: [device])
+    calls = []
+    monkeypatch.setattr(
+        wheel,
+        "run",
+        lambda dev, remap, **options: calls.append((dev, remap, options)) or 0,
+    )
+
+    assert wheel.main(
+        [
+            "/dev/input/event5",
+            "--drag-scroll",
+            "right",
+            "--drag-scroll-pixels",
+            "80",
+        ]
+    ) == 0
+    assert calls == [
+        (
+            device,
+            False,
+            {
+                "drag_buttons": (e.BTN_RIGHT,),
+                "drag_pixels_per_detent": 80,
+            },
+        )
+    ]
+
+
+def test_main_rejects_zero_drag_scroll_pixels(monkeypatch, capsys):
+    monkeypatch.setattr(wheel, "get_mice", list)
+    with pytest.raises(SystemExit):
+        wheel.main(["--drag-scroll-pixels", "0"])
+    assert "--drag-scroll-pixels must be at least 1" in capsys.readouterr().err
 
 
 def test_main_falls_back_to_selection(monkeypatch, capsys):
@@ -537,7 +725,7 @@ def test_main_falls_back_to_selection(monkeypatch, capsys):
 
     selected = FakeDevice(name="Logitech", path="/dev/input/event9")
     monkeypatch.setattr(wheel, "get_mice", lambda: [selected])
-    monkeypatch.setattr(wheel, "run", lambda dev, remap: 0)
+    monkeypatch.setattr(wheel, "run", lambda dev, remap, **options: 0)
     assert wheel.main(["Logitech"]) == 0
     assert "Listening for events on Logitech" in capsys.readouterr().out
 
@@ -547,7 +735,7 @@ def test_main_handles_keyboard_interrupt(monkeypatch):
     monkeypatch.setattr(wheel.evdev, "InputDevice", lambda path: device)
     monkeypatch.setattr(wheel, "get_mice", lambda: [device])
 
-    def interrupted(dev, remap):
+    def interrupted(dev, remap, **options):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(wheel, "run", interrupted)
