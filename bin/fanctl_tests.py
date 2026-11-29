@@ -866,47 +866,67 @@ def test_main_tui_requires_a_terminal(
 
 
 def test_main_set_manual_and_boot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fake_systemctl: Path,
 ) -> None:
     device = make_chip(tmp_path, "hwmon0", "nct6798", pwm1=10, pwm1_enable=5)
     channels = fc.discover(tmp_path)
+    snapshot = tmp_path / "boot.json"
+    unit = tmp_path / "fanctl.service"
     monkeypatch.setattr(fc, "discover", lambda: channels)
     monkeypatch.setattr(fc, "ensure_root", lambda argv: None)
-    monkeypatch.setattr(fc, "install_boot", lambda entries: None)
-    monkeypatch.setattr(fc, "read_snapshot", list)
+    monkeypatch.setattr(fc, "SNAPSHOT_PATH", snapshot)
+    monkeypatch.setattr(fc, "UNIT_PATH", unit)
 
     assert fc.main(["set", "nct6798:1", "50%", "--boot"]) == 0
     assert (device / "pwm1").read_text().strip() == "128"
+    assert fc.read_snapshot(snapshot) == [
+        {"chip": "nct6798", "pwm": 1, "enable": 1, "value": 128}
+    ]
+    assert unit.exists()
     output = capsys.readouterr().out
     assert "manual at 50% (pwm=128)" in output
     assert "saved nct6798:1 for boot" in output
 
 
 def test_main_auto_removes_and_keeps_boot_entries(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fake_systemctl: Path,
 ) -> None:
-    channels = [make_channel(pwm=1), make_channel(pwm=2)]
+    make_chip(
+        tmp_path,
+        "hwmon0",
+        "nct6798",
+        pwm1=10,
+        pwm1_enable=1,
+        pwm2=20,
+        pwm2_enable=1,
+    )
+    channels = fc.discover(tmp_path)
+    snapshot = tmp_path / "boot.json"
+    unit = tmp_path / "fanctl.service"
     monkeypatch.setattr(fc, "discover", lambda: channels)
     monkeypatch.setattr(fc, "ensure_root", lambda argv: None)
-    monkeypatch.setattr(fc, "set_auto", lambda channel: 2)
-    installed: list[list[dict]] = []
-    monkeypatch.setattr(fc, "install_boot", lambda entries: installed.append(entries))
-    removed: list[bool] = []
-    monkeypatch.setattr(fc, "remove_boot", lambda: removed.append(True))
+    monkeypatch.setattr(fc, "SNAPSHOT_PATH", snapshot)
+    monkeypatch.setattr(fc, "UNIT_PATH", unit)
 
     entries = [
         {"chip": "nct6798", "pwm": 1, "enable": 1, "value": 10},
         {"chip": "nct6798", "pwm": 2, "enable": 1, "value": 20},
     ]
-    monkeypatch.setattr(fc, "read_snapshot", lambda: list(entries))
+    fc.write_snapshot(snapshot, entries)
     assert fc.main(["auto", "1", "--boot"]) == 0
-    assert installed == [entries[1:]]
-    assert removed == []
+    assert fc.read_snapshot(snapshot) == entries[1:]
     assert "nct6798:1: thermal" in capsys.readouterr().out
 
-    monkeypatch.setattr(fc, "read_snapshot", lambda: list(entries[:1]))
+    fc.write_snapshot(snapshot, entries[:1])
     assert fc.main(["auto", "1", "--boot"]) == 0
-    assert removed == [True]
+    assert not snapshot.exists()
+    assert not unit.exists()
     assert "removed last boot override" in capsys.readouterr().out
 
 
@@ -933,16 +953,24 @@ def test_main_save_without_manual_channels(
 
 
 def test_main_save_installs_boot(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fake_systemctl: Path,
 ) -> None:
     channels = [make_channel(pwm=1, value=64, enable=1)]
+    snapshot = tmp_path / "boot.json"
+    unit = tmp_path / "fanctl.service"
     monkeypatch.setattr(fc, "discover", lambda: channels)
     monkeypatch.setattr(fc, "ensure_root", lambda argv: None)
-    installed: list[list[dict]] = []
-    monkeypatch.setattr(fc, "install_boot", lambda entries: installed.append(entries))
+    monkeypatch.setattr(fc, "SNAPSHOT_PATH", snapshot)
+    monkeypatch.setattr(fc, "UNIT_PATH", unit)
 
     assert fc.main(["save"]) == 0
-    assert installed == [[{"chip": "nct6798", "pwm": 1, "enable": 1, "value": 64}]]
+    assert fc.read_snapshot(snapshot) == [
+        {"chip": "nct6798", "pwm": 1, "enable": 1, "value": 64}
+    ]
+    assert unit.exists()
     output = capsys.readouterr().out
     assert "saved 1 channel(s)" in output
     assert "enabled fanctl.service" in output
@@ -960,13 +988,22 @@ def test_main_restore_returns_failure_count(
 
 
 def test_main_unsave_removes_boot(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fake_systemctl: Path,
 ) -> None:
+    snapshot = tmp_path / "boot.json"
+    unit = tmp_path / "fanctl.service"
+    snapshot.write_text("[]")
+    unit.write_text("unit")
     monkeypatch.setattr(fc, "ensure_root", lambda argv: None)
-    removed: list[bool] = []
-    monkeypatch.setattr(fc, "remove_boot", lambda: removed.append(True))
+    monkeypatch.setattr(fc, "SNAPSHOT_PATH", snapshot)
+    monkeypatch.setattr(fc, "UNIT_PATH", unit)
+
     assert fc.main(["unsave"]) == 0
-    assert removed == [True]
+    assert not snapshot.exists()
+    assert not unit.exists()
     assert "removed" in capsys.readouterr().out
 
 
