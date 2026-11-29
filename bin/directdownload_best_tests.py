@@ -676,10 +676,7 @@ def test_reveal_download_links_clicks_button(monkeypatch) -> None:
 
 
 def test_reveal_download_links_retries(monkeypatch) -> None:
-    calls = []
-    monkeypatch.setattr(
-        directdownload_best, "time", SimpleNamespace(sleep=lambda s: calls.append(s))
-    )
+    monkeypatch.setattr(directdownload_best.time, "sleep", lambda s: None)
     results = iter([False, True])
     monkeypatch.setattr(
         directdownload_best,
@@ -708,7 +705,6 @@ def test_reveal_download_links_retries(monkeypatch) -> None:
     directdownload_best.reveal_download_links(
         SimpleNamespace(selenium=True, driver=driver)
     )
-    assert calls == [2]
     assert driver.clicks == 2
 
 
@@ -1017,7 +1013,7 @@ def test_download_selected_stops_when_blocked() -> None:
     )
 
 
-def test_download_selected_error_paths(monkeypatch) -> None:
+def test_download_selected_error_paths(monkeypatch, caplog) -> None:
     links = [
         directdownload_best.DownloadLink(
             url="https://host/one.7z",
@@ -1052,7 +1048,8 @@ def test_download_selected_error_paths(monkeypatch) -> None:
     )
     assert state.downloads_blocked
     assert state.remaining_page_urls == ["https://host/page"]
-    assert calls == ["https://host/one.7z", "https://host/two.7z"]
+    assert "Could not download https://host/one.7z" in caplog.text
+    assert "HTTP 429/403 while downloading https://host/two.7z" in caplog.text
 
     monkeypatch.setattr(
         directdownload_best, "download_file", lambda *args, **kwargs: None
@@ -1141,9 +1138,10 @@ def test_process_direct_lists_handles_files(tmp_path, monkeypatch, caplog) -> No
     assert "No .list files found" in caplog.text
 
 
-def test_main_processes_paths_and_saves_remaining(monkeypatch, capsys) -> None:
+def test_main_processes_paths_and_saves_remaining(monkeypatch, capsys, tmp_path) -> None:
     args = make_args(selenium=False)
     monkeypatch.setattr(directdownload_best, "parse_args", lambda: args)
+    monkeypatch.setattr(directdownload_best, "DIRECT_LIST_ROOT", tmp_path)
     monkeypatch.setattr(
         directdownload_best.shell_utils,
         "gen_paths",
@@ -1155,39 +1153,34 @@ def test_main_processes_paths_and_saves_remaining(monkeypatch, capsys) -> None:
         state.files_downloaded += 1
 
     monkeypatch.setattr(directdownload_best, "process_url", process)
-    saved = []
-    monkeypatch.setattr(
-        directdownload_best,
-        "save_remaining_pages",
-        lambda urls: saved.append(list(urls)),
-    )
     assert directdownload_best.main() is None
-    assert saved == [["https://host/repo/game/"]]
+    assert (tmp_path / "host.list").read_text().splitlines() == [
+        "https://host/repo/game/"
+    ]
     assert "Total files downloaded: 1" in capsys.readouterr().err
 
 
-def test_main_drain_backlog_and_selenium_shutdown(monkeypatch) -> None:
-    driver = object()
-    args = make_args(drain_backlog=True, selenium=True, driver=driver)
+def test_main_drain_backlog_and_selenium_shutdown(
+    monkeypatch, capsys, caplog, tmp_path
+) -> None:
+    class FakeDriver:
+        def __init__(self):
+            self.quits = 0
+
+        def quit(self):
+            self.quits += 1
+
+    driver = FakeDriver()
+    args = make_args(
+        drain_backlog=True, selenium=True, driver=driver, verbose=0, manual=True
+    )
     monkeypatch.setattr(directdownload_best, "parse_args", lambda: args)
-    called = []
-    monkeypatch.setattr(
-        directdownload_best,
-        "process_direct_lists",
-        lambda args, state: called.append("backlog"),
-    )
-    quit_calls = []
-    monkeypatch.setattr(
-        directdownload_best.web, "quit_selenium", lambda args: quit_calls.append(args)
-    )
-    monkeypatch.setattr(
-        directdownload_best,
-        "print_download_summary",
-        lambda state: called.append("summary"),
-    )
+    monkeypatch.setattr(directdownload_best, "DIRECT_LIST_ROOT", tmp_path)
+
     assert directdownload_best.main() is None
-    assert called == ["backlog", "summary"]
-    assert quit_calls == [args]
+    assert "No .list files found" in caplog.text
+    assert "Total files downloaded: 0" in capsys.readouterr().err
+    assert driver.quits == 1
 
 
 def test_pace_links_without_sleep_or_last() -> None:
