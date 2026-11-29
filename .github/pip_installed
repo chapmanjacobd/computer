@@ -26,6 +26,7 @@ google-cloud-bigquery
 google-cloud-secret-manager
 google-cloud-storage
 humanize
+hypothesis
 ics
 impacket
 internetarchive

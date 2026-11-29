@@ -18,6 +18,7 @@ brokerage account after estimated taxes by default.
 """
 
 import argparse
+import copy
 import math
 import os
 import random
@@ -86,10 +87,10 @@ def _base_account(name: str) -> tuple[str, str]:
 def _account_names(args: dict) -> tuple[str, ...]:
     """Return every per-owner account name."""
     return tuple(
-        f"{account}_{owner}"
-        for account in ACCOUNT_NAMES
-        for owner in _owners(args)
+        f"{account}_{owner}" for account in ACCOUNT_NAMES for owner in _owners(args)
     )
+
+
 ALLOCATION_OBJECTIVES = (
     "median",
     "mean",
@@ -381,7 +382,7 @@ def _ltcg_harvest_request(
     if isinstance(setting, float):
         return unrealized_gain * setting
     if not isinstance(setting, str):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY004
             "ltcg_harvesting must be none, a non-negative integer, a rate from "
             "0 to 1, or a bracket target such as 0% or 0%70"
         )
@@ -419,7 +420,7 @@ def _validate_ltcg_harvesting(args: dict) -> None:
     if setting == "none":
         return
     if isinstance(setting, bool):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY004
             "ltcg_harvesting must be none, a non-negative integer, a rate from "
             "0 to 1, or a bracket target such as 0% or 0%70"
         )
@@ -432,7 +433,7 @@ def _validate_ltcg_harvesting(args: dict) -> None:
             raise ValueError("ltcg_harvesting rate must be between 0 and 1")
         return
     if not isinstance(setting, str):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY004
             "ltcg_harvesting must be none, a non-negative integer, a rate from "
             "0 to 1, or a bracket target such as 0% or 0%70"
         )
@@ -537,9 +538,7 @@ def _inflation_factor(args: dict, year: int) -> float:
 
 def _discount_rate(args: dict) -> float:
     configured = args.get("discount_rate")
-    rate = float(
-        args.get("inflation_rate", 0.0) if configured is None else configured
-    )
+    rate = float(args.get("inflation_rate", 0.0) if configured is None else configured)
     if rate <= -1.0:
         raise ValueError("discount rate must be greater than -100%")
     return rate
@@ -554,13 +553,15 @@ def _schedule_entries(args: dict, name: str) -> list[dict]:
     if entries is None:
         return []
     if not isinstance(entries, list):
-        raise ValueError(f"{name} must be a list of tables")
+        raise ValueError(  # noqa: TRY004
+            f"{name} must be a list of tables"
+        )
     return entries
 
 
 def _schedule_active(entry: dict, age: int, year: int, base_age: int = 0) -> bool:
     if not isinstance(entry, dict):
-        raise ValueError("schedule entries must be tables")
+        raise ValueError("schedule entries must be tables")  # noqa: TRY004
     if "start_age" in entry and age < int(entry["start_age"]):
         return False
     if "end_age" in entry and age > int(entry["end_age"]):
@@ -852,9 +853,7 @@ def _new_annual_usage(args: dict, year: int) -> dict[str, float]:
         "annual_hsa": 0.0,
         "annual_hsa_by_owner": {},
         "employer_contribution": sum(
-            _solo_401k_employer_contribution(
-                args, age, inflation_factor, year, owner
-            )
+            _solo_401k_employer_contribution(args, age, inflation_factor, year, owner)
             for owner in _owners(args)
         ),
         "employer_contribution_by_owner": {
@@ -1007,9 +1006,7 @@ def allocate_fixed_savings(
             if total_brokerage_weight > 0.0
             else 0.0
         )
-    contributions["_cash_remaining"] = (
-        unused if total_brokerage_weight <= 0.0 else 0.0
-    )
+    contributions["_cash_remaining"] = unused if total_brokerage_weight <= 0.0 else 0.0
     contributions["_employer_contribution"] = usage["employer_contribution"]
     contributions["_employer_contribution_by_owner"] = usage[
         "employer_contribution_by_owner"
@@ -1193,9 +1190,7 @@ def _terminal_after_tax_value(
     roth_ira = max(0.0, total("roth_ira") - roth_ira_penalty)
     roth_401k = max(0.0, total("roth_401k") - roth_401k_penalty)
     hsa = max(0.0, hsa_balance - hsa_tax - hsa_penalty)
-    after_tax = (
-        total("emergency_fund") + hsa + roth_ira + roth_401k + brokerage + solo
-    )
+    after_tax = total("emergency_fund") + hsa + roth_ira + roth_401k + brokerage + solo
     return {
         "final_value": after_tax,
         "final_brokerage": brokerage,
@@ -1257,7 +1252,7 @@ def _pay_tax_from_balances(
         if remaining <= 1e-9:
             break
         for account in sorted(
-            (name for name in balances if _base_account(name)[0] == base)
+            name for name in balances if _base_account(name)[0] == base
         ):
             if remaining <= 1e-9:
                 break
@@ -1266,7 +1261,9 @@ def _pay_tax_from_balances(
             balances[account] = available - payment
             if base == "brokerage" and available > 0.0:
                 cost_ratio = min(1.0, max(0.0, basis.get(account, 0.0)) / available)
-                basis[account] = max(0.0, basis.get(account, 0.0) - payment * cost_ratio)
+                basis[account] = max(
+                    0.0, basis.get(account, 0.0) - payment * cost_ratio
+                )
             remaining -= payment
     return remaining
 
@@ -1297,9 +1294,7 @@ def _withdraw_for_expenses(
         "solo_401k",
     ]
     _validate_withdrawal_order(order)
-    expanded = [
-        f"{base}_{owner}" for base in order for owner in _owners(args)
-    ]
+    expanded = [f"{base}_{owner}" for base in order for owner in _owners(args)]
     tax = 0.0
     raised = 0.0
     distributions = {}
@@ -1338,15 +1333,11 @@ def _withdraw_for_expenses(
         if base == "solo_401k":
             account_tax = _rmd_tax(args, amount, inflation_factor, taxable_income)
         elif base == "brokerage":
-            gain_ratio = (
-                max(0.0, available - basis.get(account, available)) / available
-            )
+            gain_ratio = max(0.0, available - basis.get(account, available)) / available
             account_tax = long_term_capital_gains_tax(
                 args, amount * gain_ratio, taxable_income, inflation_factor
             )
-            basis[account] = max(
-                0.0, basis.get(account, 0.0) - amount * gain_ratio
-            )
+            basis[account] = max(0.0, basis.get(account, 0.0) - amount * gain_ratio)
         elif base in {"roth_ira", "roth_401k"}:
             taxable_part = max(0.0, amount - basis.get(account, 0.0))
             if age < penalty_age:
@@ -1377,7 +1368,9 @@ def _roth_conversion_amount(args: dict, year: int) -> float:
     if isinstance(entries, (int, float)):
         return max(0.0, float(entries))
     if not isinstance(entries, list):
-        raise ValueError("roth_conversions must be an amount or list of tables")
+        raise ValueError(  # noqa: TRY004
+            "roth_conversions must be an amount or list of tables"
+        )
     age = _annual_age(args, year)
     total = 0.0
     for entry in entries:
@@ -1489,7 +1482,9 @@ def _simulate_plan(
         year_distributions = {}
         year_shortfall = 0.0
 
-        monthly_contributions = {name: contributions[name] / 12.0 for name in account_names}
+        monthly_contributions = {
+            name: contributions[name] / 12.0 for name in account_names
+        }
         employer_by_owner = contributions.get("_employer_contribution_by_owner", {})
         for name in account_names:
             base, owner = _base_account(name)
@@ -1527,9 +1522,7 @@ def _simulate_plan(
                     )
                     basis[account] += contribution + max(0.0, dividend - dividend_tax)
                 else:
-                    balances[account] = max(
-                        0.0, before_return * (1.0 + stock_return)
-                    )
+                    balances[account] = max(0.0, before_return * (1.0 + stock_return))
                     if base in {"roth_ira", "roth_401k"}:
                         basis[account] += contribution
             retirement_age = _retirement_start_age(args)
@@ -1643,9 +1636,7 @@ def _simulate_plan(
                     if total_brokerage_gain > 0.0
                     else 0.0
                 )
-                balances[name] = max(
-                    0.0, balances[name] - harvest_tax * balance_share
-                )
+                balances[name] = max(0.0, balances[name] - harvest_tax * balance_share)
                 # Realizing a gain raises basis by that gain; it does not reset
                 # the basis of unrelated unrealized gains.
                 basis[name] = basis.get(name, balances[name]) + harvested * gain_share
@@ -2170,7 +2161,8 @@ def optimize_allocation(
                 {key(candidate): by_key[key(candidate)] for candidate in unique}
             )
         return [
-            cache[key(_normalize_allocation(args, candidate))] for candidate in candidates
+            cache[key(_normalize_allocation(args, candidate))]
+            for candidate in candidates
         ]
 
     best_allocation = starts[0]
@@ -2324,10 +2316,8 @@ def print_allocation_results(
             )
 
 
-def load_toml_config(filepath: str) -> dict:
-    with open(filepath, "rb") as file:
-        data = tomllib.load(file)
-
+def default_config() -> dict:
+    """Return a fresh copy of the built-in configuration defaults."""
     defaults = {
         "annual_savings": None,
         "annual_expenses": 0.0,
@@ -2400,6 +2390,14 @@ def load_toml_config(filepath: str) -> dict:
         "federal_brackets_single": FEDERAL_BRACKETS_SINGLE,
         "federal_brackets_mfs": FEDERAL_BRACKETS_MFS,
     }
+    return copy.deepcopy(defaults)
+
+
+def load_toml_config(filepath: str) -> dict:
+    with open(filepath, "rb") as file:
+        data = tomllib.load(file)
+
+    defaults = default_config()
     defaults.update(data)
     defaults["projection_years"] = int(defaults["projection_years"])
     defaults["rmd_start_age"] = int(defaults["rmd_start_age"])
@@ -2446,7 +2444,7 @@ def load_toml_config(filepath: str) -> dict:
         _schedule_entries(defaults, schedule_name)
         for entry in _schedule_entries(defaults, schedule_name):
             if not isinstance(entry, dict):
-                raise ValueError(f"{schedule_name} entries must be tables")
+                raise ValueError(f"{schedule_name} entries must be tables")  # noqa: TRY004
             if (
                 "start_age" in entry
                 and "end_age" in entry
@@ -2480,7 +2478,9 @@ def load_toml_config(filepath: str) -> dict:
     if isinstance(conversions, list):
         for entry in conversions:
             if not isinstance(entry, dict):
-                raise ValueError("roth conversion schedule entries must be tables")
+                raise ValueError(  # noqa: TRY004
+                    "roth conversion schedule entries must be tables"
+                )
             amount = entry.get("annual_amount", entry.get("amount"))
             if amount is None or float(amount) < 0:
                 raise ValueError("roth conversion amounts must be non-negative")

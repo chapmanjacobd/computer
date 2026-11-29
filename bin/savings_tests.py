@@ -10,7 +10,7 @@ os.chdir(os.path.dirname(__file__))
 
 
 def make_args(**overrides):
-    args = savings.load_toml_config("savings.toml")
+    args = savings.default_config()
     args.update(
         {
             "annual_savings": 1000.0,
@@ -40,23 +40,29 @@ def make_args(**overrides):
         "brokerage_balance",
         "brokerage_basis",
     )
-    for owner_cfg in args["owner"].values():
+    if "owner" in overrides:
+        args["owner"] = {
+            name: dict(config) for name, config in overrides.pop("owner").items()
+        }
+    owner_tables = args.setdefault("owner", {})
+    for owner in savings._owners(args):
+        owner_cfg = owner_tables.setdefault(owner, {})
         for key in balance_keys:
             owner_cfg[key] = 0.0
     first_owner = savings._owners(args)[0]
     for key in balance_keys:
         if key in overrides:
-            args["owner"][first_owner][key] = overrides.pop(key)
+            owner_tables[first_owner][key] = overrides.pop(key)
     args.update(overrides)
     return args
 
 
-def account_names():
-    return savings._account_names(make_args())
+def account_names(args=None):
+    return savings._account_names(args or make_args())
 
 
-def expand_order(*bases):
-    owners = savings._owners(make_args())
+def expand_order(*bases, args=None):
+    owners = savings._owners(args or make_args())
     return tuple(f"{base}_{owner}" for base in bases for owner in owners)
 
 
@@ -97,11 +103,20 @@ def test_allocation_honors_shared_401k_limit():
         employee_401k_limit=10000.0,
         solo_401k_limit=10000.0,
         roth_401k_limit=10000.0,
+        owner={"jacob": {}, "dorothy": {}},
     )
-    balances = {account: 0.0 for account in account_names()}
+    balances = {account: 0.0 for account in account_names(args)}
     allocated = savings.allocate_savings(
         args,
-        expand_order("solo_401k", "roth_401k", "roth_ira", "emergency_fund", "brokerage", "hsa"),
+        expand_order(
+            "solo_401k",
+            "roth_401k",
+            "roth_ira",
+            "emergency_fund",
+            "brokerage",
+            "hsa",
+            args=args,
+        ),
         balances,
     )
     assert total_for(allocated, "solo_401k") == pytest.approx(20000.0)
@@ -115,7 +130,9 @@ def test_ineligible_hsa_is_skipped_and_cash_reaches_brokerage():
     balances = {account: 0.0 for account in account_names()}
     allocated = savings.allocate_savings(
         args,
-        expand_order("hsa", "brokerage", "roth_ira", "solo_401k", "roth_401k", "emergency_fund"),
+        expand_order(
+            "hsa", "brokerage", "roth_ira", "solo_401k", "roth_401k", "emergency_fund"
+        ),
         balances,
     )
     assert total_for(allocated, "hsa") == pytest.approx(0.0)
@@ -145,18 +162,26 @@ def test_employer_contribution_cannot_exceed_total_401k_limit():
         solo_401k_limit=30000.0,
         employee_401k_limit=10000.0,
         employee_401k_catchup=0.0,
+        owner={"jacob": {}, "dorothy": {}},
     )
-    balances = {account: 0.0 for account in account_names()}
+    balances = {account: 0.0 for account in account_names(args)}
     allocated = savings.allocate_savings(
         args,
-        expand_order("solo_401k", "roth_401k", "roth_ira", "emergency_fund", "brokerage", "hsa"),
+        expand_order(
+            "solo_401k",
+            "roth_401k",
+            "roth_ira",
+            "emergency_fund",
+            "brokerage",
+            "hsa",
+            args=args,
+        ),
         balances,
     )
     assert allocated["_employer_contribution"] == pytest.approx(60000.0)
     for owner in ("jacob", "dorothy"):
-        assert (
-            allocated["_employer_contribution_by_owner"][owner]
-            == pytest.approx(30000.0)
+        assert allocated["_employer_contribution_by_owner"][owner] == pytest.approx(
+            30000.0
         )
         assert (
             allocated[f"solo_401k_{owner}"]
@@ -173,13 +198,17 @@ def test_roth_beats_taxable_when_capital_gains_are_taxed():
     )
     roth = savings.simulate_strategy(
         args,
-        expand_order("roth_ira", "emergency_fund", "solo_401k", "roth_401k", "brokerage", "hsa"),
+        expand_order(
+            "roth_ira", "emergency_fund", "solo_401k", "roth_401k", "brokerage", "hsa"
+        ),
         stock_returns=[0.10],
         inflation_rates=[0.0],
     )
     brokerage = savings.simulate_strategy(
         args,
-        expand_order("brokerage", "emergency_fund", "roth_ira", "solo_401k", "roth_401k", "hsa"),
+        expand_order(
+            "brokerage", "emergency_fund", "roth_ira", "solo_401k", "roth_401k", "hsa"
+        ),
         stock_returns=[0.10],
         inflation_rates=[0.0],
     )
@@ -197,7 +226,9 @@ def test_early_withdrawal_penalty_applies_to_traditional_balance():
     )
     result = savings.simulate_strategy(
         args,
-        expand_order("solo_401k", "roth_ira", "roth_401k", "emergency_fund", "brokerage", "hsa"),
+        expand_order(
+            "solo_401k", "roth_ira", "roth_401k", "emergency_fund", "brokerage", "hsa"
+        ),
         stock_returns=[0.0],
         inflation_rates=[0.0],
     )
@@ -216,7 +247,9 @@ def test_early_withdrawal_penalty_excludes_roth_basis():
     )
     result = savings.simulate_strategy(
         args,
-        expand_order("roth_ira", "solo_401k", "roth_401k", "emergency_fund", "brokerage", "hsa"),
+        expand_order(
+            "roth_ira", "solo_401k", "roth_401k", "emergency_fund", "brokerage", "hsa"
+        ),
         stock_returns=[0.0],
         inflation_rates=[0.0],
     )
@@ -249,7 +282,9 @@ def test_npv_includes_present_value_of_contributions():
     )
     result = savings.simulate_strategy(
         args,
-        expand_order("brokerage", "roth_ira", "solo_401k", "roth_401k", "emergency_fund", "hsa"),
+        expand_order(
+            "brokerage", "roth_ira", "solo_401k", "roth_401k", "emergency_fund", "hsa"
+        ),
         stock_returns=[0.0],
         inflation_rates=[0.0],
     )
@@ -269,7 +304,9 @@ def test_roth_contributions_are_added_to_penalty_basis():
     )
     result = savings.simulate_strategy(
         args,
-        expand_order("roth_ira", "solo_401k", "roth_401k", "emergency_fund", "brokerage", "hsa"),
+        expand_order(
+            "roth_ira", "solo_401k", "roth_401k", "emergency_fund", "brokerage", "hsa"
+        ),
         stock_returns=[0.0],
         inflation_rates=[0.0],
     )
@@ -289,7 +326,9 @@ def test_no_early_withdrawal_penalty_at_penalty_free_age():
     )
     result = savings.simulate_strategy(
         args,
-        expand_order("solo_401k", "roth_ira", "roth_401k", "emergency_fund", "brokerage", "hsa"),
+        expand_order(
+            "solo_401k", "roth_ira", "roth_401k", "emergency_fund", "brokerage", "hsa"
+        ),
         stock_returns=[0.0],
         inflation_rates=[0.0],
     )
@@ -349,11 +388,20 @@ def test_solo_401k_supports_employer_contributions_and_catchup():
         solo_401k_limit=70000.0,
         employee_401k_limit=23500.0,
         employee_401k_catchup=7500.0,
+        owner={"jacob": {}, "dorothy": {}},
     )
-    balances = {account: 0.0 for account in account_names()}
+    balances = {account: 0.0 for account in account_names(args)}
     allocated = savings.allocate_savings(
         args,
-        expand_order("solo_401k", "roth_401k", "roth_ira", "emergency_fund", "brokerage", "hsa"),
+        expand_order(
+            "solo_401k",
+            "roth_401k",
+            "roth_ira",
+            "emergency_fund",
+            "brokerage",
+            "hsa",
+            args=args,
+        ),
         balances,
     )
     assert allocated["_employer_contribution"] == pytest.approx(50000.0)
@@ -395,11 +443,20 @@ def test_limits_and_brackets_are_inflation_indexed_by_projection_year():
         employee_401k_limit=0.0,
         solo_401k_limit=0.0,
         roth_401k_limit=0.0,
+        owner={"jacob": {}, "dorothy": {}},
     )
-    balances = {account: 0.0 for account in account_names()}
+    balances = {account: 0.0 for account in account_names(args)}
     allocated = savings.allocate_savings(
         args,
-        expand_order("roth_ira", "emergency_fund", "solo_401k", "roth_401k", "brokerage", "hsa"),
+        expand_order(
+            "roth_ira",
+            "emergency_fund",
+            "solo_401k",
+            "roth_401k",
+            "brokerage",
+            "hsa",
+            args=args,
+        ),
         balances,
         year=1,
     )
@@ -424,7 +481,9 @@ def test_rmd_is_taxed_and_reinvested_after_tax():
     )
     result = savings.simulate_strategy(
         args,
-        expand_order("solo_401k", "roth_ira", "roth_401k", "emergency_fund", "brokerage", "hsa"),
+        expand_order(
+            "solo_401k", "roth_ira", "roth_401k", "emergency_fund", "brokerage", "hsa"
+        ),
         stock_returns=[0.0],
         inflation_rates=[0.0],
     )
@@ -464,12 +523,17 @@ def test_age_schedules_drive_income_expenses_and_contributions():
         ],
         hsa_eligible=True,
         hsa_limit=5000,
+        owner={"jacob": {}, "dorothy": {}},
     )
     assert savings._annual_savings(args, 0) == pytest.approx(40000.0)
-    balances = {account: 0.0 for account in account_names()}
+    balances = {account: 0.0 for account in account_names(args)}
     allocated = savings.allocate_savings(
         args,
-        expand_order("hsa", *(b for b in savings.ACCOUNT_NAMES if b != "hsa")),
+        expand_order(
+            "hsa",
+            *(b for b in savings.ACCOUNT_NAMES if b != "hsa"),
+            args=args,
+        ),
         balances,
     )
     assert sum(
@@ -487,10 +551,14 @@ def test_hsa_limit_and_owner_specific_limit_are_supported():
             "dorothy": {"hsa_limit": 2000.0},
         },
     )
-    balances = {account: 0.0 for account in account_names()}
+    balances = {account: 0.0 for account in account_names(args)}
     allocated = savings.allocate_savings(
         args,
-        expand_order("hsa", *(b for b in savings.ACCOUNT_NAMES if b != "hsa")),
+        expand_order(
+            "hsa",
+            *(b for b in savings.ACCOUNT_NAMES if b != "hsa"),
+            args=args,
+        ),
         balances,
     )
     assert allocated["hsa_jacob"] == pytest.approx(3000.0)
@@ -621,7 +689,7 @@ def test_ltcg_harvesting_float_is_unbracketed_gain_fraction():
 
 def test_invalid_ltcg_harvesting_configuration_is_rejected(tmp_path):
     config = tmp_path / "invalid_harvesting.toml"
-    config.write_text('annual_savings = 1000\nltcg_harvesting = true\n')
+    config.write_text("annual_savings = 1000\nltcg_harvesting = true\n")
     with pytest.raises(ValueError, match="ltcg_harvesting"):
         savings.load_toml_config(str(config))
 
@@ -766,7 +834,9 @@ def test_roth_conversion_reports_unpaid_tax_when_no_liquid_assets_exist():
         inflation_rates=[0.0],
     )
     assert result["roth_conversion_tax"] == pytest.approx(200.0)
-    assert any("unable to pay Roth conversion tax" in warning for warning in result["warnings"])
+    assert any(
+        "unable to pay Roth conversion tax" in warning for warning in result["warnings"]
+    )
 
 
 def test_custom_withdrawal_order_controls_first_distribution():
@@ -800,9 +870,7 @@ def test_custom_withdrawal_order_controls_first_distribution():
         for key, amount in first_distribution.items()
         if key.startswith("brokerage_")
     ) == pytest.approx(1000.0)
-    assert not any(
-        key.startswith("emergency_fund_") for key in first_distribution
-    )
+    assert not any(key.startswith("emergency_fund_") for key in first_distribution)
 
 
 def test_rmd_does_not_start_before_configured_age():
@@ -864,7 +932,7 @@ def test_rmd_reinvestment_can_be_disabled():
 def test_invalid_schedule_configuration_is_rejected(tmp_path):
     config = tmp_path / "invalid.toml"
     config.write_text(
-        'annual_savings = 1000\nincomes = [{ start_age = 40, end_age = 30, annual_amount = 1 }]\n'
+        "annual_savings = 1000\nincomes = [{ start_age = 40, end_age = 30, annual_amount = 1 }]\n"
     )
     with pytest.raises(ValueError, match="end_age"):
         savings.load_toml_config(str(config))
