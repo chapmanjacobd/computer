@@ -32,12 +32,13 @@ DRAG_SCROLL_BUTTONS = {
     "both": (e.BTN_MIDDLE, e.BTN_RIGHT),
 }
 
-# Axis moved while a drag-scroll button is held, and the wheel axis it drives.
-# The kernel reports motion and wheel movement in the same direction, so no
-# sign change is needed.
+# Axis moved while a drag-scroll button is held, and the wheel codes it drives:
+# (coarse code, hi-res code, sign). The kernel reports motion and horizontal
+# wheel movement in the same direction, but positive REL_Y is down while
+# positive REL_WHEEL is up, so vertical needs its sign flipped.
 DRAG_SCROLL_AXES = {
-    e.REL_X: e.REL_HWHEEL,
-    e.REL_Y: e.REL_WHEEL,
+    e.REL_X: (e.REL_HWHEEL, e.REL_HWHEEL_HI_RES, 1),
+    e.REL_Y: (e.REL_WHEEL, e.REL_WHEEL_HI_RES, -1),
 }
 
 # Movement below this many pixels is treated as jitter from pressing the
@@ -143,12 +144,14 @@ class WheelRemapper:
         has_hi_res=False,
         drag_buttons=(),
         drag_pixels_per_detent=40,
+        rel_caps=(),
     ):
         self.sink = sink
         self.remap_sides = remap_sides
         self.has_hi_res = has_hi_res
         self.drag_buttons = frozenset(drag_buttons)
         self.drag_pixels_per_detent = drag_pixels_per_detent
+        self.rel_caps = frozenset(rel_caps)
         self.right_pressed = False
         self.pressed_action = False
         self.swallowed_middle = False
@@ -257,11 +260,26 @@ class WheelRemapper:
                 return
             self.drag_moved = True
 
+        wheel_code, hi_res_code, sign = DRAG_SCROLL_AXES[axis]
+        if hi_res_code in self.rel_caps:
+            # libinput ignores the coarse wheel codes on a device that
+            # advertises the hi-res versions, so synthesize those instead.
+            units = int(
+                self.drag_acc[axis] * HI_RES_PER_DETENT / self.drag_pixels_per_detent
+            )
+            if units == 0:
+                return
+            self.drag_acc[axis] -= (
+                units * self.drag_pixels_per_detent / HI_RES_PER_DETENT
+            )
+            self.sink.write(e.EV_REL, hi_res_code, units * sign)
+            return
+
         detents = int(self.drag_acc[axis] / self.drag_pixels_per_detent)
         if detents == 0:
             return
         self.drag_acc[axis] -= detents * self.drag_pixels_per_detent
-        self.sink.write(e.EV_REL, DRAG_SCROLL_AXES[axis], detents)
+        self.sink.write(e.EV_REL, wheel_code, detents * sign)
 
     def _click(self, code):
         self.sink.write(e.EV_KEY, code, 1)
@@ -325,6 +343,7 @@ def run(device, remap_sides, drag_buttons=(), drag_pixels_per_detent=40):
                 has_hi_res=has_hi_res(device),
                 drag_buttons=drag_buttons,
                 drag_pixels_per_detent=drag_pixels_per_detent,
+                rel_caps=device.capabilities().get(e.EV_REL, ()),
             )
             try:
                 with device.grab_context():  # get exclusive access

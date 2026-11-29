@@ -50,7 +50,13 @@ def ev(type, code, value):
     return wheel.evdev.InputEvent(0, 0, type, code, value)
 
 
-def make(remap_sides=False, has_hi_res=False, drag_buttons=(), drag_pixels=40):
+def make(
+    remap_sides=False,
+    has_hi_res=False,
+    drag_buttons=(),
+    drag_pixels=40,
+    rel_caps=(),
+):
     sink = FakeSink()
     return wheel.WheelRemapper(
         sink,
@@ -58,6 +64,7 @@ def make(remap_sides=False, has_hi_res=False, drag_buttons=(), drag_pixels=40):
         has_hi_res=has_hi_res,
         drag_buttons=drag_buttons,
         drag_pixels_per_detent=drag_pixels,
+        rel_caps=rel_caps,
     ), sink
 
 
@@ -151,7 +158,41 @@ def test_middle_drag_scrolls_vertically():
     remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 1))
     remapper.feed(ev(e.EV_REL, e.REL_Y, -40))
 
+    assert rels(sink) == [(e.EV_REL, e.REL_WHEEL, 1)]
+
+
+def test_middle_drag_scrolls_vertically_downwards():
+    remapper, sink = make(drag_buttons=(e.BTN_MIDDLE,))
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 1))
+    remapper.feed(ev(e.EV_REL, e.REL_Y, 40))
+
     assert rels(sink) == [(e.EV_REL, e.REL_WHEEL, -1)]
+
+
+def test_drag_scroll_prefers_hi_res_codes():
+    # libinput ignores coarse wheel codes on devices that advertise hi-res.
+    remapper, sink = make(
+        drag_buttons=(e.BTN_MIDDLE,),
+        rel_caps=[e.REL_WHEEL, e.REL_WHEEL_HI_RES, e.REL_HWHEEL_HI_RES],
+    )
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 1))
+    remapper.feed(ev(e.EV_REL, e.REL_X, 40))
+    remapper.feed(ev(e.EV_REL, e.REL_Y, 40))
+
+    assert rels(sink) == [
+        (e.EV_REL, e.REL_HWHEEL_HI_RES, 120),
+        (e.EV_REL, e.REL_WHEEL_HI_RES, -120),
+    ]
+
+
+def test_drag_scroll_hi_res_scales_with_movement():
+    remapper, sink = make(
+        drag_buttons=(e.BTN_MIDDLE,), rel_caps=[e.REL_HWHEEL_HI_RES]
+    )
+    remapper.feed(ev(e.EV_KEY, e.BTN_MIDDLE, 1))
+    remapper.feed(ev(e.EV_REL, e.REL_X, 10))
+
+    assert rels(sink) == [(e.EV_REL, e.REL_HWHEEL_HI_RES, 30)]
 
 
 @pytest.mark.parametrize(
