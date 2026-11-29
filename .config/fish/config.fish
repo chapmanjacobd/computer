@@ -1,4 +1,5 @@
 status job-control full  # https://github.com/fish-shell/fish-shell/issues/5036
+set -gx LESS_SHELL_COPTION -
 
 # bass source /etc/profile
 
