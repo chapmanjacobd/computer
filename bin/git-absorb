@@ -505,8 +505,17 @@ def verify_head(new_head: str, tree: str) -> None:
         raise AbsorbError("rewritten HEAD tree does not match the original tree")
 
 
-def parse_endpoints(source: str | None, target: str | None) -> tuple[str, str, bool]:
-    """Return the two revisions and whether they came from a BASE..TIP range.
+@dataclass(frozen=True)
+class Endpoints:
+    """The revisions named on the command line."""
+
+    source: str
+    target: str
+    is_range: bool
+
+
+def parse_endpoints(source: str | None, target: str | None) -> Endpoints:
+    """Interpret the positional arguments as one or two endpoints.
 
     Parameters
     ----------
@@ -517,8 +526,8 @@ def parse_endpoints(source: str | None, target: str | None) -> tuple[str, str, b
 
     Returns
     -------
-    tuple[str, str, bool]
-        The two revisions and whether *source* held a ``BASE..TIP`` range.
+    Endpoints
+        The revisions and whether *source* held a ``BASE..TIP`` range.
 
     Raises
     ------
@@ -528,18 +537,18 @@ def parse_endpoints(source: str | None, target: str | None) -> tuple[str, str, b
     Examples
     --------
     >>> parse_endpoints(None, None)
-    ('HEAD^', 'HEAD', False)
+    Endpoints(source='HEAD^', target='HEAD', is_range=False)
     >>> parse_endpoints("HEAD^", None)
-    ('HEAD^', 'HEAD', False)
+    Endpoints(source='HEAD^', target='HEAD', is_range=False)
     >>> parse_endpoints("a..b", None)
-    ('a', 'b', True)
+    Endpoints(source='a', target='b', is_range=True)
     >>> parse_endpoints("a", "b")
-    ('a', 'b', False)
+    Endpoints(source='a', target='b', is_range=False)
     """
     if source is None:
         if target is not None:
             raise AbsorbError("TARGET requires SOURCE")
-        return "HEAD^", "HEAD", False
+        return Endpoints("HEAD^", "HEAD", False)
     if "..." in source:
         raise AbsorbError(f"symmetric range {source!r} is not supported; use BASE..TIP")
     if target is not None and ".." in target:
@@ -554,18 +563,18 @@ def parse_endpoints(source: str | None, target: str | None) -> tuple[str, str, b
         base, _, tip = source.partition("..")
         if not base or not tip:
             raise AbsorbError(f"invalid range: {source}")
-        return base, tip, True
+        return Endpoints(base, tip, True)
     if target is None:
-        return source, "HEAD", False
-    return source, target, False
+        return Endpoints(source, "HEAD", False)
+    return Endpoints(source, target, False)
 
 
 def absorb(args: argparse.Namespace) -> int:
     """Perform the requested rewrite."""
     ensure_repo()
-    source_arg, target_arg, ranged = parse_endpoints(args.source, args.target)
-    source = commit_metadata(source_arg)
-    target = commit_metadata(target_arg)
+    endpoints = parse_endpoints(args.source, args.target)
+    source = commit_metadata(endpoints.source)
+    target = commit_metadata(endpoints.target)
 
     if source.sha == target.sha:
         raise AbsorbError(f"source and target are the same commit: {source.short}")
@@ -573,7 +582,7 @@ def absorb(args: argparse.Namespace) -> int:
     head = resolve("HEAD")
     head_tree = tree_of(head)
 
-    if ranged:
+    if endpoints.is_range:
         base, tip = source, target
         if not is_ancestor(base.sha, tip.sha):
             raise AbsorbError(

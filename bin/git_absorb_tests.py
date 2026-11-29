@@ -158,6 +158,45 @@ def test_doctests() -> None:
     assert failures == 0
 
 
+@pytest.mark.parametrize(
+    ("source", "target", "expected"),
+    [
+        (None, None, ga.Endpoints("HEAD^", "HEAD", False)),
+        ("HEAD^", None, ga.Endpoints("HEAD^", "HEAD", False)),
+        ("a..b", None, ga.Endpoints("a", "b", True)),
+        ("a", "b", ga.Endpoints("a", "b", False)),
+    ],
+)
+def test_parse_endpoints_accepts_forms(
+    source: str | None,
+    target: str | None,
+    expected: ga.Endpoints,
+) -> None:
+    """The positional arguments become the expected endpoints."""
+    assert ga.parse_endpoints(source, target) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "match"),
+    [
+        (None, "HEAD", "requires SOURCE"),
+        ("a...b", None, "symmetric"),
+        ("a..b", "c", "either"),
+        ("a", "b..c", "either"),
+        ("a..", None, "invalid range"),
+        ("..b", None, "invalid range"),
+    ],
+)
+def test_parse_endpoints_rejects_invalid_forms(
+    source: str | None,
+    target: str | None,
+    match: str,
+) -> None:
+    """Ambiguous or malformed arguments are refused."""
+    with pytest.raises(ga.AbsorbError, match=match):
+        ga.parse_endpoints(source, target)
+
+
 def test_absorb_direct_parent_preserves_target_metadata(repo: Path) -> None:
     """The absorbed commit keeps the target's tree, message, and author."""
     base = commit(repo, "base", content="base")
