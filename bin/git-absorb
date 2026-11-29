@@ -59,6 +59,12 @@ AUTHOR_DATE_RE = re.compile(r"-?\d+ [+-]\d{4}")
 BACKUP_PREFIX = "backup/absorb"
 SHORT_SHA_LEN = 7
 ROLLBACK_MESSAGE = "git absorb: rollback"
+HELP_DESCRIPTION = """\
+Collapse a commit range into a single commit.
+
+Use "git absorb SOURCE TARGET" for two endpoints or "git absorb BASE..TIP"
+for a range. A backup branch is created unless --no-backup.
+"""
 
 
 class AbsorbError(RuntimeError):
@@ -355,7 +361,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the command-line parser."""
     parser = argparse.ArgumentParser(
         prog=PROG,
-        description=__doc__,
+        description=HELP_DESCRIPTION,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "A backup branch is created unless --no-backup. Undo with:\n"
