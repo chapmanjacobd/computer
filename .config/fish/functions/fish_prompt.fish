@@ -106,7 +106,17 @@ function fish_prompt --description 'Write out the prompt'
         or set argv (pwd -P)
 
         set -l reporoot (git rev-parse --show-toplevel 2>/dev/null)
-        string replace // / (string replace -r '^'"$reporoot"'($|/)' (basename "$reporoot")':$1/' $argv)
+        set -l worktree_root "$HOME/.git-worktrees"
+        set -l escaped_root (string escape --style=regex -- $reporoot)
+
+        # A worktree at ~/.git-worktrees/<repo>/<branch> is labelled
+        # <repo>/<branch>:/ instead of just <branch>:/.
+        set -l label (basename "$reporoot")
+        if string match -q -- "$worktree_root/*" "$reporoot"
+            set label (string replace -r '^'(string escape --style=regex -- $worktree_root)'/' '' -- $reporoot)
+        end
+
+        string replace // / (string replace -r '^'"$escaped_root"'($|/)' "$label"':$1/' -- $argv)
     end
 
     if string match -q '/net/*' $PWD
