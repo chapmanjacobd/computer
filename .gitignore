@@ -383,5 +383,3 @@
 /.ssh/config.local
 /.config/tasker
 /.appium
-
-.config/fish/fish_variables
