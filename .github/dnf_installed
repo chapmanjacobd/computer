@@ -26,6 +26,7 @@ chromaprint-tools
 chromium
 clickhouse-client
 clippy
+cloc
 cmake
 copyq
 corectrl
