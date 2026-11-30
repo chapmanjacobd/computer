@@ -1,10 +1,3 @@
-status job-control full  # https://github.com/fish-shell/fish-shell/issues/5036
-set -gx LESS_SHELL_COPTION -
-
-# bass source /etc/profile
-
-set NPM_PACKAGES "$HOME/.npm-packages"
-
 # Fedora installs the ccache wrappers in /usr/lib64/ccache and prepends them
 # from /etc/profile.d/ccache.sh, which is POSIX-only and never read by fish.
 # Put them first explicitly so gcc, g++, cc, c++ and the cross compilers such
