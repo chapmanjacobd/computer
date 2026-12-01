@@ -1276,3 +1276,4 @@ abbr -a -- gitrestore git.restore
 abbr -a -- wip 'commit (git-wip-message --staged) && git show HEAD'
 abbr -a -- last_non_empty_output kitten @ get-text --ansi --extent=last_non_empty_output --self
 abbr -a -- wipa 'git add -u; commit (git-wip-message --staged) && git show HEAD'
+abbr -a -- gdu 'git diff (git originhead)'
