@@ -28,6 +28,13 @@ fzf_configure_bindings --directory=\cf --git_status=\cs --git_log=\cg --processe
 bind alt-r history-pager
 bind --mode insert alt-r history-pager
 
+# Pick a token (Alt-F) or a whole line (Alt-W) off the screen in kitty or tmux:
+# enter inserts at the cursor, Ctrl-C copies, Ctrl-E edits a path, Esc cancels.
+bind alt-f fzf.extract
+bind --mode insert alt-f fzf.extract
+bind alt-w fzf.extract.lines
+bind --mode insert alt-w fzf.extract.lines
+
 #if test -n "$TMUX"
 #    set -gx TERM xterm-kitty
 #end
