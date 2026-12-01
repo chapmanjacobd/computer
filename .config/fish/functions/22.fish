@@ -1,7 +1,14 @@
 function 22
-    set dest $argv[1]
-    set ref "refs/copy/"(path basename -- $dest)
+    set dest "$argv[1]"
+    set ref "refs/copy/"(path basename -- "$dest")
+    set base (git rev-parse --verify --quiet "$ref")
 
-    git copy --new=ask "$ref"..HEAD $argv
+    if test -n "$base"
+        git copy --new=ask "$base"..HEAD "$argv"
+    else
+        # First run for this destination: there is no cursor yet, so copy the
+        # whole history. Later runs use the ref written below.
+        git copy --new=ask (git rev-list --reverse HEAD) "$argv"
+    end
     and git update-ref "$ref" HEAD
 end
