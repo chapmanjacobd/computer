@@ -16,17 +16,17 @@ set --global fish_color_cwd green
 set --global fish_color_cwd_root red
 set --global fish_color_end 5c3f5c
 set --global fish_color_error 9f0000
-set --global fish_color_escape 005454
+set --global fish_color_escape 005a5a
 set --global fish_color_history_current --bold
 set --global fish_color_host normal
 set --global fish_color_keyword
 set --global fish_color_match ffffff --background=002f8a
 set --global fish_color_normal normal
-set --global fish_color_operator 005454
+set --global fish_color_operator 005a5a
 set --global fish_color_option
 set --global fish_color_param 080808
 set --global fish_color_quote 4a4a4a
-set --global fish_color_redirection 005454
+set --global fish_color_redirection 005a5a
 set --global fish_color_search_match ffffff --background=3a3a3a
 set --global fish_color_selection ffffff --bold --background=3a3a3a
 set --global fish_color_status red
@@ -34,9 +34,9 @@ set --global fish_color_user brgreen
 set --global fish_color_valid_path --underline
 set --global fish_pager_color_background
 set --global fish_pager_color_completion normal
-set --global fish_pager_color_description 5e4900
+set --global fish_pager_color_description 5a5500
 set --global fish_pager_color_prefix normal --bold --underline
-set --global fish_pager_color_progress ffffff --background=005454
+set --global fish_pager_color_progress ffffff --background=005a5a
 set --global fish_pager_color_secondary_background
 set --global fish_pager_color_secondary_completion
 set --global fish_pager_color_secondary_description

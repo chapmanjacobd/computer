@@ -290,13 +290,13 @@
           "base": "#9f0000"
         },
         "warning": {
-          "base": "#5e4900"
+          "base": "#5a5500"
         },
         "success": {
           "base": "#005400"
         },
         "info": {
-          "base": "#005454"
+          "base": "#005a5a"
         }
       }
     },
@@ -318,23 +318,23 @@
       "variable": "#080808",
       "string": "#4a4a4a",
       "number": "#722b6e",
-      "type": "#5e4900",
-      "operator": "#005454",
+      "type": "#5a5500",
+      "operator": "#005a5a",
       "punctuation": "#080808"
     },
     "markdown": {
       "text": "#000000",
       "heading": "#003f9f",
-      "link": "#005454",
+      "link": "#005a5a",
       "linkText": "#5c3f5c",
-      "code": "#005454",
+      "code": "#005a5a",
       "blockQuote": "#4a4a4a",
-      "emphasis": "#5e4900",
+      "emphasis": "#5a5500",
       "strong": "#5c3f5c",
       "horizontalRule": "#6b5a49",
       "listItem": "#003f9f",
-      "listEnumeration": "#005454",
-      "image": "#005454",
+      "listEnumeration": "#005a5a",
+      "image": "#005a5a",
       "imageText": "#5c3f5c",
       "codeBlock": "#080808"
     }
