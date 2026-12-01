@@ -290,7 +290,7 @@
           "base": "#9f0000"
         },
         "warning": {
-          "base": "#5a5500"
+          "base": "#6b4f00"
         },
         "success": {
           "base": "#005400"
@@ -318,7 +318,7 @@
       "variable": "#080808",
       "string": "#4a4a4a",
       "number": "#722b6e",
-      "type": "#5a5500",
+      "type": "#6b4f00",
       "operator": "#005a5a",
       "punctuation": "#080808"
     },
@@ -329,7 +329,7 @@
       "linkText": "#5c3f5c",
       "code": "#005a5a",
       "blockQuote": "#4a4a4a",
-      "emphasis": "#5a5500",
+      "emphasis": "#6b4f00",
       "strong": "#5c3f5c",
       "horizontalRule": "#6b5a49",
       "listItem": "#003f9f",

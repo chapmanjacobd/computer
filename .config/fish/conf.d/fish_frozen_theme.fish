@@ -34,7 +34,7 @@ set --global fish_color_user brgreen
 set --global fish_color_valid_path --underline
 set --global fish_pager_color_background
 set --global fish_pager_color_completion normal
-set --global fish_pager_color_description 5a5500
+set --global fish_pager_color_description 6b4f00
 set --global fish_pager_color_prefix normal --bold --underline
 set --global fish_pager_color_progress ffffff --background=005a5a
 set --global fish_pager_color_secondary_background
