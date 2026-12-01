@@ -32,7 +32,6 @@ fish-6=Ctrl+Alt+Shift+P,none,fish -c "wt -d+9"
 fish-9=Alt+H,none,fish -c tv
 lb=Alt+Shift+T,none,lb next
 lb-2=Alt+G,none,lb pause
-net.local.fish-3=Alt+F,none,fish -c "catt.volume.up"
 net.local.fish-4=Alt+C,none,fish -c brightness.down
 net.local.fish-5=Alt+D,none,fish -c brightness.up
 net.local.fish-6=Alt+P,none,fish -c lt.toggle

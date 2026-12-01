@@ -65,11 +65,6 @@ key = 'Alt+Shift+T'
 command = 'lb next'
 
 [[shortcut]]
-id = 'net.local.fish-3'
-key = 'Alt+F'
-command = 'fish -c "catt.volume.up"'
-
-[[shortcut]]
 id = 'net.local.fish-4'
 key = 'Alt+C'
 command = 'fish -c brightness.down'
