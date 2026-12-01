@@ -78,6 +78,7 @@
 	colormovedws = ignore-all-space
 [delta]
 	navigate = true
+	syntax-theme = GitHub
 [diff "sqlite3"]
 	binary = true
 	textconv = "echo .dump | sqlite3"
