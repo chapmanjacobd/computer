@@ -1,0 +1,36 @@
+#!/usr/bin/env fish
+# Add a `phone` remote pointing at a checkout on the phone, so `git push phone`
+# updates the files there. Unlike git-remote-pakon this leaves origin alone:
+# the phone is a deploy target, not the canonical copy.
+#
+# Usage: git remote-phone [path-on-phone]
+# Default path: /data/data/com.termux/files/home (the phone's home checkout)
+
+if not git rev-parse --git-dir >/dev/null 2>&1
+    echo "Error: Not in a Git repository." >&2
+    return 1
+end
+
+set -l remote_path $argv[1]
+if test -z "$remote_path"
+    set remote_path /data/data/com.termux/files/home
+end
+
+set -l url ssh://phone:8022$remote_path
+
+git remote remove phone 2>/dev/null
+git remote add phone $url; or return $status
+
+# push.default=simple refuses to guess when the branch upstreams origin
+set -l branch (git symbolic-ref --quiet --short HEAD)
+if test -n "$branch"
+    git config remote.phone.push "refs/heads/$branch:refs/heads/$branch"
+end
+
+# The phone keeps a working tree checked out, so pushes to its current branch
+# are refused unless it is told to update the working tree in place.
+ssh -o BatchMode=yes -o ConnectTimeout=5 phone \
+    "git -C $remote_path config receive.denyCurrentBranch updateInstead"
+
+git fetch phone
+git remote -v
