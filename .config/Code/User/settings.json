@@ -89,7 +89,7 @@
     "activityBar.inactiveForeground": "#a0a0a0",
     "tab.inactiveBackground": "#a8a8a8",
     "foreground": "#000000",
-    "statusBarItem.activeBackground": "#ff0000",
+    "statusBarItem.activeBackground": "#b00000",
     "editorError.foreground": "#8f0000",
     "badge.background": "#000",
     "tab.inactiveForeground": "#000",
