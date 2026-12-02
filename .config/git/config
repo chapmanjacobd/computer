@@ -4,7 +4,7 @@
 	email = 7908073+chapmanjacobd@users.noreply.github.com
 	signingkey = /home/xk/.ssh/id_ed25519.pub
 [push]
-	default = upstream
+	default = simple
 	autosetupremote = true
 	followtags = true
     #useForceIfIncludes = true
@@ -53,6 +53,7 @@
 	skippedcherrypicks = false
 [branch]
 	sort = -committerdate
+	autoSetupMerge = simple
 [tag]
 	sort = -taggerdate
 [commit]
