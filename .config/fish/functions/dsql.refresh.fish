@@ -4,7 +4,7 @@ function dsql.refresh
 
     set joblog (mktemp)
     for m in $argv/*
-        echo lb db add fs --filesystem ~/disks/"$name.fs.db" "$m"
+        echo lb db add fs --filesystem ~/disks/"$name.fs.duckdb" "$m"
     end | parallel --shuf --joblog "$joblog"
     parallel --retry-failed --joblog "$joblog" -j1
 end
