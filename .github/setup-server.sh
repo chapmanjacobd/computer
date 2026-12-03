@@ -107,9 +107,10 @@ tailscale ip -4
 # internet-facing zone's restrictions.
 sudo firewall-cmd --permanent --zone=trusted --add-interface=tailscale0
 
-#sudo firewall-cmd --permanent --zone=public --add-port=49000/{tcp,udp}
+# `public` is a stock, unused zone. The active zones are FedoraWorkstation
+# (internet-facing) and the source-based `lan` zone from ~/.github/etc.
 sudo firewall-cmd --reload
-sudo firewall-cmd --zone=public --list-all
+sudo firewall-cmd --list-all
 
 sudo systemctl disable --now cups
 sudo systemctl enable --now qbittorrent-nox@xk.service
