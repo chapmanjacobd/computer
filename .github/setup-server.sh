@@ -103,6 +103,10 @@ sudo tailscale up
 tailscale ip -4
 # https://major.io/p/build-tailscale-exit-node-firewalld/
 
+# Tailnet traffic is authenticated; let it reach the host without the
+# internet-facing zone's restrictions.
+sudo firewall-cmd --permanent --zone=trusted --add-interface=tailscale0
+
 #sudo firewall-cmd --permanent --zone=public --add-port=49000/{tcp,udp}
 sudo firewall-cmd --reload
 sudo firewall-cmd --zone=public --list-all

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<zone>
+  <short>LAN</short>
+  <description>Workstation services reachable from the local link only. The internet-facing FedoraWorkstation zone stays closed; this zone whitelists the home IPv4 subnet and on-link IPv6 prefix.</description>
+  <!-- Comcast keeps the delegated /64 stable across reboots, but it is not
+       guaranteed. If it changes, update this line and reload firewalld.
+       Failing to update it only closes these LAN services (fail-closed). -->
+  <source address="2601:240:d500:1ad7::/64"/>
+  <source address="192.168.1.0/24"/>
+  <service name="dhcpv6-client"/>
+  <service name="mdns"/>
+  <service name="ssh"/>
+  <port port="1716" protocol="tcp"/>
+  <port port="1716" protocol="udp"/>
+  <port port="22000" protocol="tcp"/>
+  <port port="22000" protocol="udp"/>
+  <port port="49001" protocol="tcp"/>
+  <port port="49001" protocol="udp"/>
+</zone>

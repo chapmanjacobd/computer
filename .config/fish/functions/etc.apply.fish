@@ -16,7 +16,7 @@ function etc.apply --description 'Copy ~/.github/etc to /etc, reviewing each dif
             '' \
             '--yes applies every change without prompting (old behavior).' \
             '--reload also runs the safe reload commands for changed systemd,' \
-            'sysctl, journald, and sshd config.'
+            'sysctl, journald, sshd, and firewalld config.'
         return 0
     end
 
@@ -174,6 +174,9 @@ function etc.apply --description 'Copy ~/.github/etc to /etc, reviewing each dif
     end
     if string match -q 'sysctl.d/*' $applied
         set -a reloads 'sudo sysctl --system'
+    end
+    if string match -q 'firewalld/*' $applied
+        set -a reloads 'command -q firewall-cmd; and firewall-cmd --state >/dev/null 2>&1; and sudo firewall-cmd --reload'
     end
     if string match -q 'systemd/journald.conf.d/*' $applied
         set -a reloads 'sudo systemctl restart systemd-journald'
