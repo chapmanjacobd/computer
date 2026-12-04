@@ -99,6 +99,27 @@ def read_int(path: str | Path, default: int | None = None) -> int | None:
         return default
 
 
+def collect_vm_sysctls(root: Path | None = None) -> dict[str, int]:
+    """Read the vm sysctls the report reasons about.
+
+    ``read_int`` already returns its default for a missing file, so callers
+    must not append ``or default``: that would turn a real 0 into the default.
+    """
+    vm = PROC / "sys" / "vm" if root is None else root
+    defaults = {
+        "swappiness": 60,
+        "dirty_bytes": 0,
+        "dirty_background_bytes": 0,
+        "page-cluster": 3,
+        "max_map_count": 0,
+    }
+    values: dict[str, int] = {}
+    for name, default in defaults.items():
+        value = read_int(vm / name, default)
+        values[name] = default if value is None else value
+    return values
+
+
 def bracket_value(text: str) -> str:
     """Return the selected value from a bracketed sysfs list.
 
@@ -964,6 +985,7 @@ def collect_snapshot(duration: float, bench: bool) -> Snapshot:
 
     preempt = read_text(SYS / "kernel" / "debug" / "sched" / "preempt", "")
     tuned_profile = collect_tuned_profile()
+    vm = collect_vm_sysctls()
 
     return Snapshot(
         host=uname.nodename,
@@ -1009,12 +1031,12 @@ def collect_snapshot(duration: float, bench: bool) -> Snapshot:
         cpuidle=collect_cpuidle(),
         preempt=preempt or "unknown",
         thp=bracket_value(read_text(SYS / "kernel" / "mm" / "transparent_hugepage" / "enabled", "") or ""),
-        swappiness=read_int(PROC / "sys" / "vm" / "swappiness", 60) or 60,
-        dirty_bytes=read_int(PROC / "sys" / "vm" / "dirty_bytes", 0) or 0,
-        dirty_background_bytes=read_int(PROC / "sys" / "vm" / "dirty_background_bytes", 0) or 0,
-        page_cluster=read_int(PROC / "sys" / "vm" / "page-cluster", 3) or 3,
+        swappiness=vm["swappiness"],
+        dirty_bytes=vm["dirty_bytes"],
+        dirty_background_bytes=vm["dirty_background_bytes"],
+        page_cluster=vm["page-cluster"],
         inotify_watches=read_int(PROC / "sys" / "fs" / "inotify" / "max_user_watches", 0) or 0,
-        max_map_count=read_int(PROC / "sys" / "vm" / "max_map_count", 0) or 0,
+        max_map_count=vm["max_map_count"],
         nmi_watchdog=read_int(PROC / "sys" / "kernel" / "nmi_watchdog", 0) or 0,
         autogroup=read_int(PROC / "sys" / "kernel" / "sched_autogroup_enabled", 1) or 0,
         perf_event_paranoid=read_int(PROC / "sys" / "kernel" / "perf_event_paranoid", 2) or 0,

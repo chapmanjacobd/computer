@@ -63,6 +63,26 @@ def test_parse_interrupts() -> None:
     assert lt.parse_interrupts(text) == {"xhci_hcd": 10, "nvme0q1": 26}
 
 
+def test_collect_vm_sysctls_preserves_zero(tmp_path: Path) -> None:
+    (tmp_path / "swappiness").write_text("0\n")
+    (tmp_path / "page-cluster").write_text("0\n")
+
+    sysctls = lt.collect_vm_sysctls(tmp_path)
+
+    assert sysctls["swappiness"] == 0
+    assert sysctls["page-cluster"] == 0
+
+
+def test_collect_vm_sysctls_uses_defaults_when_missing(tmp_path: Path) -> None:
+    assert lt.collect_vm_sysctls(tmp_path) == {
+        "swappiness": 60,
+        "dirty_bytes": 0,
+        "dirty_background_bytes": 0,
+        "page-cluster": 3,
+        "max_map_count": 0,
+    }
+
+
 def test_diff_counters() -> None:
     before = lt.Counters(
         timestamp=10.0,
