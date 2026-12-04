@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically snapshot kitty tabs and tmux panes
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

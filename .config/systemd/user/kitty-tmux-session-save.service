@@ -1,0 +1,7 @@
+[Unit]
+Description=Snapshot kitty tabs and tmux panes
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/bin/python3 %h/.config/kitty-tmux-session/session.py save --quiet
