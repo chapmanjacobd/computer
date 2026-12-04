@@ -53,8 +53,13 @@ Drafts are read from fish with `SIGUSR1`:
 3. `session.save` removes the old draft before signalling and waits for the
    handler to recreate it, so a stale draft or a coarse file timestamp cannot
    hide a current buffer.
-4. Restore sleeps briefly before pasting so the new shell can enable bracketed
-   paste.
+4. Tmux restore waits up to five seconds per pane for the new shell to enable
+   bracketed paste. If it does not, the saved text is left unpasted and a warning
+   is shown rather than risking execution.
+
+Before replacing a single starter tab, restore requests a fresh draft. A tab is
+only considered blank if every shell responds with an empty buffer; unavailable
+drafts and any current typing are left alone unless `--force` is used.
 
 The draft directory is kept mode `0700`. A fish shell starts with an empty draft
 and clears it when a command runs or the shell exits.

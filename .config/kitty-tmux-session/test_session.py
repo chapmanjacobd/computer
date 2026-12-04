@@ -1,13 +1,11 @@
 import json
-import shutil
+import shlex
 import stat
 import subprocess
-import sys
+import time
 from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent))
 import session
 
 
@@ -128,12 +126,48 @@ def test_kitty_tab_without_a_draft_is_blank(monkeypatch, tmp_path) -> None:
     session.draft_path(tty).write_text("")
     monkeypatch.setattr(session, "tty_of", lambda pid: tty)
     monkeypatch.setattr(session, "is_shell", lambda pid: True)
+    monkeypatch.setattr(session, "signal_drafts", lambda targets: {tty: ""})
     tab = {
         "pid": 123,
         "windows": [{"pid": 123, "foreground_processes": [{"pid": 123}]}],
     }
 
     assert session.kitty_tab_is_blank(tab)
+
+
+@pytest.mark.parametrize(
+    "drafts", [{"/dev/pts/7": "new typing"}, {}, {"/dev/pts/7": " "}]
+)
+def test_restore_kitty_preserves_typing_after_an_empty_snapshot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, drafts: dict[str, str]
+) -> None:
+    monkeypatch.setattr(session, "DRAFT_DIR", tmp_path)
+    session.draft_path("/dev/pts/7").write_text("")
+    monkeypatch.setattr(session, "tty_of", lambda pid: "/dev/pts/7")
+    monkeypatch.setattr(session, "is_shell", lambda pid: True)
+    monkeypatch.setattr(session, "signal_drafts", lambda targets: drafts)
+    data = [
+        {
+            "tabs": [
+                {
+                    "id": 10,
+                    "windows": [{"pid": 123, "foreground_processes": [{"pid": 123}]}],
+                }
+            ]
+        }
+    ]
+    monkeypatch.setattr(session, "live_kitty", lambda: [("socket", data)])
+    monkeypatch.setattr(session, "kitty_layout_matches", lambda *args: False)
+
+    def unexpected_kitty(*args: object, **kwargs: object) -> bytes:
+        raise AssertionError("restore must leave the occupied tab alone")
+
+    monkeypatch.setattr(session, "kitty", unexpected_kitty)
+    assert not session.restore_kitty(
+        {"tabs": [{"cwd": "/tmp", "text": "saved draft"}]},
+        auto=True,
+        force=False,
+    )
 
 
 def test_signal_drafts_reads_the_buffer_written_after_the_signal(
@@ -343,26 +377,6 @@ def test_fallback_tab_attaches_to_the_active_tmux_pane() -> None:
     assert tab["cwd"] == "/var"
 
 
-@pytest.fixture
-def tmux_environment(monkeypatch, tmp_path):
-    if shutil.which("tmux") is None:
-        pytest.skip("tmux is not installed")
-    (tmp_path / "tmux").mkdir()
-    config = tmp_path / "config/tmux/tmux.conf"
-    config.parent.mkdir(parents=True)
-    config.write_text(
-        "set -g base-index 1\nset -g pane-base-index 1\nset -g renumber-windows off\n"
-    )
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path / "tmux"))
-    monkeypatch.delenv("TMUX", raising=False)
-    monkeypatch.delenv("TMUX_PANE", raising=False)
-    monkeypatch.setattr(session, "HOME", str(tmp_path))
-    yield tmp_path
-    subprocess.run(["tmux", "kill-server"], check=False, capture_output=True)
-
-
 def test_restore_tmux_keeps_a_gapped_first_window_index(tmux_environment) -> None:
     saved = {
         "base_index": 1,
@@ -474,20 +488,102 @@ def test_restore_tmux_uses_the_live_base_index(tmux_stock_environment) -> None:
     )
 
 
-@pytest.fixture
-def tmux_stock_environment(monkeypatch, tmp_path):
-    if shutil.which("tmux") is None:
-        pytest.skip("tmux is not installed")
-    (tmp_path / "config").mkdir()
-    (tmp_path / "tmux").mkdir()
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path / "tmux"))
-    monkeypatch.delenv("TMUX", raising=False)
-    monkeypatch.delenv("TMUX_PANE", raising=False)
-    monkeypatch.setattr(session, "HOME", str(tmp_path))
-    yield tmp_path
-    subprocess.run(["tmux", "kill-server"], check=False, capture_output=True)
+@pytest.mark.parametrize("pane_count", [6, 12])
+def test_restore_tmux_restores_many_panes_in_a_small_window(
+    tmux_stock_environment: Path,
+    pane_count: int,
+) -> None:
+    session.tmux("new-session", "-d", "-s", "source", "-x", "80", "-y", "24")
+    session.tmux("set-option", "-g", "default-size", "80x24")
+    for _ in range(pane_count - 1):
+        session.tmux("split-window", "-d", "-t", "source:0.0")
+        session.tmux("select-layout", "-t", "source:0", "tiled")
+    layout = session.tmux("list-windows", "-t", "source", "-F", "#{window_layout}")
+    directories = [tmux_stock_environment / str(index) for index in range(pane_count)]
+    for directory in directories:
+        directory.mkdir()
+    saved = {
+        "sessions": [
+            {
+                "name": "work",
+                "windows": [
+                    {
+                        "index": 0,
+                        "layout": layout,
+                        "panes": [
+                            tmux_pane(str(path), index=index)
+                            for index, path in enumerate(directories)
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+    session.restore_tmux(saved)
+
+    assert session.tmux(
+        "list-panes", "-t", "work:0", "-F", "#{pane_current_path}"
+    ).splitlines() == [str(path) for path in directories]
+
+
+def test_paste_tmux_text_waits_for_a_slow_shell_and_preserves_a_multiline_draft(
+    tmux_stock_environment: Path,
+) -> None:
+    dump = tmux_stock_environment / "buffer"
+    executed = tmux_stock_environment / "executed"
+    rc = tmux_stock_environment / "bashrc"
+    binding = r'"\C-x\C-g":printf %s "$READLINE_LINE" > ' + shlex.quote(str(dump))
+    rc.write_text(
+        "bind 'set enable-bracketed-paste on'\nbind -x " + shlex.quote(binding) + "\n"
+    )
+    command = f"sleep 0.4; exec bash --noprofile --rcfile {shlex.quote(str(rc))} -i"
+    session.tmux("new-session", "-d", "-s", "work", command)
+    text = f"printf executed > {shlex.quote(str(executed))}\nstill editing"
+    saved = {
+        "sessions": [
+            {
+                "name": "work",
+                "windows": [{"index": 0, "panes": [{"index": 0, "text": text}]}],
+            }
+        ]
+    }
+
+    session.paste_tmux_text(saved, {("work", 0, 0): 0})
+
+    time.sleep(0.5)
+    session.tmux("send-keys", "-t", "work:0.0", "C-x", "C-g")
+    deadline = time.monotonic() + 3
+    while not dump.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not executed.exists()
+    assert dump.read_text() == text
+
+
+def test_paste_tmux_text_skips_a_shell_without_bracketed_paste(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = iter(range(100))
+    monkeypatch.setattr(session.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(session.time, "sleep", lambda seconds: None)
+
+    def fake_run(
+        args: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        if "load-buffer" in args or "paste-buffer" in args:
+            pytest.fail("must not send draft text to an unready shell")
+        return subprocess.CompletedProcess(args, 0, stdout=b"0\n", stderr=b"")
+
+    monkeypatch.setattr(session, "run", fake_run)
+    saved = {
+        "sessions": [
+            {
+                "name": "work",
+                "windows": [{"index": 0, "panes": [{"index": 0, "text": "draft"}]}],
+            }
+        ]
+    }
+    session.paste_tmux_text(saved, {("work", 0, 0): 0})
 
 
 def test_restore_tmux_starts_a_server_with_stock_numbering(
@@ -538,7 +634,7 @@ def test_paste_tmux_text_targets_the_actual_pane(monkeypatch) -> None:
 
         class Result:
             returncode = 0
-            stdout = b""
+            stdout = b"1\n"
             stderr = b""
 
         return Result()

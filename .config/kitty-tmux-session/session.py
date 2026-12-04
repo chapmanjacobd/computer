@@ -397,14 +397,18 @@ def kitty_tab_is_blank(tab: dict[str, Any]) -> bool:
     windows = tab.get("windows") or []
     if not windows:
         return False
+    targets = []
     for window in windows:
         foreground = (window.get("foreground_processes") or [{}])[0]
-        if not is_shell(foreground.get("pid")):
+        pid = foreground.get("pid")
+        if not pid or not is_shell(pid):
             return False
         tty = tty_of(window.get("pid") or 0)
-        if tty and (read_draft(tty) or "").strip():
+        if not tty:
             return False
-    return True
+        targets.append((pid, tty))
+    drafts = signal_drafts(targets)
+    return all(drafts.get(tty) == "" for _, tty in targets)
 
 
 def flatten_tabs(data: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -786,6 +790,7 @@ def restore_tmux(tmux_part: dict[str, Any]) -> dict[tuple[str, int, int], int]:
                         usable_cwd(pane["cwd"]),
                     ]
                 )
+                run(["tmux", "select-layout", "-t", f"{name}:{index}", "tiled"])
             layout = window.get("layout")
             if layout:
                 run(
@@ -833,6 +838,21 @@ def restore_tmux(tmux_part: dict[str, Any]) -> dict[tuple[str, int, int], int]:
     return pane_map
 
 
+def wait_for_tmux_paste(target: str, timeout: float = 5) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = run(
+            ["tmux", "display-message", "-p", "-t", target, "#{bracket_paste_flag}"],
+            check=False,
+        )
+        if result.returncode != 0:
+            return False
+        if result.stdout.strip() == b"1":
+            return True
+        time.sleep(0.02)
+    return False
+
+
 def paste_tmux_text(
     tmux_part: dict[str, Any], pane_map: dict[tuple[str, int, int], int]
 ) -> None:
@@ -847,6 +867,12 @@ def paste_tmux_text(
                 if actual_index is None or not text:
                     continue
                 target = f"{name}:{window['index']}.{actual_index}"
+                if not wait_for_tmux_paste(target):
+                    log(
+                        0,
+                        f"{target} is not ready for bracketed paste; leaving saved text unpasted",
+                    )
+                    continue
                 loaded = run(
                     ["tmux", "load-buffer", "-b", "session-restore", "-"],
                     input=text.encode(),
@@ -1079,7 +1105,6 @@ def restore(force: bool = False, auto: bool = False) -> int:
     try:
         pane_map = restore_tmux(state.get("tmux") or {})
         if pane_map:
-            time.sleep(0.25)
             paste_tmux_text(state.get("tmux") or {}, pane_map)
         kitty_part = dict(state.get("kitty") or {})
         if not kitty_part.get("tabs"):
