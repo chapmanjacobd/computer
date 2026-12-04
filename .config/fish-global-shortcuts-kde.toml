@@ -31,7 +31,7 @@ command = 'catt volumedown 5'
 
 [[shortcut]]
 id = 'fish-11'
-key = 'Alt+K'
+key = 'Alt+H'
 command = 'fish -c sitdown'
 
 [[shortcut]]
@@ -51,7 +51,7 @@ command = 'fish -c "wt -d+9"'
 
 [[shortcut]]
 id = 'fish-9'
-key = 'Alt+H'
+key = 'Alt+K'
 command = 'fish -c tv'
 
 [[shortcut]]
