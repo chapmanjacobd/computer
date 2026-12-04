@@ -95,8 +95,7 @@ ForegroundVisited=63,32,88
 
 [General]
 AllowKDEAppsToRememberWindowPositions=false
-ColorScheme=ZionReversed2InactiveMod
-ColorSchemeHash=d04bd8f5135a1f128e498ae4d223a867346bfbbc
+ColorSchemeHash=3bb52ccaf8488573f0c285a71488777f183c3fdf
 Name=Breeze Dark
 UseSystemBell=true
 XftHintStyle=hintslight
@@ -111,7 +110,8 @@ Theme=breeze
 AnimationDurationFactor=0
 LookAndFeelPackage=org.kde.breeze.desktop
 ScrollbarLeftClickNavigatesByPage=false
-contrast=4
+contrast=5
+frameContrast=0.2
 globalscale=100
 scale=100
 
