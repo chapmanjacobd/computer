@@ -18,4 +18,10 @@ function session.reset
     end
 
     input.trackball.scroll
+
+    # A display switch rebuilds panels, which can drop the Digital Clock's ISO
+    # date format, so reapply it once plasmashell is up.
+    if pgrep -x plasmashell >/dev/null
+        kde.clock.isodate
+    end
 end
