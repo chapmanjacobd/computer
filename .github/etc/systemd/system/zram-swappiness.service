@@ -1,0 +1,12 @@
+[Unit]
+Description=Re-apply vm.swappiness for zram after TuneD starts
+After=tuned.service
+PartOf=tuned.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/sysctl -w vm.swappiness=100
+
+[Install]
+WantedBy=multi-user.target

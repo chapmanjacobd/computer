@@ -114,6 +114,7 @@ sudo firewall-cmd --list-all
 
 sudo systemctl disable --now cups
 sudo systemctl enable --now qbittorrent-nox@xk.service
+sudo systemctl enable --now zram-swappiness.service
 
 sudo sed -i 's/compress=zstd:1/noatime,compress=zstd:2/' /etc/fstab
 

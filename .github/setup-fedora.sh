@@ -46,6 +46,7 @@ R --slave -e 'update.packages()'
 systemctl --user daemon-reload
 
 sudo systemctl enable --now syncthing@xk.service
+sudo systemctl enable --now zram-swappiness.service
 systemctl --user enable --now autostart.service jobs.service
 echo systemctl --user enable --now duckdns.service
 echo 'systemctl --user enable --now ~/.config/systemd/user/*.timer'
