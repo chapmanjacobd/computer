@@ -196,6 +196,7 @@ immutability=1
 plugin=org.kde.plasma.digitalclock
 
 [Containments][130][Applets][147][Configuration][Appearance]
+dateFormat=isoDate
 fontWeight=400
 
 [Containments][130][Applets][148]
@@ -495,6 +496,7 @@ popupHeight=721
 popupWidth=1205
 
 [Containments][160][Applets][177][Configuration][Appearance]
+dateFormat=isoDate
 fontWeight=400
 
 [Containments][160][Applets][183]
@@ -876,7 +878,7 @@ immutability=1
 plugin=org.kde.plasma.digitalclock
 
 [Containments][2][Applets][8][Configuration][Appearance]
-dateFormat=custom
+dateFormat=isoDate
 fontWeight=400
 use24hFormat=2
 
