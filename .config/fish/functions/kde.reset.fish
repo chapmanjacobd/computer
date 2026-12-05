@@ -1,18 +1,10 @@
-# Defined interactively
-function kde.reset
-    set -x DISPLAY ':0'
+function kde.reset --description 'Restart the KDE session and reapply its state'
+    set -lx DISPLAY ':0'
     ps.pause ffmpeg
 
-    bash -c 'kquitapp6 plasmashell || killall plasmashell; systemd-run --user kstart plasmashell'
-    if not _is_wayland
-        systemd-run --user kwin_x11 --replace
-    else
-        qdbus org.kde.KWin /KWin reconfigure
-    end
-    systemctl --user restart pipewire-pulse.socket pipewire-pulse.service pipewire.service wireplumber.service
+    kde.restart
+    kde.reapply
 
-    sleep 3
-    kde.clock.isodate
     windows.maximize.all
     ps.resume.all
 end

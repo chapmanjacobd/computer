@@ -8,7 +8,7 @@ function tv
     not _is_wayland; and xset s off
     #breaktimer disable && pkill breaktimer
 
-    session.reset &
+    kde.reapply &
     pkill -9 projectM-pulseau
 
     sudo pkill -f wheel.py

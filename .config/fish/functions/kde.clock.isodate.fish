@@ -1,4 +1,5 @@
 function kde.clock.isodate --description 'Set every KDE Digital Clock widget to ISO Date'
+    kde.wait.plasmashell 10; or return 1
     qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript '
         var clocks = [];
         function fix(containment) {

@@ -12,7 +12,7 @@ function sitdown
     vol 60
 
     sudo pkill -f wheel.py
-    session.reset &
+    kde.reapply &
 
     system.dpi.125
 end

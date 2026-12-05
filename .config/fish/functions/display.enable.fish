@@ -6,5 +6,5 @@ function display.enable --argument target
     screen blank no
     not _is_wayland; and xset s off
     pactl set-default-sink alsa_output.pci-0000_01_00.1.hdmi-stereo-extra3
-    session.reset &
+    kde.reapply &
 end

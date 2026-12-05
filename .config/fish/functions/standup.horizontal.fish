@@ -8,5 +8,5 @@ function standup.horizontal
     screen blank
     not _is_wayland; and xset +dpms
     #breaktimer disable
-    session.reset &
+    kde.reapply &
 end
