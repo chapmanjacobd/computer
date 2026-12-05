@@ -13,6 +13,20 @@
 - If another person helped review or provided ideas add them as a co-author
 - Keep changes local. Only transmit changes to remotes when explicitly instructed to
 
+## tmux
+
+- Never run `tmux kill-server`, `tmux kill-session`, `tmux kill-window`, or `tmux kill-pane` without `-S <socket>` naming a throwaway server. An agent shell inherits `$TMUX` from the user's terminal, so a bare command kills the user's real server and every session in it.
+- `TMUX_TMPDIR` alone does not isolate anything: when `$TMUX` is set, tmux uses that socket and ignores `TMUX_TMPDIR`.
+- Give every throwaway server an explicit socket and clear `$TMUX` for its whole lifetime:
+
+  ```sh
+  dir=$(mktemp -d)
+  sock=$dir/socket
+  env -u TMUX -u TMUX_PANE tmux -S "$sock" new-session -d -s test
+  # ...
+  env -u TMUX -u TMUX_PANE tmux -S "$sock" kill-server
+  ```
+
 ## Naming and documentation
 
 - Prefer self-describing labels, headings, and table columns over prose that defines an ambiguous term. If a term needs a paragraph to explain it, rename the term so the ambiguity disappears.
