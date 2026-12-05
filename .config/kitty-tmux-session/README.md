@@ -8,7 +8,7 @@ it after a reboot, and keep the text that was being typed at each prompt.
 ```fish
 session.save      # snapshot now
 session.restore   # recreate the saved layout (add --force to replace open tabs)
-session.status    # show what is saved
+session.status    # show what is saved, including backups
 ```
 
 The layout is stored in `~/.local/state/kitty-tmux-session/state.json`.
@@ -16,6 +16,29 @@ The layout is stored in `~/.local/state/kitty-tmux-session/state.json`.
 current boot and the open tabs still match. If the tabs match but saved prompt
 text has not been pasted yet, it restores that text; it only refuses when
 replacing the tabs would close work.
+
+## Layout history
+
+Before a save replaces a layout in which any part got smaller (fewer kitty
+tabs/panes or tmux sessions/windows), the state being replaced is copied to
+`~/.local/state/kitty-tmux-session/history/`. The five most recent shrinking
+steps are kept, so an accidental `tmux kill-server`, a closed tab, or a bad
+restore can be undone even after the next save has run. Ordinary typing and
+directory changes do not create backups, so the history is not rotated away
+during normal work.
+
+`session.status` lists the backups newest first. Restore one with:
+
+```fish
+session.restore --backup 1      # newest backup
+session.restore --backup 2      # one older
+session.restore --backup latest
+```
+
+Restoring a backup keeps the layout it replaces in the history too, so the
+rollback itself can be undone. Backups contain the same prompt text, cwd, and
+tmux layout as `state.json`, so the directory is mode `0700` and each file is
+mode `0600`.
 
 ## Automatic behavior
 

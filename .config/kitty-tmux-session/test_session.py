@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 import pytest
+
 import session
 
 
@@ -20,6 +21,31 @@ def tmux_pane(cwd: str, *, index: int = 1, active: bool = True) -> dict:
         "active": active,
         "text": "",
         "running": False,
+    }
+
+
+def kitty_tab(
+    cwd: str,
+    *,
+    text: str = "",
+    tmux: str = "",
+    window_count: int = 1,
+) -> dict:
+    return {
+        "cwd": cwd,
+        "text": text,
+        "tmux": tmux,
+        "window_count": window_count,
+    }
+
+
+def tmux_session(name: str, window_count: int) -> dict:
+    return {
+        "name": name,
+        "windows": [
+            {"index": index, "name": "shell", "panes": [tmux_pane("/tmp")]}
+            for index in range(1, window_count + 1)
+        ],
     }
 
 
@@ -332,6 +358,178 @@ def test_save_keeps_a_larger_state_when_only_one_kitty_pane_is_live(
     assert session.save_state() == 0
 
     assert json.loads(state_file.read_text()) == previous
+
+
+def test_save_archives_the_previous_layout_when_the_session_shrinks(
+    monkeypatch: pytest.MonkeyPatch, save_environment: tuple[Path, Path]
+) -> None:
+    _, state_file = save_environment
+    previous = make_state(
+        [kitty_tab(f"/work/{index}") for index in range(4)],
+        [tmux_session("work", 5)],
+    )
+    state_file.write_text(json.dumps(previous))
+    monkeypatch.setattr(
+        session,
+        "kitty_state",
+        lambda *args: {
+            "tabs": [kitty_tab(f"/work/{index}") for index in range(4)],
+            "active_index": 0,
+        },
+    )
+    monkeypatch.setattr(
+        session,
+        "tmux_state",
+        lambda: {
+            "base_index": 1,
+            "pane_base_index": 1,
+            "sessions": [tmux_session("work", 1)],
+        },
+    )
+
+    assert session.save_state() == 0
+
+    saved = json.loads(state_file.read_text())
+    assert len(saved["tmux"]["sessions"][0]["windows"]) == 1
+    backups = session.backup_files()
+    assert len(backups) == 1
+    assert json.loads(backups[0].read_text()) == previous
+    assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
+
+
+def test_save_archives_the_previous_layout_when_one_part_shrinks_as_another_grows(
+    monkeypatch: pytest.MonkeyPatch, save_environment: tuple[Path, Path]
+) -> None:
+    _, state_file = save_environment
+    previous = make_state(
+        [kitty_tab("/work/a"), kitty_tab("/work/b")],
+        [tmux_session("work", 1)],
+    )
+    state_file.write_text(json.dumps(previous))
+    monkeypatch.setattr(
+        session,
+        "kitty_state",
+        lambda *args: {
+            "tabs": [
+                kitty_tab("/work/a"),
+                kitty_tab("/work/b"),
+                kitty_tab("/work/c"),
+            ],
+            "active_index": 0,
+        },
+    )
+
+    assert session.save_state() == 0
+
+    saved = json.loads(state_file.read_text())
+    assert len(saved["kitty"]["tabs"]) == 3
+    assert saved["tmux"]["sessions"] == []
+    backups = session.backup_files()
+    assert len(backups) == 1
+    assert json.loads(backups[0].read_text()) == previous
+
+
+def test_save_does_not_archive_a_layout_that_did_not_shrink(
+    monkeypatch: pytest.MonkeyPatch, save_environment: tuple[Path, Path]
+) -> None:
+    _, state_file = save_environment
+    previous = make_state(
+        [kitty_tab(f"/work/{index}", text="old") for index in range(4)]
+    )
+    state_file.write_text(json.dumps(previous))
+    monkeypatch.setattr(
+        session,
+        "kitty_state",
+        lambda *args: {
+            "tabs": [kitty_tab(f"/work/{index}", text="new") for index in range(4)],
+            "active_index": 0,
+        },
+    )
+
+    assert session.save_state() == 0
+
+    assert session.backup_files() == []
+    saved = json.loads(state_file.read_text())
+    assert saved["kitty"]["tabs"][0]["text"] == "new"
+
+
+def test_backup_history_keeps_only_the_newest_entries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(session, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(session, "BACKUP_LIMIT", 3)
+
+    for window_count in range(1, 6):
+        session.archive_state(
+            make_state([kitty_tab("/tmp", window_count=window_count)])
+        )
+
+    backups = session.backup_files()
+    assert len(backups) == 3
+    assert [
+        json.loads(path.read_text())["kitty"]["tabs"][0]["window_count"]
+        for path in backups
+    ] == [3, 4, 5]
+
+
+def test_backups_are_selected_by_number_with_one_as_the_newest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(session, "STATE_DIR", tmp_path)
+
+    for window_count in (1, 2, 3):
+        state = make_state([kitty_tab("/tmp", window_count=window_count)])
+        state["saved_at"] = window_count
+        session.archive_state(state)
+
+    assert session.load_backup("latest")["saved_at"] == 3
+    assert session.load_backup("1")["saved_at"] == 3
+    assert session.load_backup("2")["saved_at"] == 2
+    assert session.load_backup("9") is None
+
+    oldest = session.backup_files()[0]
+    assert session.load_backup(oldest.name)["saved_at"] == 1
+
+
+def test_restoring_a_backup_keeps_the_state_it_replaces(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_file = tmp_path / "state.json"
+    monkeypatch.setattr(session, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(session, "STATE_FILE", state_file)
+    current = make_state([kitty_tab("/work/tiny")])
+    current["saved_at"] = 2
+    state_file.write_text(json.dumps(current))
+    older = make_state([kitty_tab("/work/a"), kitty_tab("/work/b")])
+    older["saved_at"] = 1
+    session.archive_state(older)
+
+    chosen = session.state_for_restore("latest")
+
+    assert chosen == older
+    backups = session.backup_files()
+    assert len(backups) == 2
+    assert json.loads(backups[-1].read_text()) == current
+
+
+def test_status_still_lists_backups_when_the_main_state_is_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state_file = tmp_path / "state.json"
+    monkeypatch.setattr(session, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(session, "STATE_FILE", state_file)
+    monkeypatch.setattr(session, "LOCK_FILE", tmp_path / "lock")
+    monkeypatch.setattr(session, "DRAFT_DIR", tmp_path / "drafts")
+    previous = make_state([kitty_tab("/work")], [tmux_session("work", 2)])
+    previous["saved_at"] = 1796480000
+    session.archive_state(previous)
+
+    assert session.main(["status"]) == 0
+
+    output = capsys.readouterr().out
+    assert "no saved state" in output
+    assert "backups: 1" in output
+    assert "1 kitty tabs, 1 tmux sessions" in output
 
 
 def test_kitty_layout_matches_ignores_prompt_text(monkeypatch) -> None:
