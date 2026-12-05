@@ -196,6 +196,10 @@ tiles={"layoutDirection":"horizontal","tiles":[{"width":0.25},{"width":0.5},{"wi
 padding=4
 tiles={"layoutDirection":"horizontal","tiles":[{"width":0.25},{"width":0.5},{"width":0.25}]}
 
+[Tiling][8583a7c4-76d8-48b0-b7a4-d62e9a781503][9c92f112-153d-4275-902f-f87d0097993a]
+padding=4
+tiles={"layoutDirection":"horizontal","tiles":[{"width":0.25},{"width":0.5},{"width":0.25}]}
+
 [Tiling][94568ce3-9bfc-587f-83bb-657c4f55dc81]
 tiles={"layoutDirection":"horizontal","tiles":[{"width":0.25},{"width":0.5},{"width":0.25}]}
 
@@ -248,7 +252,6 @@ Reference=600
 
 [Xwayland]
 Scale=1.25
-XwaylandEisNoPromptApps=xdotool
 
 [org.kde.kdecoration2]
 BorderSize=None
