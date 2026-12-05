@@ -1,10 +1,20 @@
+function _etc.apply_reload_sshd --description 'Validate sshd config and reload the running SSH unit'
+    sudo sshd -t
+    or return
+
+    # Debian/Ubuntu call the unit ssh.service; Fedora and friends use sshd.service.
+    sudo systemctl try-reload-or-restart sshd 2>/dev/null
+    or sudo systemctl try-reload-or-restart ssh 2>/dev/null
+    or true
+end
+
 function etc.apply --description 'Copy ~/.github/etc to /etc, reviewing each diff before overwriting'
     argparse -n etc.apply n/dry-run y/yes r/reload v/verbose h/help -- $argv
     or return 2
 
     if set -q _flag_help
         printf '%s\n' \
-            'usage: etc.apply [--dry-run] [--yes] [--reload] [--verbose]' \
+            'usage: etc.apply [--dry-run] [--yes] [--reload] [--verbose] [PATH ...]' \
             '' \
             'Show a unified diff for every file that differs from /etc, then' \
             'copy ~/.github/etc over it. Without --yes, each file is confirmed:' \
@@ -14,12 +24,17 @@ function etc.apply --description 'Copy ~/.github/etc to /etc, reviewing each dif
             "  s  keep this and all remaining files" \
             '  q  quit' \
             '' \
+            'PATH limits the run to files whose relative path is PATH or starts' \
+            'with PATH/. For example, `etc.apply ssh/sshd_config.d` only touches' \
+            'the SSH server drop-ins.' \
+            '' \
             '--yes applies every change without prompting (old behavior).' \
             '--reload also runs the safe reload commands for changed systemd,' \
             'sysctl, journald, sshd, and firewalld config.'
         return 0
     end
 
+    set -l filters $argv
     set -l src_root ~/.github/etc
     if not test -d $src_root
         echo "etc.apply: $src_root does not exist" >&2
@@ -36,9 +51,26 @@ function etc.apply --description 'Copy ~/.github/etc to /etc, reviewing each dif
 
     set -l changed
     set -l unchanged 0
+    set -l matched 0
 
     for src in (find $src_root -type f | sort)
         set -l rel (string replace -- "$src_root/" '' $src)
+
+        if set -q filters[1]
+            set -l wanted no
+            for filter in $filters
+                set -l prefix (string replace -r '/+$' '' -- $filter)
+                if string match -q -- $prefix $rel; or string match -q -- "$prefix/*" $rel
+                    set wanted yes
+                    break
+                end
+            end
+            if test $wanted = no
+                continue
+            end
+        end
+        set matched (math $matched + 1)
+
         set -l dest /etc/$rel
 
         if sudo test -e $dest; and sudo cmp -s -- $src $dest
@@ -50,6 +82,11 @@ function etc.apply --description 'Copy ~/.github/etc to /etc, reviewing each dif
         end
 
         set -a changed $rel
+    end
+
+    if set -q filters[1]; and test $matched -eq 0
+        printf 'etc.apply: no files under %s match %s\n' $src_root (string join ', ' $filters) >&2
+        return 1
     end
 
     if not set -q changed[1]
@@ -182,7 +219,7 @@ function etc.apply --description 'Copy ~/.github/etc to /etc, reviewing each dif
         set -a reloads 'sudo systemctl restart systemd-journald'
     end
     if string match -q 'ssh/sshd_config.d/*' $applied
-        set -a reloads 'sudo sshd -t && sudo systemctl reload sshd'
+        set -a reloads '_etc.apply_reload_sshd'
     end
 
     if set -q reloads[1]
