@@ -37,7 +37,7 @@ plugin add ~\scoop\apps\nu\0.97.1\nu_plugin_polars.exe
 plugin add ~\scoop\apps\nu\0.97.1\nu_plugin_gstat.exe
 plugin add ~\scoop\apps\nu\0.97.1\nu_plugin_query.exe
 
-ssh-keygen -t ed25519 -C <email>
+ssh-keygen -t rsa -b 4096 -C <email>
 
 rustup set default-host x86_64-pc-windows-gnu
 rustup toolchain install stable-gnu

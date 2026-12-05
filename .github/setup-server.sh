@@ -7,8 +7,8 @@ kwriteconfig6 --file powermanagementprofilesrc --group AC --group SuspendSession
 sudo hostnamectl hostname pakon
 sudo localectl set-keymap us-colemak_dh
 
-ssh-keygen -t ed25519 -q -N '' </dev/zero || true
-cat .ssh/id_ed25519.pub >> .ssh/authorized_keys
+ssh-keygen -t rsa -b 4096 -f .ssh/id_rsa_4096 -q -N '' </dev/zero || true
+cat .ssh/id_rsa_4096.pub >> .ssh/authorized_keys
 sudo visudo
 
 sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
