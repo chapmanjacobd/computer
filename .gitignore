@@ -383,3 +383,4 @@
 /.ssh/config.local
 /.config/tasker
 /.appium
+/.github/firefox/tampermonkey.txt
