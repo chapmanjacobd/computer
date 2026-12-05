@@ -2,8 +2,8 @@
 
 set -Eeuox pipefail
 
-ssh-keygen -t rsa -b 4096 -f .ssh/id_rsa_4096 -q -N '' </dev/zero || true
-cat .ssh/id_rsa_4096.pub >> .ssh/authorized_keys
+ssh-keygen -t rsa -b 4096 -f .ssh/id_rsa -q -N '' </dev/zero || true
+cat .ssh/id_rsa.pub >> .ssh/authorized_keys
 sudo visudo
 
 cat .github/etc/nanorc | sudo tee /etc/nanorc

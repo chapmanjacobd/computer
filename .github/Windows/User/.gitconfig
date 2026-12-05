@@ -5,7 +5,7 @@
 [gpg]
 	format = ssh
 [user]
-	signingkey = C:\\Users\\JChapman\\.ssh\\id_rsa_4096.pub
+	signingkey = C:\\Users\\JChapman\\.ssh\\id_rsa.pub
 	email =
 	name = Jacob Chapman
 [commit]

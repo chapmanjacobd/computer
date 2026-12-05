@@ -2,7 +2,7 @@
 [user]
 	name = Jacob Chapman
 	email = 7908073+chapmanjacobd@users.noreply.github.com
-	signingkey = /home/xk/.ssh/id_rsa_4096.pub
+	signingkey = /home/xk/.ssh/id_rsa.pub
 [push]
 	default = simple
 	autosetupremote = true

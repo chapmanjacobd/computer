@@ -13,8 +13,8 @@ sudo visudo
 sudo hostnamectl hostname $desired_hostname
 sudo localectl set-keymap us-colemak_dh
 
-ssh-keygen -t rsa -b 4096 -f .ssh/id_rsa_4096 -q -N '' </dev/zero || true
-cat .ssh/id_rsa_4096.pub >> .ssh/authorized_keys
+ssh-keygen -t rsa -b 4096 -f .ssh/id_rsa -q -N '' </dev/zero || true
+cat .ssh/id_rsa.pub >> .ssh/authorized_keys
 
 echo -e '127.0.0.1\t' $(hostnamectl | grep -i "static hostname:" | cut -f2- -d:) | sudo tee -a /etc/hosts
 
