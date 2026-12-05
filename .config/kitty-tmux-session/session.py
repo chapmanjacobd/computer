@@ -47,6 +47,7 @@ MARKER_FILE = STATE_DIR / "last-restore.json"
 RESTORING_FILE = STATE_DIR / "restoring"
 LOCK_FILE = STATE_DIR / "lock"
 BACKUP_LIMIT = 5
+HOURLY_BACKUP_LIMIT = 24
 SHELLS = {
     "fish",
     "bash",
@@ -105,15 +106,41 @@ def tmux(*args: str, check: bool = True) -> str:
 
 
 def tmux_sessions() -> list[dict[str, Any]]:
-    result = run(["tmux", "list-sessions", "-F", "#{session_name}"], check=False)
+    result = run(
+        ["tmux", "list-sessions", "-F", "#{session_name}\t#{session_created}"],
+        check=False,
+    )
     if result.returncode != 0:
         return []
     sessions = []
-    for name in result.stdout.decode().splitlines():
-        if not name:
+    for line in result.stdout.decode().splitlines():
+        if not line:
             continue
-        sessions.append({"name": name, "windows": tmux_windows(name)})
+        parts = line.split("\t", 1)
+        if len(parts) != 2:
+            continue
+        name, created = parts
+        try:
+            created_at = int(created)
+        except ValueError:
+            created_at = None
+        sessions.append(
+            {"name": name, "created": created_at, "windows": tmux_windows(name)}
+        )
     return sessions
+
+
+def tmux_server_pid() -> int | None:
+    result = run(["tmux", "list-sessions", "-F", "#{pid}"], check=False)
+    if result.returncode != 0:
+        return None
+    lines = result.stdout.decode().splitlines()
+    if not lines:
+        return None
+    try:
+        return int(lines[0])
+    except ValueError:
+        return None
 
 
 def tmux_int_option(name: str, default: int = 0) -> int:
@@ -127,6 +154,7 @@ def tmux_state() -> dict[str, Any]:
     return {
         "base_index": tmux_int_option("base-index"),
         "pane_base_index": tmux_int_option("pane-base-index"),
+        "server_pid": tmux_server_pid(),
         "sessions": tmux_sessions(),
     }
 
@@ -525,11 +553,30 @@ def backup_dir() -> Path:
     return STATE_DIR / "history"
 
 
-def backup_files() -> list[Path]:
+def backup_files(kind: str | None = None) -> list[Path]:
     try:
-        return sorted(backup_dir().glob("state-*.json"))
+        if kind == "shrink":
+            paths = list(backup_dir().glob("state-*.json"))
+        elif kind == "hourly":
+            paths = list(backup_dir().glob("hourly-*.json"))
+        elif kind is None:
+            paths = [
+                path
+                for pattern in ("state-*.json", "hourly-*.json")
+                for path in backup_dir().glob(pattern)
+            ]
+        else:
+            return []
     except OSError:
         return []
+
+    def sort_key(path: Path) -> tuple[int, str]:
+        try:
+            return path.stat().st_mtime_ns, path.name
+        except OSError:
+            return 0, path.name
+
+    return sorted(paths, key=sort_key)
 
 
 def read_state(path: Path) -> dict[str, Any] | None:
@@ -549,22 +596,39 @@ def write_state(path: Path, state: dict[str, Any]) -> None:
 
 
 def prune_backups(keep: int | None = None) -> None:
-    limit = BACKUP_LIMIT if keep is None else keep
-    files = backup_files()
-    stale = files if limit <= 0 else files[:-limit]
-    for path in stale:
-        try:
-            path.unlink()
-        except OSError:
-            pass
+    def drop(files: list[Path], limit: int) -> None:
+        stale = files if limit <= 0 else files[:-limit]
+        for path in stale:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    drop(backup_files("shrink"), BACKUP_LIMIT if keep is None else keep)
+    drop(backup_files("hourly"), HOURLY_BACKUP_LIMIT)
 
 
-def archive_state(state: dict[str, Any]) -> Path:
+def hourly_backup_exists(now: float) -> bool:
+    stamp = time.strftime("%Y%m%d%H", time.localtime(now))
+    return any(
+        path.name.startswith(f"hourly-{stamp}-") for path in backup_files("hourly")
+    )
+
+
+def archive_state(
+    state: dict[str, Any], *, kind: str = "shrink", now: float | None = None
+) -> Path:
     """Keep a copy of a state that is about to be replaced."""
     digest = hashlib.sha256(
         json.dumps(layout_key(state.get("kitty", {}).get("tabs") or [])).encode()
     ).hexdigest()[:8]
-    target = backup_dir() / f"state-{time.time_ns()}-{digest}.json"
+    if kind == "hourly":
+        when = time.time() if now is None else now
+        stamp = time.strftime("%Y%m%d%H", time.localtime(when))
+        name = f"hourly-{stamp}-{digest}.json"
+    else:
+        name = f"state-{time.time_ns()}-{digest}.json"
+    target = backup_dir() / name
     write_state(target, state)
     prune_backups()
     return target
@@ -650,6 +714,37 @@ def layout_lost_entries(
     return any(
         now < before
         for now, before in zip(layout_counts(current), layout_counts(previous))
+    )
+
+
+def tmux_server_replaced(current: dict[str, Any], previous: dict[str, Any]) -> bool:
+    """Whether the tmux server or a named session was replaced.
+
+    A kill-server followed by a quick recreate can have the same number of
+    windows, so the layout counts alone would miss it.
+    """
+    current_tmux = current.get("tmux") or {}
+    previous_tmux = previous.get("tmux") or {}
+    current_pid = current_tmux.get("server_pid")
+    previous_pid = previous_tmux.get("server_pid")
+    if (
+        current_pid is not None
+        and previous_pid is not None
+        and current_pid != previous_pid
+    ):
+        return True
+
+    def created_by_name(state: dict[str, Any]) -> dict[str, Any]:
+        return {
+            session["name"]: session["created"]
+            for session in (state.get("tmux") or {}).get("sessions") or []
+            if session.get("name") and session.get("created") is not None
+        }
+
+    current_created = created_by_name(current)
+    return any(
+        name in current_created and current_created[name] != created
+        for name, created in created_by_name(previous).items()
     )
 
 
@@ -777,8 +872,9 @@ def save_state(force: bool = False) -> int:
         # currently controllable.
         kitty_part = previous.get("kitty", {"tabs": [], "active_index": 0})
 
+    now = time.time()
     state = {
-        "saved_at": int(time.time()),
+        "saved_at": int(now),
         "kitty": kitty_part,
         "tmux": tmux_info,
     }
@@ -787,13 +883,23 @@ def save_state(force: bool = False) -> int:
         log(1, "live layout is smaller than the saved one; keeping it (use --force)")
         return 0
 
-    if previous and meaningful(previous) and layout_lost_entries(state, previous):
-        backup = archive_state(previous)
-        log(
-            0,
-            f"layout shrank from {session_size(previous)} to {session_size(state)} "
-            f"shells; kept the previous layout in {backup}",
-        )
+    if previous and meaningful(previous):
+        shrank = layout_lost_entries(state, previous)
+        replaced = tmux_server_replaced(state, previous)
+        if shrank or replaced:
+            backup = archive_state(previous)
+            reason = (
+                "layout shrank from "
+                f"{session_size(previous)} to {session_size(state)} shells"
+                if shrank
+                else "tmux server was replaced"
+            )
+            log(0, f"{reason}; kept the previous layout in {backup}")
+
+        layout_changed = layout_hash(state) != layout_hash(previous)
+        if layout_changed and not hourly_backup_exists(now):
+            backup = archive_state(previous, kind="hourly", now=now)
+            log(1, f"kept the previous layout for this hour in {backup}")
 
     write_state(STATE_FILE, state)
     log(
@@ -1370,11 +1476,29 @@ def main(argv: list[str] | None = None) -> int:
                 when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(saved_at)))
                 backup_tabs = backup.get("kitty", {}).get("tabs") or []
                 backup_sessions = backup.get("tmux", {}).get("sessions") or []
+                kind = " [hourly]" if path.name.startswith("hourly-") else ""
                 print(
                     f" {position}. saved {when}: "
                     f"{len(backup_tabs)} kitty tabs, "
-                    f"{len(backup_sessions)} tmux sessions"
+                    f"{len(backup_sessions)} tmux sessions{kind}"
                 )
+                for session in backup_sessions:
+                    windows = session.get("windows") or []
+                    parts = []
+                    for window in windows:
+                        cwds = sorted(
+                            {
+                                pane.get("cwd")
+                                for pane in window.get("panes") or []
+                                if pane.get("cwd")
+                            }
+                        )
+                        label = f"{window.get('index')}:{window.get('name') or '?'}"
+                        if cwds:
+                            label += f" {', '.join(cwds)}"
+                        parts.append(label)
+                    detail = "; ".join(parts) if parts else "(no windows)"
+                    print(f"    {session['name']}: {detail}")
         return 0 if state or backups else 1
 
 

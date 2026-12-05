@@ -19,15 +19,20 @@ replacing the tabs would close work.
 
 ## Layout history
 
-Before a save replaces a layout in which any part got smaller (fewer kitty
-tabs/panes or tmux sessions/windows), the state being replaced is copied to
-`~/.local/state/kitty-tmux-session/history/`. The five most recent shrinking
-steps are kept, so an accidental `tmux kill-server`, a closed tab, or a bad
-restore can be undone even after the next save has run. Ordinary typing and
-directory changes do not create backups, so the history is not rotated away
-during normal work.
+Before a save replaces a layout, the state being replaced is copied to
+`~/.local/state/kitty-tmux-session/history/` when any part got smaller (fewer
+kitty tabs/panes or tmux sessions/windows), or when the tmux server or one of
+its sessions was replaced even though the window count is unchanged.
 
-`session.status` lists the backups newest first. Restore one with:
+The five most recent layout-loss steps (a shrink or a replaced server/session)
+are kept. Separately, the first layout change in each hour keeps a snapshot,
+and the 24 most recent hourly snapshots are kept. An accidental `tmux kill-server`, a closed tab, or a bad restore can
+therefore be undone even after the next save has run, while ordinary typing and
+directory changes only create one hourly snapshot instead of rotating the
+history away.
+
+`session.status` lists the backups newest first, including each backup's
+window names and pane directories. Restore one with:
 
 ```fish
 session.restore --backup 1      # newest backup

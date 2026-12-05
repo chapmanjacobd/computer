@@ -39,14 +39,17 @@ def kitty_tab(
     }
 
 
-def tmux_session(name: str, window_count: int) -> dict:
-    return {
+def tmux_session(name: str, window_count: int, *, created: int | None = None) -> dict:
+    session = {
         "name": name,
         "windows": [
             {"index": index, "name": "shell", "panes": [tmux_pane("/tmp")]}
             for index in range(1, window_count + 1)
         ],
     }
+    if created is not None:
+        session["created"] = created
+    return session
 
 
 def test_single_empty_home_shell_is_not_worth_saving(monkeypatch) -> None:
@@ -391,7 +394,7 @@ def test_save_archives_the_previous_layout_when_the_session_shrinks(
 
     saved = json.loads(state_file.read_text())
     assert len(saved["tmux"]["sessions"][0]["windows"]) == 1
-    backups = session.backup_files()
+    backups = session.backup_files("shrink")
     assert len(backups) == 1
     assert json.loads(backups[0].read_text()) == previous
     assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
@@ -424,7 +427,7 @@ def test_save_archives_the_previous_layout_when_one_part_shrinks_as_another_grow
     saved = json.loads(state_file.read_text())
     assert len(saved["kitty"]["tabs"]) == 3
     assert saved["tmux"]["sessions"] == []
-    backups = session.backup_files()
+    backups = session.backup_files("shrink")
     assert len(backups) == 1
     assert json.loads(backups[0].read_text()) == previous
 
@@ -433,6 +436,7 @@ def test_save_does_not_archive_a_layout_that_did_not_shrink(
     monkeypatch: pytest.MonkeyPatch, save_environment: tuple[Path, Path]
 ) -> None:
     _, state_file = save_environment
+    monkeypatch.setattr(session, "hourly_backup_exists", lambda now: True)
     previous = make_state(
         [kitty_tab(f"/work/{index}", text="old") for index in range(4)]
     )
@@ -448,9 +452,103 @@ def test_save_does_not_archive_a_layout_that_did_not_shrink(
 
     assert session.save_state() == 0
 
-    assert session.backup_files() == []
+    assert session.backup_files("shrink") == []
     saved = json.loads(state_file.read_text())
     assert saved["kitty"]["tabs"][0]["text"] == "new"
+
+
+@pytest.mark.parametrize(
+    ("previous_pid", "current_pid", "previous_created", "current_created"),
+    [
+        (100, 200, 10, 10),
+        (100, 100, 10, 20),
+    ],
+)
+def test_save_archives_when_the_tmux_server_is_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+    save_environment: tuple[Path, Path],
+    previous_pid: int,
+    current_pid: int,
+    previous_created: int,
+    current_created: int,
+) -> None:
+    _, state_file = save_environment
+    previous = make_state(
+        [kitty_tab("/work")],
+        [tmux_session("phone", 2, created=previous_created)],
+    )
+    previous["tmux"]["server_pid"] = previous_pid
+    state_file.write_text(json.dumps(previous))
+    monkeypatch.setattr(
+        session,
+        "kitty_state",
+        lambda *args: {"tabs": [kitty_tab("/work")], "active_index": 0},
+    )
+    monkeypatch.setattr(
+        session,
+        "tmux_state",
+        lambda: {
+            "base_index": 1,
+            "pane_base_index": 1,
+            "server_pid": current_pid,
+            "sessions": [tmux_session("phone", 2, created=current_created)],
+        },
+    )
+
+    assert session.save_state() == 0
+
+    backups = session.backup_files("shrink")
+    assert len(backups) == 1
+    assert json.loads(backups[0].read_text()) == previous
+
+
+def test_save_snapshots_the_previous_layout_once_per_hour(
+    monkeypatch: pytest.MonkeyPatch, save_environment: tuple[Path, Path]
+) -> None:
+    _, state_file = save_environment
+    previous = make_state([kitty_tab("/work/a")])
+    state_file.write_text(json.dumps(previous))
+    now = 1796480000.0
+    monkeypatch.setattr(session.time, "time", lambda: now)
+    monkeypatch.setattr(
+        session,
+        "tmux_state",
+        lambda: {
+            "base_index": 1,
+            "pane_base_index": 1,
+            "server_pid": None,
+            "sessions": [],
+        },
+    )
+
+    def kitty_state(cwd: str) -> dict:
+        return {"tabs": [kitty_tab(cwd)], "active_index": 0}
+
+    monkeypatch.setattr(session, "kitty_state", lambda *args: kitty_state("/work/b"))
+    assert session.save_state() == 0
+    hourly = session.backup_files("hourly")
+    assert len(hourly) == 1
+    assert json.loads(hourly[0].read_text()) == previous
+
+    monkeypatch.setattr(session, "kitty_state", lambda *args: kitty_state("/work/c"))
+    assert session.save_state() == 0
+    assert len(session.backup_files("hourly")) == 1
+
+    monkeypatch.setattr(session.time, "time", lambda: now + 3600)
+    monkeypatch.setattr(session, "kitty_state", lambda *args: kitty_state("/work/d"))
+    assert session.save_state() == 0
+    assert len(session.backup_files("hourly")) == 2
+
+
+def test_tmux_state_records_server_pid_and_session_created(
+    tmux_environment: Path,
+) -> None:
+    session.tmux("new-session", "-d", "-s", "work")
+
+    state = session.tmux_state()
+
+    assert isinstance(state["server_pid"], int)
+    assert state["sessions"][0]["created"] > 0
 
 
 def test_backup_history_keeps_only_the_newest_entries(
@@ -470,6 +568,27 @@ def test_backup_history_keeps_only_the_newest_entries(
         json.loads(path.read_text())["kitty"]["tabs"][0]["window_count"]
         for path in backups
     ] == [3, 4, 5]
+
+
+def test_hourly_backups_are_pruned_separately(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(session, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(session, "HOURLY_BACKUP_LIMIT", 2)
+    start = 1796480000.0
+    for hour in range(3):
+        session.archive_state(
+            make_state([kitty_tab(f"/work/{hour}")]),
+            kind="hourly",
+            now=start + hour * 3600,
+        )
+    shrink = session.archive_state(make_state([kitty_tab("/work/shrink")]))
+
+    hourly = session.backup_files("hourly")
+    assert [
+        json.loads(path.read_text())["kitty"]["tabs"][0]["cwd"] for path in hourly
+    ] == ["/work/1", "/work/2"]
+    assert session.backup_files("shrink") == [shrink]
 
 
 def test_backups_are_selected_by_number_with_one_as_the_newest(
@@ -530,6 +649,36 @@ def test_status_still_lists_backups_when_the_main_state_is_missing(
     assert "no saved state" in output
     assert "backups: 1" in output
     assert "1 kitty tabs, 1 tmux sessions" in output
+
+
+def test_status_lists_backup_windows_and_cwds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state_file = tmp_path / "state.json"
+    monkeypatch.setattr(session, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(session, "STATE_FILE", state_file)
+    monkeypatch.setattr(session, "LOCK_FILE", tmp_path / "lock")
+    monkeypatch.setattr(session, "DRAFT_DIR", tmp_path / "drafts")
+    previous = make_state(
+        [kitty_tab("/work")],
+        [
+            {
+                "name": "phone",
+                "created": 100,
+                "windows": [
+                    {"index": 1, "name": "logs", "panes": [tmux_pane("/var/log")]},
+                    {"index": 2, "name": "edit", "panes": [tmux_pane("/work")]},
+                ],
+            }
+        ],
+    )
+    previous["saved_at"] = 1796480000
+    session.archive_state(previous)
+
+    assert session.main(["status"]) == 0
+
+    output = capsys.readouterr().out
+    assert "phone: 1:logs /var/log; 2:edit /work" in output
 
 
 def test_kitty_layout_matches_ignores_prompt_text(monkeypatch) -> None:
