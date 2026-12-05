@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import sys
@@ -25,7 +26,12 @@ def tmux_stock_environment(
     monkeypatch.delenv("TMUX_PANE", raising=False)
     monkeypatch.setattr(session, "HOME", str(tmp_path))
     yield tmp_path
-    subprocess.run(["tmux", "kill-server"], check=False, capture_output=True)
+    socket = tmp_path / "tmux" / f"tmux-{os.getuid()}" / "default"
+    subprocess.run(
+        ["tmux", "-S", str(socket), "kill-server"],
+        check=False,
+        capture_output=True,
+    )
 
 
 @pytest.fixture
