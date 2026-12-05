@@ -11,9 +11,7 @@ def tmux_socket(socket_dir: Path) -> Path:
 
 
 @pytest.fixture
-def ambient_tmux(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> Iterator[Path]:
+def ambient_tmux(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
     """Start a server outside the stock fixture and point TMUX at it."""
     socket_dir = tmp_path / "ambient/tmux"
     config_dir = tmp_path / "ambient/config"
