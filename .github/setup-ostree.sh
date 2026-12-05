@@ -26,9 +26,7 @@ cat /home/xk/.github/etc/nanorc | sudo tee /etc/nanorc
 # library cp --dry-run ~/.github/etc/ /etc/
 # sudo cp -a ~/.github/etc/. /etc/
 # !! do not run restorecon  https://bugzilla.redhat.com/show_bug.cgi?id=1259018
-mkdir ~/.ssh/control/
-cat ~/.github/etc/ssh/sshd_config.d/10-xk.conf | sudo tee /etc/ssh/sshd_config.d/10-xk.conf
-cat ~/.github/etc/ssh/sshd_config.d/10-xk-hostkeys.conf | sudo tee /etc/ssh/sshd_config.d/10-xk-hostkeys.conf
+mkdir -p ~/.ssh/control/
 sudo systemctl enable --now sshd
 sudo systemctl enable --now fstrim.timer
 
@@ -102,6 +100,7 @@ echo 'unqualified-search-registries = ["docker.io"]' | sudo tee /etc/containers/
 sudo systemctl reboot
 
 fish -c 'curl -sL https://git.io/fisher | source && fisher install jorgebucaran/fisher (cat ~/.config/fish/fish_plugins)'
+fish -c 'etc.apply --reload'
 sudo rm /etc/profile.d/which2.sh
 sudo chsh xk --shell /bin/fish
 sudo loginctl enable-linger xk

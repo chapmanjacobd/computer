@@ -24,9 +24,6 @@ cat /home/xk/.github/etc/nanorc | sudo tee /etc/nanorc
 # sudo cp -a ~/.github/etc/. /etc/
 # sudo restorecon -R /etc
 mkdir -p ~/.ssh/control/
-cat ~/.github/etc/ssh/sshd_config.d/10-xk.conf | sudo tee /etc/ssh/sshd_config.d/10-xk.conf
-cat ~/.github/etc/ssh/sshd_config.d/10-xk-hostkeys.conf | sudo tee /etc/ssh/sshd_config.d/10-xk-hostkeys.conf
-sudo systemctl enable --now sshd
 sudo systemctl enable --now fstrim.timer
 
 sudo dnf update -y
@@ -74,6 +71,7 @@ sudo systemctl enable --now earlyoom
 sudo systemctl disable --now /usr/lib/systemd/system/sysstat-*.timer
 
 fish -c 'etc.apply --reload'
+sudo systemctl enable --now sshd
 
 # rm -r ~/.local/share/kactivitymanagerd && touch ~/.local/share/kactivitymanagerd && sudo chmod -x /usr/libexec/kactivitymanagerd  # Plasma 6 does not like this...
 
