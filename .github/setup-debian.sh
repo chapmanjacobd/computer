@@ -25,6 +25,7 @@ sudo apt update && sudo apt install gum
 
 mkdir -p ~/.ssh/control/
 cat ~/.github/etc/ssh/sshd_config.d/10-xk.conf | sudo tee /etc/ssh/sshd_config.d/10-xk.conf
+cat ~/.github/etc/ssh/sshd_config.d/10-xk-hostkeys.conf | sudo tee /etc/ssh/sshd_config.d/10-xk-hostkeys.conf
 
 sudo loginctl enable-linger xk
 fish -c 'curl -sL https://git.io/fisher | source && fisher install jorgebucaran/fisher (cat ~/.config/fish/fish_plugins)'

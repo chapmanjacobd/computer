@@ -25,6 +25,7 @@ cat /home/xk/.github/etc/nanorc | sudo tee /etc/nanorc
 # sudo restorecon -R /etc
 mkdir -p ~/.ssh/control/
 cat ~/.github/etc/ssh/sshd_config.d/10-xk.conf | sudo tee /etc/ssh/sshd_config.d/10-xk.conf
+cat ~/.github/etc/ssh/sshd_config.d/10-xk-hostkeys.conf | sudo tee /etc/ssh/sshd_config.d/10-xk-hostkeys.conf
 sudo systemctl enable --now sshd
 sudo systemctl enable --now fstrim.timer
 
