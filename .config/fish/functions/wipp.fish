@@ -2,8 +2,10 @@
 function wipp
     argparse y/yes -- $argv
 
-    if count $argv >/dev/null
-        string length -q -- $argv; and $argv
+    # Like cd: an optional directory argument selects the repository to commit.
+    if test (count $argv) -gt 0
+        cd $argv[1]
+        or return
     end
 
     if test (git status --porcelain | count) -eq 0
