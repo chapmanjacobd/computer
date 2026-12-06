@@ -1,6 +1,6 @@
 # Nushell Config File
 #
-# version = "0.96.1"
+# version = "0.117.0"
 
 $env.PAGER = 'less -FSRX'
 $env.EDITOR = 'nano'
@@ -101,7 +101,7 @@ def fuzzy-select-fs [ type: string = file ] {
 let external_completer = {|spans|
     let expanded_alias = scope aliases
     | where name == $spans.0
-    | get -i 0.expansion
+    | get -o 0.expansion
 
     let spans = if $expanded_alias != null {
         $spans
@@ -131,12 +131,19 @@ let dark_theme = {
     int: white
     filesize: cyan
     duration: white
-    date: purple
+    datetime: purple
     range: white
     float: white
     string: white
     nothing: white
     binary: white
+    binary_ascii_other: purple_bold
+    binary_non_ascii: yellow_bold
+    binary_null_char: "grey42"
+    binary_printable: cyan_bold
+    binary_whitespace: green_bold
+    closure: green_bold
+    glob: cyan_bold
     cell-path: white
     row_index: green_bold
     record: white
@@ -144,7 +151,11 @@ let dark_theme = {
     block: white
     hints: dark_gray
     search_result: { bg: red fg: white }
-    shape_and: purple_bold
+    selection: { attr: r }
+    selection_cursor: { attr: n }
+    semver: cyan_bold
+    semver-range: cyan_bold
+    status_line_error: red
     shape_binary: purple_bold
     shape_block: blue_bold
     shape_bool: light_cyan
@@ -171,7 +182,6 @@ let dark_theme = {
     shape_matching_brackets: { attr: u }
     shape_nothing: light_cyan
     shape_operator: yellow
-    shape_or: purple_bold
     shape_pipe: purple_bold
     shape_range: yellow_bold
     shape_record: cyan_bold
@@ -198,12 +208,19 @@ let light_theme = {
     int: dark_gray
     filesize: cyan_bold
     duration: dark_gray
-    date: purple
+    datetime: purple
     range: dark_gray
     float: dark_gray
     string: dark_gray
     nothing: dark_gray
     binary: dark_gray
+    binary_ascii_other: purple_bold
+    binary_non_ascii: yellow_bold
+    binary_null_char: "grey42"
+    binary_printable: cyan_bold
+    binary_whitespace: green_bold
+    closure: green_bold
+    glob: cyan_bold
     cell-path: dark_gray
     row_index: green_bold
     record: dark_gray
@@ -211,7 +228,11 @@ let light_theme = {
     block: dark_gray
     hints: dark_gray
     search_result: { fg: white bg: red }
-    shape_and: purple_bold
+    selection: { attr: r }
+    selection_cursor: { attr: n }
+    semver: cyan_bold
+    semver-range: cyan_bold
+    status_line_error: red
     shape_binary: purple_bold
     shape_block: blue_bold
     shape_bool: light_cyan
@@ -238,7 +259,6 @@ let light_theme = {
     shape_matching_brackets: { attr: u }
     shape_nothing: light_cyan
     shape_operator: yellow
-    shape_or: purple_bold
     shape_pipe: purple_bold
     shape_range: yellow_bold
     shape_record: cyan_bold
@@ -290,15 +310,13 @@ $env.config = {
     }
 
     explore: {
-        status_bar_background: { fg: "#1D1F21", bg: "#C4C9C6" },
-        command_bar_text: { fg: "#C4C9C6" },
-        highlight: { fg: "black", bg: "yellow" },
+        try: { reactive: false }
+        highlight: { fg: "black", bg: "yellow" }
         status: {
-            error: { fg: "white", bg: "red" },
-            warn: {}
-            info: {}
-        },
-        selected_cell: { bg: light_blue },
+            success: { fg: "black", bg: "green" }
+            error: { fg: "white", bg: "red" }
+        }
+        selected_cell: { bg: light_blue }
     }
 
     history: {
@@ -322,8 +340,9 @@ $env.config = {
     }
 
     filesize: {
-        metric: false # true => KB, MB, GB (ISO standard), false => KiB, MiB, GiB (Windows standard)
-        format: "auto" # b, kb, kib, mb, mib, gb, gib, tb, tib, pb, pib, eb, eib, auto
+        unit: binary # binary => KiB, MiB, GiB (Windows standard), metric => KB, MB, GB (ISO standard)
+        show_unit: true # append the unit to displayed sizes
+        precision: 1 # decimal places for displayed sizes
     }
 
     cursor_shape: {
@@ -333,7 +352,6 @@ $env.config = {
     }
 
     color_config: $light_theme # if you want a more interesting theme, you can replace the empty record with `$dark_theme`, `$light_theme` or another custom record
-    use_grid_icons: true
     footer_mode: 25 # always, never, number_of_rows, auto
     float_precision: 2 # the precision for displaying floats in tables
     buffer_editor: null # command that will be used to edit the current line buffer with ctrl+o, if unset fallback to $env.EDITOR and $env.VISUAL
@@ -361,7 +379,7 @@ $env.config = {
         # 633;B - Mark prompt end
         # 633;C - Mark pre-execution
         # 633;D;exit - Mark execution finished with exit code
-        # 633;E - NOT IMPLEMENTED - Explicitly set the command line with an optional nonce
+        # 633;E - Explicitly set the command line with an optional nonce
         # 633;P;Cwd=<path> - Mark the current working directory and communicate it to the terminal
         # and also helps with the run recent menu in vscode
         osc633: true
@@ -518,7 +536,7 @@ $env.config = {
                 selected_text: green_reverse
                 description_text: yellow
             }
-            source: { |buffer, position|
+            source: { |buffer, place|
                 let match = $abbreviations | columns | where $it == $buffer
                 if ($match | is-empty) {
                     { value: $buffer }
@@ -916,7 +934,7 @@ $env.config = {
             modifier: control
             keycode: char_k
             mode: emacs
-            event: { edit: cuttoend }
+            event: { edit: cuttolineend }
         }
         {
             name: cut_line_from_start
@@ -1149,7 +1167,7 @@ def intersection [ a: list<any> b: list<any> ] {
     } else if ($b | get $j) < ($a | get $i) {
       $j = $j + 1
     } else {
-      $c = $c ++ ($b | get $j)
+      $c = ($c | append ($b | get $j))
       $i = $i + 1
       $j = $j + 1
     }
@@ -1193,11 +1211,11 @@ def table-diff [
   let right_selected = ($right | select ...$keys)
   let left_not_in_right = (
     $left |
-    filter { |row| not (($row | select ...$keys) in $right_selected) }
+    where { |row| not (($row | select ...$keys) in $right_selected) }
   )
   let right_not_in_left = (
     $right |
-    filter { |row| not (($row | select ...$keys) in $left_selected) }
+    where { |row| not (($row | select ...$keys) in $left_selected) }
   )
   (
     $left_not_in_right | insert side '<='
@@ -1230,13 +1248,13 @@ export def ? [...search] {
      help commands
    }
   } else if (which $search | get type | get 0) =~ "external" {
-    usage (which $search | get command | get 0)
+    which $search
   } else {
     help (which $search | get command | get 0)
   }
 }
 
-alias type = view source
+alias view-source = view source
 alias combine = perl /c/Users/JChapman/scoop/apps/msys2/current/usr/bin/combine
 
 export def "str prepend" [toprepend:string] {
@@ -1284,7 +1302,7 @@ def last-shell-word [line: string] {
 # further back through history (like bash's yank-last-arg).
 def yank-last-arg [] {
     let state_path = (
-        ($env.XDG_RUNTIME_DIR? | default $nu.temp-path | path join $"nu-yank-last-arg-($nu.pid).json")
+        ($env.XDG_RUNTIME_DIR? | default $nu.temp-dir | path join $"nu-yank-last-arg-($nu.pid).json")
     )
     let buf = (commandline)
     let cursor = (commandline get-cursor)
@@ -1299,7 +1317,7 @@ def yank-last-arg [] {
         and $cursor == ($buf | str length)
         and ($buf | str ends-with $prev.target)
     )
-    let entries = (history | reverse | get -i command | default [])
+    let entries = (history | reverse | get -o command | default [])
     let start = if $cycling { $prev.hist_index + 1 } else { 0 }
     mut idx = $start
     mut arg = ""

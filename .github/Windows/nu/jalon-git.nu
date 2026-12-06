@@ -1,16 +1,5 @@
-# let-env PROMPT_INDICATOR = {|| "" }
-#
-# let-env PROMPT_COMMAND = {|| full-left-prompt }
-# or
-# let-env PROMPT_COMMAND = {|| left-prompt [
-#     'user',
-#     'dir',
-#     'fast-git'
-#     'duration',
-# ]}
-#
 # Optional:
-# let-env PROMPT_COMMAND_RIGHT = {|| "" }
+# $env.PROMPT_COMMAND_RIGHT = {|| "" }
 
 export def full-left-prompt [] {
     (par-left-prompt [
@@ -60,19 +49,19 @@ def exec-module [name: string] {
 
 # Styles ----------------------------------------------------------------------
 
-let USER_STYLE = $'(ansi green)'
-let PATH_STYLE = $'(ansi light_blue)'
-let BRANCH_STYLE = $'(ansi dark_gray_bold)'
-let AHEAD_STYLE = $'(ansi green)(char branch_ahead)'
-let BEHIND_STYLE = $'(ansi yellow_bold)(char branch_behind)'
-let STAGE_STYLE = $'(ansi blue)S(ansi reset)'
-let UNSTAGE_STYLE = $'(ansi dark_gray)U(ansi reset)'
-let NEW_FILE_STYLE = $'(ansi green)N'
-let ADD_FILE_STYLE = $'(ansi green)A'
-let MODIFY_FILE_STYLE = $'(ansi yellow)M'
-let DELETE_FILE_STYLE = $'(ansi red)D'
-let CONFLICT_FILE_STYLE = $'(ansi light_purple_bold)C'
-let DURATION_STYLE = $'(ansi yellow)'
+const USER_STYLE = $'(ansi green)'
+const PATH_STYLE = $'(ansi light_blue)'
+const BRANCH_STYLE = $'(ansi dark_gray_bold)'
+const AHEAD_STYLE = $'(ansi green)(char branch_ahead)'
+const BEHIND_STYLE = $'(ansi yellow_bold)(char branch_behind)'
+const STAGE_STYLE = $'(ansi blue)S(ansi reset)'
+const UNSTAGE_STYLE = $'(ansi dark_gray)U(ansi reset)'
+const NEW_FILE_STYLE = $'(ansi green)N'
+const ADD_FILE_STYLE = $'(ansi green)A'
+const MODIFY_FILE_STYLE = $'(ansi yellow)M'
+const DELETE_FILE_STYLE = $'(ansi red)D'
+const CONFLICT_FILE_STYLE = $'(ansi light_purple_bold)C'
+const DURATION_STYLE = $'(ansi yellow)'
 
 def prompt-indicator [] {
     if ($env.LAST_EXIT_CODE | into int) == 0 {
@@ -105,11 +94,11 @@ def wsl-style [] {
 def current-dir-style [] {
     let current_dir = ($env.PWD)
 
-    let current_dir_abbreviated = if $current_dir == $nu.home-path {
+    let current_dir_abbreviated = if $current_dir == $nu.home-dir {
         '~'
     } else {
         let current_dir_relative_to_home = (
-            do --ignore-errors { $current_dir | path relative-to $nu.home-path } | str join
+            do --ignore-errors { $current_dir | path relative-to $nu.home-dir } | str join
         )
 
         if ($current_dir_relative_to_home | is-empty) == false {
@@ -154,7 +143,7 @@ def duration-style [] {
 }
 
 def fast-git-style [] {
-    let ret = (do -p { git --no-optional-locks branch -v } | complete)
+    let ret = (do { git --no-optional-locks branch -v } | complete)
     if ($ret.exit_code != 0 or ($ret.stdout | is-empty)) {
         ''
     } else {
