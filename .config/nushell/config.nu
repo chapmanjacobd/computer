@@ -1,10 +1,10 @@
 # Nushell Config File
 #
-# version = "0.96.1"
+# version = "0.99.1"
 
 let abbreviations = {
     "cd..": 'cd ..'
-    ls: 'exa --git --long --header --classify --sort=type --group-directories-first'
+    ls: 'eza --git --long --header --classify --sort=type --group-directories-first'
     abbrs: 'code ~/.config/nushell/
         code --add ~/.config/nushell/config.nu'
     gp: 'git pull'
@@ -206,6 +206,14 @@ $env.config = {
 
     error_style: "fancy" # "fancy" or "plain" for screen reader-friendly error messages
 
+    # Whether an error message should be printed if an error of a certain kind is triggered.
+    display_errors: {
+        exit_code: false # assume the external command prints an error message
+        # Core dump errors are always printed, and SIGPIPE never triggers an error.
+        # The setting below controls message printing for termination by all other signals.
+        termination_signal: true
+    }
+
     # datetime_format determines what a datetime rendered in the shell would look like.
     # Behavior without this configuration point will be to "humanize" the datetime display,
     # showing something like "a day ago."
@@ -238,6 +246,7 @@ $env.config = {
         quick: true    # set this to false to prevent auto-selecting completions when only one remains
         partial: true    # set this to false to prevent partial filling of the prompt
         algorithm: "fuzzy"    # prefix or fuzzy
+        sort: "smart" # "smart" (alphabetical for prefix matching, fuzzy score for fuzzy matching) or "alphabetical"
         external: {
             enable: true # set to false to prevent nushell looking into $env.PATH to find more suggestions, `false` recommended for WSL users as this look up may be very slow
             max_results: 100 # setting it lower can improve completion performance at the cost of omitting some options
@@ -258,7 +267,6 @@ $env.config = {
     }
 
     color_config: $light_theme # if you want a more interesting theme, you can replace the empty record with `$dark_theme`, `$light_theme` or another custom record
-    use_grid_icons: true
     footer_mode: 25 # always, never, number_of_rows, auto
     float_precision: 2 # the precision for displaying floats in tables
     buffer_editor: null # command that will be used to edit the current line buffer with ctrl+o, if unset fallback to $env.EDITOR and $env.VISUAL
@@ -280,7 +288,7 @@ $env.config = {
         # 133;C - Mark pre-execution
         # 133;D;exit - Mark execution finished with exit code
         # This is used to enable terminals to know where the prompt is, the command is, where the command finishes, and where the output of the command is
-        osc133: false
+        osc133: true
         # osc633 is closely related to osc133 but only exists in visual studio code (vscode) and supports their shell integration features
         # 633;A - Mark prompt start
         # 633;B - Mark prompt end
@@ -316,10 +324,13 @@ $env.config = {
     }
 
     hooks: {
+        pre_prompt: [{ null }] # run before the prompt is shown
+        pre_execution: [{ null }] # run before the repl input is run
         env_change: {
             PWD: [{|before, after| null }] # run if the PWD environment is different since the last repl input
         }
         display_output: "if (term size).columns >= 100 { table -e } else { table }" # run to display the output of a pipeline
+        command_not_found: { null } # return an error message when a command is not found
     }
 
     menus: [
@@ -482,15 +493,15 @@ $env.config = {
             mode: [emacs, vi_normal, vi_insert]
             event: { send: menuprevious }
         }
-          {
-              name: insert_last_token
-                  modifier: alt
-                      keycode: char_.
-                          mode: emacs
-                              event: [
-                                    { edit: InsertString, value: " !$" }
-                                          { send: Enter }
-                                              ]
+        {
+            name: insert_last_token
+            modifier: alt
+            keycode: char_.
+            mode: emacs
+            event: [
+                { edit: insertstring value: " !$" }
+                { send: Enter }
+            ]
         }
         {
             name: next_page_menu
@@ -824,7 +835,7 @@ $env.config = {
             modifier: control
             keycode: char_k
             mode: emacs
-            event: { edit: cuttoend }
+            event: { edit: cuttolineend }
         }
         {
             name: cut_line_from_start
