@@ -24,7 +24,14 @@ setx path "%path%;C:\Users\JChapman\bin;C:\Users\JChapman\scoop\apps\msys2\curre
 
 code --install-extension amodio.restore-editors
 
-setup task scheduler C:\Users\JChapman\scoop\shims\scoop.cmd update --all
+# weekly scoop update task; the second action re-registers nu's core plugins
+# because 'plugin add' stores absolute paths under scoop\apps\nu\<version>.
+# run it as the nu user, not SYSTEM: the plugin registry lives in %APPDATA%\nushell
+Get-ScheduledTask | Where-Object { $_.Actions.Execute -match 'scoop' } | Select-Object TaskName
+Set-ScheduledTask -TaskName 'Scoop Update' -Action @(
+    New-ScheduledTaskAction -Execute "$env:USERPROFILE\scoop\shims\scoop.cmd" -Argument 'update --all'
+    New-ScheduledTaskAction -Execute "$env:USERPROFILE\scoop\shims\nu.exe" -Argument "--no-config-file $env:USERPROFILE\scoop\apps\nu\current\register-core-plugins.nu"
+)
 
 pip install pyreadline3
 
