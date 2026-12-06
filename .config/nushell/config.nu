@@ -494,14 +494,11 @@ $env.config = {
             event: { send: menuprevious }
         }
         {
-            name: insert_last_token
+            name: yank_last_arg
             modifier: alt
             keycode: char_.
             mode: emacs
-            event: [
-                { edit: insertstring value: " !$" }
-                { send: Enter }
-            ]
+            event: { send: executehostcommand cmd: "yank-last-arg" }
         }
         {
             name: next_page_menu
@@ -1017,4 +1014,53 @@ def where_any [ query: string ] {
         })
     }
 }
+
+# Extract the last shell word from a command line without running it.
+# xargs does shell-like word splitting, honoring quotes and backslashes.
+def last-shell-word [line: string] {
+    let split = (do { $line | ^xargs -n1 printf '%s\n' } | complete)
+    if $split.exit_code == 0 and ($split.stdout | is-not-empty) {
+        $split.stdout | lines | last
+    } else {
+        $line | str trim | split row --regex '\s+' | last
+    }
+}
+
+# Alt+.: insert the last argument of the previous command, repeating to walk
+# further back through history (like bash's yank-last-arg).
+def yank-last-arg [] {
+    let state_path = (
+        ($env.XDG_RUNTIME_DIR? | default $nu.temp-path | path join $"nu-yank-last-arg-($nu.pid).json")
+    )
+    let buf = (commandline)
+    let cursor = (commandline get-cursor)
+    let prev = (if ($state_path | path exists) {
+        try { open --raw $state_path | from json } catch { null }
+    } else {
+        null
+    })
+    let cycling = (
+        $prev != null
+        and ($prev.target | is-not-empty)
+        and $cursor == ($buf | str length)
+        and ($buf | str ends-with $prev.target)
+    )
+    let entries = (history | reverse | get -i command | default [])
+    let start = if $cycling { $prev.hist_index + 1 } else { 0 }
+    mut idx = $start
+    mut arg = ""
+    while $idx < ($entries | length) and ($arg | is-empty) {
+        $arg = (last-shell-word ($entries | get $idx) | default "")
+        if ($arg | is-empty) { $idx = $idx + 1 }
+    }
+    if ($arg | is-empty) { return }
+    if $cycling {
+        let cut = ($buf | str length) - ($prev.target | str length)
+        commandline edit --replace (($buf | str substring 0..<$cut) + $arg)
+    } else {
+        commandline edit --insert $arg
+    }
+    { target: $arg, hist_index: $idx } | to json | save --force $state_path
+}
+
 source "/home/xk/.local/share/cargo/env.nu"
