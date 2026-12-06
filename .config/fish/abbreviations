@@ -791,6 +791,7 @@ abbr -a -- keyboard-repeat-char input.key.repeat
 abbr -a -- random_thousanths random.float
 abbr -a -- percent_from_float percent.from.float
 abbr -a -- json-compress json.compact
+abbr -a -- jqf json.fzf
 abbr -a -- trash-inspect trash.inspect
 abbr -a -- trash-restore-d-folder trash.restore.d.folder
 abbr -a -- ffvcs video.to.contactsheet
