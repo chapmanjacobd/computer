@@ -16,7 +16,8 @@ an environment variable, never interpolated into the shell command, so the
 rewrite does not introduce a script injection.
 
 By default the codemod prints a unified diff and changes nothing. Pass --write
-to update the files in place. Exit status is 1 when a dry run finds changes.
+(or its alias --fix) to update the files in place. Exit status is 1 when a dry
+run finds changes.
 """
 
 from __future__ import annotations
@@ -389,8 +390,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("paths", nargs="*", type=Path, help="files or directories")
     parser.add_argument(
         "--write",
+        "--fix",
         action="store_true",
-        help="write changes in place instead of printing a diff",
+        dest="write",
+        help="write changes in place instead of printing a diff (alias: --fix)",
     )
     args = parser.parse_args(argv)
 

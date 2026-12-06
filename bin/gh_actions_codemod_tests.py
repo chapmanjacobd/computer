@@ -162,11 +162,12 @@ def test_cli_dry_run_reports_changes_without_writing(
     assert "-        uses: softprops/action-gh-release@v2" in capsys.readouterr().out
 
 
-def test_cli_write_updates_the_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize("flag", ["--write", "--fix"])
+def test_cli_write_updates_the_file(tmp_path: Path, flag: str) -> None:
     workflow = tmp_path / "release.yml"
     workflow.write_text(RELEASE_WORKFLOW)
 
-    assert codemod.main(["--write", str(workflow)]) == 0
+    assert codemod.main([flag, str(workflow)]) == 0
 
     assert workflow.read_text() == RELEASE_WORKFLOW_REWRITTEN
     assert codemod.main([str(workflow)]) == 0
