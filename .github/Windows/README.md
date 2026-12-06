@@ -33,9 +33,7 @@ pacman -Syuu
 xargs -a pacman_installed.txt pacman -S --needed --noconfirm
 
 nu
-plugin add ~\scoop\apps\nu\0.97.1\nu_plugin_polars.exe
-plugin add ~\scoop\apps\nu\0.97.1\nu_plugin_gstat.exe
-plugin add ~\scoop\apps\nu\0.97.1\nu_plugin_query.exe
+nu ($nu.current-exe | path dirname | path join 'register-core-plugins.nu')
 
 ssh-keygen -t rsa -b 4096 -C <email>
 
