@@ -1,3 +1,6 @@
+# Apply system-wide with: etc.apply nanorc
+# This is also the user config (via ~/.config/nano/nanorc symlink).
+
 set speller "hunspell"
 include /usr/share/nano/*.nanorc
 
@@ -11,7 +14,7 @@ set minibar
 set zap
 set mouse
 set autoindent
-#set multibuffer
+#set newbuffer
 set tabsize 4
 set constantshow
 set trimblanks
@@ -33,10 +36,10 @@ bind ^/ comment main
 bind ^A mark main
 bind ^C copy main
 bind ^E execute main
-bind ^f whereis all
-bind ^h replace main
+# Keep Tab bound to insert/indent even if a system nanorc rebinds it.
+bind ^I tab main
+bind F5 refresh main
 bind ^l location all
-bind ^i refresh main
 bind ^O insert main
 bind ^R replace main
 bind ^s savefile main
