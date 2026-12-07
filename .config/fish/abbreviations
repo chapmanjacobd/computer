@@ -490,7 +490,8 @@ abbr -a -- screenoff screen.off
 abbr -a -- pperf ps.perf
 abbr -a -- to_fgb vector.to.flatgeobuf
 abbr -a -- eval-shuf file.eval.shuf
-abbr -a -- processes.fzf ps.fzf
+abbr -a -- processes.fzf pgrep.py
+abbr -a -- ps.fzf pgrep.py
 abbr -a -- pick_window windows.fzf
 abbr -a -- maxmem10b run.b.mem10G
 abbr -a -- maxmem10 run.mem10G
