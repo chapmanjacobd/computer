@@ -35,6 +35,10 @@ if [ -z "$plan" ]; then
 fi
 printf '%s\\n' "$plan" >> "$FAKE_AGENT_LOG"
 
+if [ -n "${FAKE_AGENT_PROMPT_LOG:-}" ]; then
+    printf '%s\\n' "$prompt" >> "$FAKE_AGENT_PROMPT_LOG"
+fi
+
 counter=0
 if [ -f "$FAKE_AGENT_COUNTER" ]; then
     counter=$(cat "$FAKE_AGENT_COUNTER")
@@ -174,6 +178,7 @@ def test_readme_in_plans_is_not_a_plan(
     result = run_plans(
         git_repo,
         fake_agent,
+        "--commit",
         env={"FAKE_AGENT_CREATE": str(output)},
     )
 
@@ -211,6 +216,7 @@ def test_single_plan_commits_plan_and_agent_changes(
     result = run_plans(
         git_repo,
         fake_agent,
+        "--commit",
         env={"FAKE_AGENT_CREATE": str(output)},
     )
 
@@ -241,6 +247,7 @@ def test_ignored_plan_file_is_left_out_of_the_commit(
     result = run_plans(
         git_repo,
         fake_agent,
+        "--commit",
         env={"FAKE_AGENT_CREATE": str(output)},
     )
 
@@ -271,6 +278,7 @@ def test_two_plans_are_processed_in_filename_order(
     result = run_plans(
         git_repo,
         fake_agent,
+        "--commit",
         env={"FAKE_AGENT_CREATE": str(output)},
     )
 
@@ -287,6 +295,83 @@ def test_two_plans_are_processed_in_filename_order(
     )
 
 
+def test_default_leaves_changes_for_the_agent(
+    git_repo: GitRepo, fake_agent: FakeAgent
+) -> None:
+    (plan,) = make_plans(git_repo, "implement.md")
+    output = git_repo.file("agent-output.txt")
+
+    result = run_plans(
+        git_repo,
+        fake_agent,
+        env={"FAKE_AGENT_CREATE": str(output)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert fake_agent.calls == [str(plan)]
+    assert commit_subjects(git_repo) == []
+    assert output.read_text() == "agent output for implement.md\n"
+    assert "?? agent-output.txt" in status_lines(git_repo)
+    assert "?? plans/implement.md" in status_lines(git_repo)
+    assert "Summary: 1 plan(s) processed, 0 failure(s)" in result.stdout
+
+
+def test_default_allows_dirty_index_and_worktree(
+    git_repo: GitRepo, fake_agent: FakeAgent
+) -> None:
+    (plan,) = make_plans(git_repo, "implement.md")
+    staged = git_repo.file("staged.txt")
+    staged.write_text("staged\n")
+    git_repo.run_git("add", "--", "staged.txt")
+    git_repo.file("untracked.txt").write_text("untracked\n")
+    output = git_repo.file("agent-output.txt")
+
+    result = run_plans(
+        git_repo,
+        fake_agent,
+        env={"FAKE_AGENT_CREATE": str(output)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert fake_agent.calls == [str(plan)]
+    assert commit_subjects(git_repo) == []
+    assert "A  staged.txt" in status_lines(git_repo)
+    assert "?? untracked.txt" in status_lines(git_repo)
+
+
+def test_default_prompt_does_not_forbid_agent_commits(
+    git_repo: GitRepo, fake_agent: FakeAgent
+) -> None:
+    make_plans(git_repo, "implement.md")
+    prompt_log = git_repo.file("prompt.log")
+
+    result = run_plans(
+        git_repo,
+        fake_agent,
+        env={"FAKE_AGENT_PROMPT_LOG": str(prompt_log)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Do not run git commit" not in prompt_log.read_text()
+
+
+def test_commit_prompt_forbids_agent_commits(
+    git_repo: GitRepo, fake_agent: FakeAgent
+) -> None:
+    make_plans(git_repo, "implement.md")
+    prompt_log = git_repo.file("prompt.log")
+
+    result = run_plans(
+        git_repo,
+        fake_agent,
+        "--commit",
+        env={"FAKE_AGENT_PROMPT_LOG": str(prompt_log)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Do not run git commit or git push" in prompt_log.read_text()
+
+
 def test_staged_index_refuses_and_changes_nothing(
     git_repo: GitRepo, fake_agent: FakeAgent
 ) -> None:
@@ -296,7 +381,7 @@ def test_staged_index_refuses_and_changes_nothing(
     git_repo.run_git("add", "--", "staged.txt")
 
     before = status_lines(git_repo)
-    result = run_plans(git_repo, fake_agent)
+    result = run_plans(git_repo, fake_agent, "--commit")
 
     assert result.returncode != 0
     assert "staged changes" in result.stderr
@@ -323,7 +408,7 @@ def test_dirty_worktree_outside_plans_refuses(
     before = status_lines(git_repo)
     assert expected_status in before
 
-    result = run_plans(git_repo, fake_agent)
+    result = run_plans(git_repo, fake_agent, "--commit")
 
     assert result.returncode != 0
     assert "Uncommitted changes outside the plans directory" in result.stderr
@@ -363,6 +448,7 @@ def test_agent_failure_without_changes_keep_going(
         git_repo,
         fake_agent,
         "--keep-going",
+        "--commit",
         env={
             "FAKE_AGENT_FAIL_FIRST": "1",
             "FAKE_AGENT_CREATE": str(output),
@@ -388,6 +474,7 @@ def test_agent_failure_with_changes_stops_even_with_keep_going(
         git_repo,
         fake_agent,
         "--keep-going",
+        "--commit",
         env={
             "FAKE_AGENT_FAIL_FIRST": "1",
             "FAKE_AGENT_CREATE": str(output),
@@ -409,7 +496,7 @@ def test_plan_without_changes_creates_no_commit(
 ) -> None:
     (plan,) = make_plans(git_repo, "noop.md")
 
-    result = run_plans(git_repo, fake_agent)
+    result = run_plans(git_repo, fake_agent, "--commit")
 
     assert result.returncode == 0, result.stderr
     assert fake_agent.calls == [str(plan)]
