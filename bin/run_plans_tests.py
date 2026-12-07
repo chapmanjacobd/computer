@@ -231,6 +231,37 @@ def test_single_plan_commits_plan_and_agent_changes(
     assert plan.read_text() == "# Plan: implement.md\n"
 
 
+def test_ignored_plan_file_is_left_out_of_the_commit(
+    git_repo: GitRepo, fake_agent: FakeAgent
+) -> None:
+    git_repo.commit_file(".gitignore", "/plans\n", "ignore plans")
+    (plan,) = make_plans(git_repo, "implement.md")
+    output = git_repo.file("agent-output.txt")
+
+    result = run_plans(
+        git_repo,
+        fake_agent,
+        env={"FAKE_AGENT_CREATE": str(output)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "ignored" not in result.stderr
+    assert fake_agent.calls == [str(plan)]
+    assert commit_subjects(git_repo) == ["implement.md", "ignore plans"]
+    assert status_lines(git_repo) == []
+    assert git_repo.output("ls-files", "plans") == ""
+
+    changed = [
+        line
+        for line in git_repo.output(
+            "show", "--name-only", "--format=", "HEAD"
+        ).splitlines()
+        if line
+    ]
+    assert changed == ["agent-output.txt"]
+    assert output.read_text() == "agent output for implement.md\n"
+
+
 def test_two_plans_are_processed_in_filename_order(
     git_repo: GitRepo, fake_agent: FakeAgent
 ) -> None:

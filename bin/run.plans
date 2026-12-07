@@ -160,16 +160,23 @@ When the plan is complete, give a short summary of the changes."
     fi
 
     # Stage the plan's work without pulling in plan files that have not been
-    # processed yet. The plan file itself is only committed when the plan
-    # produced other changes, so a no-op plan does not create a plan-only commit.
-    git -C "$repo" add -A -- . ":(exclude,literal)$plans_rel"
+    # processed yet. Staging everything and then unstaging the plans directory
+    # avoids git add's warning when that directory is ignored. The plan file
+    # itself is only committed when the plan produced other changes, so a no-op
+    # plan does not create a plan-only commit.
+    git -C "$repo" add -A -- .
+    git -C "$repo" reset -q -- "$plans_rel"
 
     if git -C "$repo" diff --cached --quiet; then
         echo "-- No changes after $plan_name; nothing to commit."
         continue
     fi
 
-    git -C "$repo" add -- "$plan_rel"
+    # Repositories commonly ignore the plans directory. Leave an ignored plan
+    # file out of the commit instead of failing after the work was staged.
+    if ! git -C "$repo" check-ignore -q -- "$plan_rel"; then
+        git -C "$repo" add -- "$plan_rel"
+    fi
 
     if git -C "$repo" commit --message="$plan_name"; then
         committed=$((committed + 1))
