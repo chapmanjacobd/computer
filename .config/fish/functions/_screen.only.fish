@@ -7,7 +7,7 @@ function _screen.only --argument-names pattern mode rotation
     # silently loses them, so retry until the final state is what we asked for.
     set -l seen 0
     for attempt in (seq $attempts)
-        set -l target (_kscreen_output $pattern)
+        set -l target (_kscreen_output $pattern $mode)
         if test -z "$target"
             test $attempt -lt $attempts; and sleep 1
             continue
