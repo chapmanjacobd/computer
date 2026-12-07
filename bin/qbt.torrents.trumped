@@ -1,7 +1,6 @@
 #!/usr/bin/python3
 import qbittorrentapi
-from library.torrent import torrents_start
-from library.torrent import torrents_info
+from library.torrent import torrents_info, torrents_start
 from library.utils import arggroups, argparse_utils, strings
 from library.utils.log_utils import log
 
@@ -16,45 +15,44 @@ def parse_args():
     return args
 
 
-def is_trumped_torrent(t):
-    if (
-        t.state_enum.is_complete
-        or t.state_enum.is_stopped
-        or t.state_enum.is_errored
-        or t.state_enum.is_checking
-        or 'queued' in t.state
-    ):
-        return False
+EXPLICIT_DELETION_ERRORS = [
+    'has been deleted',
+    'torrent deleted',
+    'unregistered torrent',
+    'torrent not registered',
+    'infohash not found',
+    'torrent not found',
+    'invalid torrent',
+]
 
+NOT_IN_HISTORY_ERRORS = [
+    'not found in your history',
+    'not authorized for use with this tracker',
+    'not registered or allowed on this tracker',
+]
+
+
+def has_explicit_deletion_error(t):
     for tr, msg in torrents_info.get_error_messages(t):
-        if any(
-            s in msg.lower()
-            for s in [
-                'not found in your history',
-            ]
-        ):
+        if any(s in msg.lower() for s in NOT_IN_HISTORY_ERRORS):
             return False
 
-        if any(
-            s in msg.lower()
-            for s in [
-                'invalid torrent',
-                'unregistered torrent',
-                'torrent not found',
-                'torrent not registered',
-                'infohash not found',
-                'has been deleted',
-                'torrent deleted',
-                'not authorized for use with this tracker',
-                'not registered or allowed on this tracker',
-            ]
-        ):
+        if any(s in msg.lower() for s in EXPLICIT_DELETION_ERRORS):
             print(strings.percent(t.progress), t.name)
             print('     ', msg, tr["url"])
             print('     ', t.comment)
             return True
 
     return False
+
+
+def is_trumped_torrent(t):
+    if not t.state_enum.is_complete and (
+        t.state_enum.is_stopped or t.state_enum.is_errored or t.state_enum.is_checking or 'queued' in t.state
+    ):
+        return False
+
+    return has_explicit_deletion_error(t)
 
 
 args = parse_args()
