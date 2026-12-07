@@ -1,6 +1,8 @@
 "use strict";
 
-const OUTPUT_NAME = "dp-1";
+// The ultrawide can land on any DisplayPort port and enumerate as either
+// "DP-2" (Wayland) or "DisplayPort-2" (X11).
+const OUTPUT_NAME_PATTERN = /^(?:displayport|dp)-\d+$/;
 const SIDE_GAP = 700;
 const ARRANGE_DELAY = 50;
 const EDGE_ZONE = 70;
@@ -30,6 +32,10 @@ function text(value) {
 
 function contains(value, needle) {
     return text(value).indexOf(needle) !== -1;
+}
+
+function isMonocleOutput(output) {
+    return !!output && OUTPUT_NAME_PATTERN.test(text(output.name));
 }
 
 function isIgnored(window) {
@@ -63,8 +69,7 @@ function isOnCurrentActivity(window) {
 
 function isManaged(window) {
     return !isIgnored(window) &&
-        window.output &&
-        text(window.output.name) === OUTPUT_NAME &&
+        isMonocleOutput(window.output) &&
         !window.minimized &&
         isOnCurrentDesktop(window) &&
         isOnCurrentActivity(window);
@@ -88,7 +93,7 @@ function initializeWindow(window) {
         return;
     }
 
-    if (text(window.output.name) === OUTPUT_NAME ||
+    if (isMonocleOutput(window.output) ||
         !window.maximizable || window.maximizeMode > 0) {
         return;
     }
@@ -192,7 +197,7 @@ function arrange() {
                 continue;
             }
 
-            if (!window.output || text(window.output.name) === OUTPUT_NAME) {
+            if (!window.output || isMonocleOutput(window.output)) {
                 if (isIgnored(window)) {
                     manualSlots.delete(window);
                     managedWindows.delete(window);
