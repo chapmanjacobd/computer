@@ -8,6 +8,14 @@ function _etc.apply_reload_sshd --description 'Validate sshd config and reload t
     or true
 end
 
+function _etc.apply_install --argument-names src dest --description 'Install one repo file into /etc'
+    sudo install -D -m (stat -c %a -- $src) -o root -g root -- $src $dest
+    or return 1
+    if command -q restorecon
+        sudo restorecon -- $dest
+    end
+end
+
 function etc.apply --description 'Copy ~/.github/etc to /etc, reviewing each diff before overwriting'
     argparse -n etc.apply n/dry-run y/yes r/reload v/verbose h/help -- $argv
     or return 2
@@ -118,6 +126,10 @@ function etc.apply --description 'Copy ~/.github/etc to /etc, reviewing each dif
             return 0
         end
 
+        for rel in $changed
+            _etc.apply_install $src_root/$rel /etc/$rel
+            or return 1
+        end
         set applied $changed
     else
         set -l apply_all no
@@ -180,11 +192,8 @@ function etc.apply --description 'Copy ~/.github/etc to /etc, reviewing each dif
 
             switch $choice
                 case yes
-                    sudo install -D -m (stat -c %a -- $src) -o root -g root -- $src $dest
+                    _etc.apply_install $src $dest
                     or return 1
-                    if command -q restorecon
-                        sudo restorecon -- $dest
-                    end
                     set -a applied $rel
                 case no
                     set skipped (math $skipped + 1)
