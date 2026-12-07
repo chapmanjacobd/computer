@@ -163,6 +163,45 @@ def test_empty_plans_directory_exits_zero(
     assert status_lines(git_repo) == []
 
 
+def test_readme_in_plans_is_not_a_plan(
+    git_repo: GitRepo, fake_agent: FakeAgent
+) -> None:
+    (plan,) = make_plans(git_repo, "implement.md")
+    readme = git_repo.file("plans/README.md")
+    readme.write_text("# Plans\n")
+    output = git_repo.file("agent-output.txt")
+
+    result = run_plans(
+        git_repo,
+        fake_agent,
+        env={"FAKE_AGENT_CREATE": str(output)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert fake_agent.calls == [str(plan)]
+    assert commit_subjects(git_repo) == ["implement.md"]
+    assert (
+        "README.md"
+        not in git_repo.output("show", "--name-only", "--format=", "HEAD").splitlines()
+    )
+    assert status_lines(git_repo) == ["?? plans/README.md"]
+
+
+def test_plans_directory_with_only_readme_exits_zero(
+    git_repo: GitRepo, fake_agent: FakeAgent
+) -> None:
+    (git_repo.path / "plans").mkdir()
+    (git_repo.path / "plans" / "README.md").write_text("# Plans\n")
+
+    result = run_plans(git_repo, fake_agent)
+
+    assert result.returncode == 0, result.stderr
+    assert "No plan files found" in result.stdout
+    assert fake_agent.calls == []
+    assert commit_subjects(git_repo) == []
+    assert status_lines(git_repo) == ["?? plans/README.md"]
+
+
 def test_single_plan_commits_plan_and_agent_changes(
     git_repo: GitRepo, fake_agent: FakeAgent
 ) -> None:

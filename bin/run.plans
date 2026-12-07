@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run every file in ./plans through a coding agent, one fresh session per plan,
 # then commit the result with the plan filename as the commit message.
+# README.md and dotfiles in ./plans are ignored.
 #
 # Changes are committed locally only; this script never pushes.
 
@@ -11,9 +12,9 @@ usage() {
 Usage: ${0##*/} [--keep-going] -- <agent command...>
 
 Runs every file in ./plans through the given agent command, starting a new
-session for each plan. After a plan finishes successfully, the resulting
-changes are committed with the plan filename as the commit message.
-Nothing is pushed.
+session for each plan. Files named README.md and dotfiles are ignored.
+After a plan finishes successfully, the resulting changes are committed with
+the plan filename as the commit message. Nothing is pushed.
 
 The script supplies the prompt: it appends it to the agent command, using
 \`-p <prompt>\` when the command is copilot.
@@ -77,7 +78,8 @@ esac
 plans_rel=${plans_dir#"$repo"/}
 
 mapfile -d '' -t plans < <(
-    find "$plans_dir" -mindepth 1 -maxdepth 1 -type f ! -name '.*' -print0 |
+    find "$plans_dir" -mindepth 1 -maxdepth 1 -type f \
+        ! -name '.*' ! -name 'README.md' -print0 |
         LC_ALL=C sort -z
 )
 
