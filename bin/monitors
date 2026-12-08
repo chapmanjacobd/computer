@@ -1,15 +1,27 @@
-#!/bin/bash
-#
-# Simplified monitor control for KDE Wayland.
-#
-# The old mons(1) script drove xrandr directly. KWin owns the output
-# configuration on Wayland, so this wrapper exposes the operations that are
-# actually useful through kscreenctl.
+#!/usr/bin/env python3
+"""Simplified monitor control for KDE Wayland.
 
-set -euo pipefail
+The old mons(1) script drove xrandr directly. KWin owns the output
+configuration on Wayland, so this wrapper exposes the operations that are
+actually useful through kscreenctl.
 
-usage() {
-    cat <<'EOF'
+Only kscreenctl and the Python standard library are required.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+NAME = "monitors"
+STATE_FILE = Path(os.environ.get("MONITOR_STATE_FILE", "/tmp/monitor_mode.dat"))
+
+USAGE = """\
 Usage: monitors [command]
 
 Commands:
@@ -33,241 +45,290 @@ Examples:
   monitors only HDMI-A-1 1920x1080@60
   monitors extend HDMI-A-1 right eDP-1
   monitors mirror HDMI-A-1 eDP-1
-EOF
-}
+"""
 
-need() {
-    command -v "$1" >/dev/null 2>&1 || {
-        echo "monitors: $1 not found" >&2
-        exit 127
-    }
-}
+VERBOSE = False
 
-json() {
-    kscreenctl list-outputs --json
-}
 
-connected_outputs() {
-    json | jq -r '.[] | select(.connected) | .name'
-}
+def eprint(*args: object) -> None:
+    print(*args, file=sys.stderr)
 
-enabled_outputs() {
-    kscreenctl list-outputs --enabled --names
-}
 
-output_exists() {
-    connected_outputs | grep -qx -- "$1"
-}
+def error(message: str) -> None:
+    eprint(f"{NAME}: {message}")
 
-list_outputs() {
-    json | jq -r '
-        .[]
-        | [
-            .name,
-            (if .enabled then "on" else "off" end),
-            (if .mode != null then
-                "\(.mode.resolution.width)x\(.mode.resolution.height)@\(.mode.refreshRate | round)"
-             else "-" end),
-            ((.scale // 1) | tostring),
-            "\(.position.x // 0),\(.position.y // 0)"
-          ]
-        | @tsv
-    ' | {
-        printf 'OUTPUT\tSTATE\tMODE\tSCALE\tPOSITION\n'
-        cat
-    } | column -t -s $'\t'
-}
 
-other_enabled() {
-    local target=$1
-    enabled_outputs | grep -vx -- "$target" | head -n1
-}
+def need(command: str) -> None:
+    if shutil.which(command) is None:
+        error(f"{command} not found")
+        raise SystemExit(127)
 
-cmd_on() {
-    kscreenctl on
-}
 
-cmd_off() {
-    kscreenctl off
-}
+def run(argv: list[str]) -> int:
+    if VERBOSE:
+        eprint("+", *argv)
+    result = subprocess.run(argv, check=False)
+    if result.returncode != 0:
+        raise SystemExit(result.returncode)
+    return result.returncode
 
-cmd_auto() {
-    local outputs
-    mapfile -t outputs < <(connected_outputs)
-    if [ "${#outputs[@]}" -eq 0 ]; then
-        echo "monitors: no connected outputs" >&2
+
+def capture(argv: list[str]) -> str:
+    if VERBOSE:
+        eprint("+", *argv)
+    result = subprocess.run(argv, text=True, capture_output=True, check=False)
+    return result.stdout
+
+
+def output_json() -> list[dict[str, Any]]:
+    try:
+        outputs = json.loads(capture(["kscreenctl", "list-outputs", "--json"]))
+    except json.JSONDecodeError:
+        return []
+    return outputs if isinstance(outputs, list) else []
+
+
+def connected_outputs() -> list[str]:
+    return [
+        str(output["name"])
+        for output in output_json()
+        if output.get("connected") and output.get("name")
+    ]
+
+
+def enabled_outputs() -> list[str]:
+    return [
+        line
+        for line in capture(["kscreenctl", "list-outputs", "--enabled", "--names"]).splitlines()
+        if line
+    ]
+
+
+def output_exists(name: str) -> bool:
+    return name in connected_outputs()
+
+
+def jq_tostring(value: object) -> str:
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def list_outputs() -> int:
+    rows: list[list[str]] = [["OUTPUT", "STATE", "MODE", "SCALE", "POSITION"]]
+    for output in output_json():
+        mode = "-"
+        raw_mode = output.get("mode")
+        if isinstance(raw_mode, dict):
+            resolution = raw_mode.get("resolution", {})
+            refresh = raw_mode.get("refreshRate")
+            if isinstance(resolution, dict) and refresh is not None:
+                width = resolution.get("width", 0)
+                height = resolution.get("height", 0)
+                mode = f"{width}x{height}@{math.floor(float(refresh) + 0.5)}"
+        position = output.get("position") or {}
+        rows.append([
+            str(output.get("name", "")),
+            "on" if output.get("enabled") else "off",
+            mode,
+            jq_tostring(output.get("scale", 1) or 1),
+            f"{position.get('x', 0)},{position.get('y', 0)}",
+        ])
+
+    widths = [max(len(row[index]) for row in rows) for index in range(len(rows[0]))]
+    for row in rows:
+        print("  ".join(cell.ljust(widths[index]) for index, cell in enumerate(row)).rstrip())
+    return 0
+
+
+def other_enabled(target: str) -> str:
+    for name in enabled_outputs():
+        if name != target:
+            return name
+    return ""
+
+
+def cmd_on() -> int:
+    return run(["kscreenctl", "on"])
+
+
+def cmd_off() -> int:
+    return run(["kscreenctl", "off"])
+
+
+def cmd_auto() -> int:
+    outputs = connected_outputs()
+    if not outputs:
+        error("no connected outputs")
         return 1
-    fi
-    if [ "${#outputs[@]}" -gt 1 ]; then
-        echo "monitors: ${#outputs[@]} outputs connected; not changing anything" >&2
+    if len(outputs) > 1:
+        error(f"{len(outputs)} outputs connected; not changing anything")
         return 0
-    fi
-    kscreenctl "${outputs[0]}" set-enabled true
-}
+    run(["kscreenctl", outputs[0], "set-enabled", "true"])
+    return 0
 
-cmd_only() {
-    local target=${1-}
-    local mode=${2-}
-    if [ -z "$target" ]; then
-        echo "monitors: only requires an output name" >&2
+
+def cmd_only(target: str, mode: str) -> int:
+    if not target:
+        error("only requires an output name")
         return 2
-    fi
-    output_exists "$target" || {
-        echo "monitors: unknown output: $target" >&2
+    if not output_exists(target):
+        error(f"unknown output: {target}")
         return 2
+
+    run(["kscreenctl", target, "set-enabled", "true"])
+    if mode:
+        run(["kscreenctl", target, "set-mode", mode])
+
+    for output in enabled_outputs():
+        if output == target:
+            continue
+        run(["kscreenctl", output, "set-enabled", "false"])
+    return 0
+
+
+def side_arg(side: str) -> str | None:
+    mapping = {
+        "left": "left-of",
+        "right": "right-of",
+        "top": "above",
+        "above": "above",
+        "bottom": "below",
+        "below": "below",
     }
+    if side not in mapping:
+        error(f"unknown side: {side} (use left, right, top, bottom)")
+        return None
+    return mapping[side]
 
-    kscreenctl "$target" set-enabled true
-    if [ -n "$mode" ]; then
-        kscreenctl "$target" set-mode "$mode"
-    fi
 
-    local output
-    while IFS= read -r output; do
-        [ "$output" = "$target" ] && continue
-        kscreenctl "$output" set-enabled false
-    done < <(enabled_outputs)
-}
-
-side_arg() {
-    case "$1" in
-        left) echo left-of ;;
-        right) echo right-of ;;
-        top | above) echo above ;;
-        bottom | below) echo below ;;
-        *)
-            echo "monitors: unknown side: $1 (use left, right, top, bottom)" >&2
-            return 2
-            ;;
-    esac
-}
-
-cmd_extend() {
-    local target=${1-}
-    local side=${2:-right}
-    local from=${3-}
-    if [ -z "$target" ]; then
-        echo "monitors: extend requires an output name" >&2
+def cmd_extend(target: str, side: str, source: str) -> int:
+    if not target:
+        error("extend requires an output name")
         return 2
-    fi
-    output_exists "$target" || {
-        echo "monitors: unknown output: $target" >&2
+    if not output_exists(target):
+        error(f"unknown output: {target}")
         return 2
-    }
-    if [ -z "$from" ]; then
-        from=$(other_enabled "$target")
-    fi
-    if [ -z "$from" ]; then
-        echo "monitors: no other enabled output to extend from" >&2
+    if not source:
+        source = other_enabled(target)
+    if not source:
+        error("no other enabled output to extend from")
         return 1
-    fi
-    local position
-    position=$(side_arg "$side") || return 2
-
-    kscreenctl "$target" set-enabled true
-    kscreenctl "$from" set-enabled true
-    kscreenctl "$target" set-replica-of none
-    kscreenctl "$target" "$position" "$from"
-}
-
-cmd_mirror() {
-    local target=${1-}
-    local from=${2-}
-    if [ -z "$target" ]; then
-        echo "monitors: mirror requires an output name" >&2
+    position = side_arg(side)
+    if position is None:
         return 2
-    fi
-    output_exists "$target" || {
-        echo "monitors: unknown output: $target" >&2
+
+    run(["kscreenctl", target, "set-enabled", "true"])
+    run(["kscreenctl", source, "set-enabled", "true"])
+    run(["kscreenctl", target, "set-replica-of", "none"])
+    run(["kscreenctl", target, position, source])
+    return 0
+
+
+def cmd_mirror(target: str, source: str) -> int:
+    if not target:
+        error("mirror requires an output name")
         return 2
-    }
-    if [ -z "$from" ]; then
-        from=$(other_enabled "$target")
-    fi
-    if [ -z "$from" ]; then
-        echo "monitors: no other enabled output to mirror from" >&2
+    if not output_exists(target):
+        error(f"unknown output: {target}")
+        return 2
+    if not source:
+        source = other_enabled(target)
+    if not source:
+        error("no other enabled output to mirror from")
         return 1
-    fi
 
-    kscreenctl "$from" set-enabled true
-    kscreenctl "$target" set-enabled true
-    kscreenctl "$target" set-replica-of "$from"
-}
+    run(["kscreenctl", source, "set-enabled", "true"])
+    run(["kscreenctl", target, "set-enabled", "true"])
+    run(["kscreenctl", target, "set-replica-of", source])
+    return 0
 
-cmd_primary() {
-    local target=${1-}
-    if [ -z "$target" ]; then
-        echo "monitors: primary requires an output name" >&2
+
+def cmd_primary(target: str) -> int:
+    if not target:
+        error("primary requires an output name")
         return 2
-    fi
-    output_exists "$target" || {
-        echo "monitors: unknown output: $target" >&2
+    if not output_exists(target):
+        error(f"unknown output: {target}")
         return 2
-    }
-    kscreenctl "$target" set-primary
-}
+    run(["kscreenctl", target, "set-primary"])
+    return 0
 
-cmd_cycle() {
-    local state_file=/tmp/monitor_mode.dat
-    local state=all
-    [ -f "$state_file" ] && state=$(cat "$state_file")
 
-    local internal external
-    internal=$(connected_outputs | grep -E '^(eDP|LVDS|DSI)' | head -n1 || true)
-    external=$(connected_outputs | grep -Ev '^(eDP|LVDS|DSI)' | head -n1 || true)
+def cmd_cycle() -> int:
+    state = "all"
+    if STATE_FILE.is_file():
+        state = STATE_FILE.read_text().strip() or "all"
 
-    if [ -z "$internal" ] || [ -z "$external" ]; then
-        echo "monitors: cycle needs one internal and one external output" >&2
+    connected = connected_outputs()
+    internal = next(
+        (name for name in connected if name.startswith(("eDP", "LVDS", "DSI"))), "",
+    )
+    external = next(
+        (name for name in connected if not name.startswith(("eDP", "LVDS", "DSI"))), "",
+    )
+    if not internal or not external:
+        error("cycle needs one internal and one external output")
         return 1
-    fi
 
-    case "$state" in
-        all)
-            state=EXTERNAL
-            cmd_only "$external"
-            ;;
-        EXTERNAL)
-            state=INTERNAL
-            cmd_only "$internal"
-            ;;
-        INTERNAL)
-            state=CLONES
-            cmd_mirror "$external" "$internal"
-            ;;
-        *)
-            state=all
-            cmd_extend "$external" right "$internal"
-            ;;
-    esac
-    printf '%s\n' "$state" >"$state_file"
-}
+    if state == "all":
+        state = "EXTERNAL"
+        cmd_only(external, "")
+    elif state == "EXTERNAL":
+        state = "INTERNAL"
+        cmd_only(internal, "")
+    elif state == "INTERNAL":
+        state = "CLONES"
+        cmd_mirror(external, internal)
+    else:
+        state = "all"
+        cmd_extend(external, "right", internal)
 
-main() {
-    if [ "${1-}" = -v ] || [ "${1-}" = --verbose ]; then
-        set -x
-        shift
-    fi
+    STATE_FILE.write_text(state + "\n")
+    return 0
 
-    need kscreenctl
-    need jq
 
-    case "${1-}" in
-        '') list_outputs ;;
-        -h | --help | help) usage ;;
-        on) cmd_on ;;
-        off) cmd_off ;;
-        auto | -a) cmd_auto ;;
-        only) shift; cmd_only "$@" ;;
-        extend) shift; cmd_extend "$@" ;;
-        mirror) shift; cmd_mirror "$@" ;;
-        primary) shift; cmd_primary "$@" ;;
-        cycle) cmd_cycle ;;
-        *)
-            echo "monitors: unknown command: $1" >&2
-            usage >&2
-            return 2
-            ;;
-    esac
-}
+def main(argv: list[str]) -> int:
+    global VERBOSE
 
-main "$@"
+    args = list(argv)
+    if args and args[0] in ("-v", "--verbose"):
+        VERBOSE = True
+        args.pop(0)
+
+    need("kscreenctl")
+
+    command = args[0] if args else ""
+    if command == "":
+        return list_outputs()
+    if command in ("-h", "--help", "help"):
+        sys.stdout.write(USAGE)
+        return 0
+    if command == "on":
+        return cmd_on()
+    if command == "off":
+        return cmd_off()
+    if command in ("auto", "-a"):
+        return cmd_auto()
+    if command == "only":
+        return cmd_only(args[1] if len(args) > 1 else "", args[2] if len(args) > 2 else "")
+    if command == "extend":
+        return cmd_extend(
+            args[1] if len(args) > 1 else "",
+            args[2] if len(args) > 2 else "right",
+            args[3] if len(args) > 3 else "",
+        )
+    if command == "mirror":
+        return cmd_mirror(args[1] if len(args) > 1 else "", args[2] if len(args) > 2 else "")
+    if command == "primary":
+        return cmd_primary(args[1] if len(args) > 1 else "")
+    if command == "cycle":
+        return cmd_cycle()
+
+    error(f"unknown command: {command}")
+    sys.stderr.write(USAGE)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
