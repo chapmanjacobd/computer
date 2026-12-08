@@ -428,7 +428,27 @@ def rollback(path: Path) -> int:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        description="Suggest (and optionally apply) generic network tuning.",
+        description=(
+            "Suggest (and optionally apply) generic network tuning:\n"
+            "  - net.core.netdev_max_backlog / netdev_budget / netdev_budget_usecs\n"
+            "  - net.core.dev_weight\n"
+            "  - net.ipv4.tcp_congestion_control=bbr when available\n"
+            "  - NIC IRQ affinity to the least-busy CPU"
+        ),
+        epilog=(
+            "--apply and --rollback re-exec with sudo automatically when possible.\n"
+            "\n"
+            "Environment:\n"
+            "  NETDIAG_STATE     Manifest directory (default: /var/lib/netdiag)\n"
+            "\n"
+            "Examples:\n"
+            "  sudo net-tune.py\n"
+            "  sudo net-tune.py --apply\n"
+            "  sudo net-tune.py --apply --persist\n"
+            "  sudo net-tune.py --rollback /var/lib/netdiag/tune-host-20261203T170000Z.json"
+            "/var/lib/netdiag/tune-host-20261203T170000Z.json"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--iface", help="interface to tune (default: default-route device)")
     parser.add_argument("--cpu", help="target CPU for the NIC IRQ (default: least busy)")

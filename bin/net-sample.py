@@ -225,7 +225,21 @@ def utc_name() -> str:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        description="Sample latency, loss and interface counters over a fixed duration.",
+        description=(
+            "Sample latency, loss and interface counters over a fixed duration.\n"
+            "Output is analyzable with net-report.py."
+        ),
+        epilog=(
+            "Environment:\n"
+            "  NETDIAG_HOME      Base directory for outputs\n"
+            "                    (default: ~/.local/state/netdiag)\n"
+            "\n"
+            "Examples:\n"
+            "  net-sample.py --duration 600 --interval 1\n"
+            "  net-sample.py --duration 300 "
+            "--targets gateway=auto,wan=1.1.1.1,peer=100.64.0.7"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--iface", help="interface to sample (default: default-route device)")
     parser.add_argument("--duration", default="300", metavar="SEC",

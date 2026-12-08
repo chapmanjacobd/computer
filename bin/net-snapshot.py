@@ -475,7 +475,21 @@ def raw_commands(iface: str, pci: str) -> list[tuple[str, list[str]]]:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        description="Collect a read-only snapshot of network state into a directory.",
+        description=(
+            "Collect a read-only snapshot of network state into a directory.\n"
+            "Sudo is tried automatically for privileged sections; if it is\n"
+            "unavailable or declined, the snapshot still runs without them."
+        ),
+        epilog=(
+            "Environment:\n"
+            "  NETDIAG_HOME    Base directory for outputs\n"
+            "                  (default: ~/.local/state/netdiag)\n"
+            "\n"
+            "Output:\n"
+            "  metrics.json, metrics.env, summary.txt, meta.txt and raw command output.\n"
+            "  metrics.env is bash-sourceable; metrics.json is for net-report.py."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--iface", help="interface to inspect (default: default-route device)")
     parser.add_argument("--out", type=Path, help="output directory")

@@ -138,7 +138,20 @@ def curl_throughput(output_dir: Path) -> tuple[int, float]:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        description="Measure throughput plus latency and interface counters under load.",
+        description=(
+            "Measure throughput plus latency and interface counters under load.\n"
+            "Traffic comes from iperf3 or curl; net-sample.py records the time series."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  net-loadtest.py --iperf3-host 100.64.0.7 --duration 20\n"
+            "  net-loadtest.py --url https://example.net/100MB.bin --streams 4\n"
+            "\n"
+            "Note:\n"
+            "  Use a large file or an endpoint that will not rate-limit you.\n"
+            "  Throughput is computed from bytes actually received during the load window."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--iface", help="interface to sample (default: default-route device)")
     parser.add_argument("--iperf3-host", help="run iperf3 -c HOST")
