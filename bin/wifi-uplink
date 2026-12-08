@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# wifi-uplink: restore a machine's Wi-Fi STA uplink after it came up AP-only
+# (NetworkManager "no secrets" / failed re-association). Run it ON that machine:
+#
+#   wifi-ap ssh sudo ~/bin/wifi-uplink
+#   wifi-ap ssh sudo ~/bin/wifi-uplink --list
+#
+# It lists wireless connection profiles, lets you fzf-pick one (when
+# interactive), activates it, and retries once after fixing a profile whose PSK
+# is agent-owned ("no secrets: No agents were available").
+set -u
+
+# Local selector so this file stays standalone when copied to the target.
+pick_one() {
+    local prompt="${1:-pick}"
+    local -a items=()
+    local line
+    while IFS= read -r line; do
+        items+=("$line")
+    done
+    if [ ${#items[@]} -eq 0 ]; then
+        return 1
+    fi
+    if [ "${WIFI_PICK:-1}" != "0" ] && command -v fzf >/dev/null 2>&1 && [ -t 1 ]; then
+        printf '%s\n' "${items[@]}" \
+            | fzf --reverse --height=40% --no-multi --prompt="$prompt "
+        return $?
+    fi
+    if [ ${#items[@]} -eq 1 ]; then
+        printf '%s\n' "${items[0]}"
+        return 0
+    fi
+    if [ -r /dev/tty ] && [ -t 1 ]; then
+        local i choice
+        for i in "${!items[@]}"; do
+            printf '%3d) %s\n' "$((i + 1))" "${items[$i]}" >&2
+        done
+        printf 'Choose 1-%d: ' "${#items[@]}" >&2
+        read -r choice < /dev/tty || return 1
+        if [ "$choice" -ge 1 ] 2>/dev/null && [ "$choice" -le ${#items[@]} ]; then
+            printf '%s\n' "${items[$((choice - 1))]}"
+            return 0
+        fi
+        return 1
+    fi
+    printf '%s\n' "${items[0]}"
+}
+
+if [ "$(id -u)" = 0 ]; then
+    SUDO=()
+else
+    SUDO=(sudo -n)
+fi
+run() { "${SUDO[@]}" "$@"; }
+
+wifi_profiles() {
+    run nmcli -t -f NAME,TYPE,ACTIVE connection show \
+        | awk -F: '$2 == "802-11-wireless" { print $1 "\t" ($3 == "yes" ? "active" : "-") }'
+}
+
+device_for() {
+    local name=$1 dev
+    dev=$(run nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null \
+        | awk -F: -v n="$name" '$1 == n { print $2; exit }')
+    if [ -z "$dev" ]; then
+        dev=$(run nmcli -t -f DEVICE,TYPE device status | awk -F: '$2 == "wifi" { print $1; exit }')
+    fi
+    printf '%s\n' "$dev"
+}
+
+activate() {
+    local name=$1 out dev psk
+    if ! out=$(run nmcli connection up "$name" 2>&1); then
+        if grep -qi 'no secrets' <<< "$out"; then
+            psk=$(run nmcli -s -g 802-11-wireless-security.psk connection show "$name" 2>/dev/null || true)
+            if [ -n "$psk" ]; then
+                run nmcli connection modify "$name" wifi-sec.psk "$psk" wifi-sec.psk-flags 0
+                if ! out=$(run nmcli connection up "$name" 2>&1); then
+                    echo "$name: $out" >&2
+                    return 1
+                fi
+            else
+                echo "$name: no stored passphrase; run 'nmcli --ask connection up \"$name\"'" >&2
+                return 1
+            fi
+        else
+            echo "$name: $out" >&2
+            return 1
+        fi
+    fi
+    dev=$(device_for "$name")
+    sleep 2
+    echo "restored: $name"
+    if [ -n "$dev" ]; then
+        run ip -brief -4 addr show "$dev" || true
+    fi
+    return 0
+}
+
+mapfile -t PROFILES < <(wifi_profiles)
+
+if [ "${1:-}" = "--list" ]; then
+    printf 'NAME\tSTATE\n'
+    printf '%s\n' "${PROFILES[@]}"
+    exit 0
+fi
+
+if [ ${#PROFILES[@]} -eq 0 ]; then
+    echo "no wireless connection profiles found" >&2
+    exit 1
+fi
+
+if [ ${#PROFILES[@]} -eq 1 ]; then
+    CHOSEN=${PROFILES[0]%%$'\t'*}
+else
+    line=$(printf '%s\n' "${PROFILES[@]}" | pick_one "uplink profile") || line=""
+    [ -n "${line:-}" ] || { echo "no profile selected" >&2; exit 1; }
+    CHOSEN=${line%%$'\t'*}
+fi
+
+if activate "$CHOSEN"; then
+    exit 0
+fi
+
+# Fallback: try the remaining profiles in order (useful over a non-tty SSH).
+for line in "${PROFILES[@]}"; do
+    name=${line%%$'\t'*}
+    [ "$name" = "$CHOSEN" ] && continue
+    if activate "$name"; then
+        exit 0
+    fi
+done
+
+echo "no uplink profile could be activated" >&2
+exit 1

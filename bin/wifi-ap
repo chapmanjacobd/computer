@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# wifi-ap: join a Wi-Fi access point without disturbing the existing default
+# route, then reach whatever is behind it. Built for the case where a box's
+# own AP is up but its uplink (and LAN address) is down.
+#
+# Subcommands:
+#   find                   scan; fzf-pick one AP and print its BSSID
+#   connect                join an AP (fzf-picks SSID/BSSID when needed)
+#   wait                   wait for the AP gateway's SSH port
+#   status                 show interface/address and gateway reachability
+#   ssh [args...]          ssh to the AP gateway
+#   disconnect [--forget]  disconnect; optionally delete the profile
+#
+# Environment:
+#   WIFI_AP_SSID      filter/select an SSID   (default: pick from all APs)
+#   WIFI_AP_PSK       passphrase              (default: open network)
+#   WIFI_AP_BSSID     pin a radio, skips pick (default: ask/choose)
+#   WIFI_AP_IFACE     wireless interface      (default: first wifi device)
+#   WIFI_AP_GATEWAY   address behind the AP   (default 10.10.10.10)
+#   WIFI_AP_PROFILE   NetworkManager name     (default wifi-ap)
+#   WIFI_AP_CLIENT_IP static client address   (default: DHCP)
+#   WIFI_AP_USER      ssh user                (default $USER)
+#   WIFI_PICK=0       never prompt; take first scan result
+set -euo pipefail
+
+SELF_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=wifi-ap-pick.sh
+. "$SELF_DIR/wifi-ap-pick.sh"
+
+SSID=${WIFI_AP_SSID:-}
+PSK=${WIFI_AP_PSK:-}
+BSSID=${WIFI_AP_BSSID:-}
+GATEWAY=${WIFI_AP_GATEWAY:-10.10.10.10}
+PROFILE=${WIFI_AP_PROFILE:-wifi-ap}
+CLIENT_IP=${WIFI_AP_CLIENT_IP:-}
+AP_USER=${WIFI_AP_USER:-${USER:-root}}
+
+die() { echo "wifi-ap: $*" >&2; exit 1; }
+sudo_() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+
+wifi_iface() {
+    if [ -n "${WIFI_AP_IFACE:-}" ]; then
+        printf '%s\n' "$WIFI_AP_IFACE"
+        return
+    fi
+    nmcli -t -f DEVICE,TYPE device status | awk -F: '$2 == "wifi" { print $1; exit }'
+}
+
+port_open() { nc -z -w2 "$1" "$2" 2>/dev/null; }
+
+# One line per BSS: BSSID <TAB> signal <TAB> security <TAB> SSID
+scan_aps() {
+    local iface=$1
+    sudo_ ip link set "$iface" up
+    if command -v iw >/dev/null 2>&1; then
+        sudo_ iw dev "$iface" scan 2>/dev/null | awk -v want="$SSID" '
+            function flush() {
+                if (bssid != "" && (want == "" || ssid == want)) {
+                    printf "%s\t%s\t%s\t%s\n", bssid, sig, sec, (ssid == "" ? "<hidden>" : ssid)
+                }
+            }
+            /^BSS / {
+                flush()
+                bssid = $2; sub(/\(on.*/, "", bssid)
+                sig = "?"; sec = "open"; ssid = ""
+            }
+            /^\tsignal: / { sig = $2 }
+            /^\tRSN:/ { sec = "wpa2/3" }
+            /^\tWPA:/ { if (sec == "open") sec = "wpa" }
+            /^\tSSID: / { s = $0; sub(/^\tSSID: /, "", s); ssid = s }
+            END { flush() }
+        '
+    else
+        # nmcli fallback: multiline keeps BSSID colons unambiguous.
+        sudo_ nmcli -m multiline -f BSSID,SIGNAL,SECURITY,SSID device wifi list ifname "$iface" 2>/dev/null \
+            | awk -v want="$SSID" '
+                function flush() {
+                    if (have && (want == "" || ssid == want)) {
+                        s = (sig == "" ? "?" : sig " dBm")
+                        if (sec == "" || sec == "--") sec = "open"
+                        printf "%s\t%s\t%s\t%s\n", bssid, s, sec, (ssid == "" ? "<hidden>" : ssid)
+                    }
+                }
+                /^BSSID:/ { flush(); bssid = substr($0, 7); sig = ""; sec = ""; ssid = ""; have = 1; next }
+                /^SIGNAL:/ { sig = substr($0, 8) }
+                /^SECURITY:/ { sec = substr($0, 10) }
+                /^SSID:/ { ssid = substr($0, 6) }
+                END { flush() }
+            '
+    fi
+}
+
+pick_ap() {
+    local iface=$1 matches line bssid ssid sec
+    if [ -n "$BSSID" ]; then
+        [ -n "$SSID" ] || die "WIFI_AP_BSSID needs WIFI_AP_SSID"
+        printf '%s\t%s\n' "$BSSID" "$SSID"
+        return
+    fi
+    matches=$(scan_aps "$iface")
+    [ -n "$matches" ] || die "scan found no APs"
+    line=$(printf '%s\n' "$matches" | pick_one "AP to join") || die "no AP selected"
+    bssid=$(printf '%s' "$line" | cut -f1)
+    sec=$(printf '%s' "$line" | cut -f3)
+    ssid=$(printf '%s' "$line" | cut -f4)
+    if [ "$ssid" = "<hidden>" ]; then
+        [ -n "$SSID" ] || die "hidden AP selected; set WIFI_AP_SSID"
+        ssid=$SSID
+    fi
+    if [ "$sec" != "open" ] && [ -z "$PSK" ]; then
+        die "'$ssid' is $sec; set WIFI_AP_PSK"
+    fi
+    printf '%s\t%s\n' "$bssid" "$ssid"
+}
+
+cmd_find() {
+    local iface matches line
+    iface=$(wifi_iface)
+    [ -n "$iface" ] || die "no wifi interface found"
+    matches=$(scan_aps "$iface")
+    [ -n "$matches" ] || die "scan found no APs"
+    printf 'BSSID\tSIGNAL\tSECURITY\tSSID\n%s\n' "$matches"
+    if [ "${WIFI_PICK:-1}" != "0" ] && [ -t 1 ]; then
+        line=$(printf '%s\n' "$matches" | pick_one "AP") || line=""
+        if [ -n "$line" ]; then
+            echo "selected: $(printf '%s' "$line" | cut -f1) $(printf '%s' "$line" | cut -f4)" >&2
+            echo "  export WIFI_AP_BSSID=$(printf '%s' "$line" | cut -f1)" >&2
+        fi
+    fi
+}
+
+cmd_connect() {
+    local iface picked bssid ssid sec ip_args bssid_args i ip=""
+    iface=$(wifi_iface)
+    [ -n "$iface" ] || die "no wifi interface found"
+
+    picked=$(pick_ap "$iface")
+    bssid=$(printf '%s' "$picked" | cut -f1)
+    ssid=$(printf '%s' "$picked" | cut -f2)
+    echo "joining '$ssid' at $bssid on $iface" >&2
+
+    if ! nmcli connection show "$PROFILE" >/dev/null 2>&1; then
+        sudo_ nmcli connection add type wifi con-name "$PROFILE" \
+            ifname "$iface" ssid "$ssid" >/dev/null
+    fi
+
+    if [ -n "$PSK" ]; then
+        sec=(wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK")
+    else
+        sec=(wifi-sec.key-mgmt none)
+    fi
+    if [ -n "$CLIENT_IP" ]; then
+        ip_args=(ipv4.method manual ipv4.addresses "$CLIENT_IP")
+    else
+        ip_args=(ipv4.method auto)
+    fi
+    bssid_args=(802-11-wireless.bssid "$bssid")
+
+    # never-default keeps the wired default route (and internet) intact.
+    # autoconnect-retries -1 keeps trying while the far side reboots.
+    sudo_ nmcli connection modify "$PROFILE" \
+        connection.interface-name "$iface" \
+        connection.autoconnect yes \
+        connection.autoconnect-retries -1 \
+        ipv4.never-default yes \
+        ipv6.never-default yes \
+        802-11-wireless.ssid "$ssid" \
+        "${bssid_args[@]}" "${sec[@]}" "${ip_args[@]}" >/dev/null
+
+    sudo_ nmcli connection up "$PROFILE" >/dev/null
+
+    for i in $(seq 1 30); do
+        ip=$(nmcli -g IP4.ADDRESS device show "$iface" | head -n1 | cut -d/ -f1)
+        [ -n "$ip" ] && break
+        sleep 1
+    done
+    [ -n "$ip" ] || die "connected, but $iface got no IPv4 address"
+    echo "client address: $ip on $iface (default route untouched)"
+    cmd_wait
+}
+
+cmd_wait() {
+    local i
+    for i in $(seq 1 30); do
+        if port_open "$GATEWAY" 22; then
+            echo "gateway reachable: ssh $AP_USER@$GATEWAY"
+            return 0
+        fi
+        sleep 2
+    done
+    die "$GATEWAY:22 did not answer (AP up, far side still booting?)"
+}
+
+cmd_status() {
+    local iface
+    iface=$(wifi_iface)
+    echo "interface: ${iface:-none}"
+    if [ -n "$iface" ]; then
+        nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS \
+            device show "$iface" 2>/dev/null || true
+    fi
+    echo "gateway:   $GATEWAY"
+    if port_open "$GATEWAY" 22; then
+        echo "ssh:       reachable"
+    else
+        echo "ssh:       unreachable"
+    fi
+}
+
+cmd_ssh() {
+    exec ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
+        "$AP_USER@$GATEWAY" "$@"
+}
+
+cmd_disconnect() {
+    sudo_ nmcli connection down "$PROFILE" >/dev/null 2>&1 || true
+    echo "disconnected $PROFILE"
+    if [ "${1:-}" = "--forget" ]; then
+        sudo_ nmcli connection delete "$PROFILE" >/dev/null 2>&1 || true
+        echo "deleted profile $PROFILE"
+    fi
+}
+
+case "${1:-}" in
+    find)            cmd_find ;;
+    connect|up)      cmd_connect ;;
+    wait)            cmd_wait ;;
+    status)          cmd_status ;;
+    ssh)             shift; cmd_ssh "$@" ;;
+    disconnect|down) shift; cmd_disconnect "$@" ;;
+    *)
+        cat >&2 <<EOF
+usage: $0 {find|connect|wait|status|ssh|disconnect}
+  see the header of this script for environment variables
+EOF
+        exit 2
+        ;;
+esac

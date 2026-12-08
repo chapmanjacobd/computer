@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# ssh-reach: run a command over whichever address of a host answers: mDNS name,
+# LAN address, or the gateway behind its own AP. Useful after reboots, when the
+# host sometimes comes up AP-only.
+#
+#   ssh-reach uptime
+#   ssh-reach --ap uptime                       # join the AP first if needed
+#   REACH_HOSTS="host.local 10.10.10.10" ssh-reach ...
+#
+# Environment:
+#   REACH_USER   ssh user (default $USER)
+#   REACH_HOSTS  space-separated candidates
+#                (default "box.local ${WIFI_AP_GATEWAY:-10.10.10.10}")
+#   WIFI_AP_USER ssh user used by the wifi-ap helper (default $USER)
+#   WIFI_PICK=0  take the first reachable host without prompting
+set -u
+
+SELF_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=wifi-ap-pick.sh
+. "$SELF_DIR/wifi-ap-pick.sh"
+
+USER_=${REACH_USER:-${USER:-root}}
+read -r -a HOSTS <<< "${REACH_HOSTS:-box.local ${WIFI_AP_GATEWAY:-10.10.10.10}}"
+
+AUTO_AP=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --ap) AUTO_AP=1; shift ;;
+        --) shift; break ;;
+        *) break ;;
+    esac
+done
+
+reachable_hosts() {
+    local h
+    REACHABLE=()
+    for h in "${HOSTS[@]}"; do
+        if ssh -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=accept-new \
+            "$USER_@$h" true 2>/dev/null; then
+            REACHABLE+=("$h")
+        fi
+    done
+}
+
+reachable_hosts
+
+if [ ${#REACHABLE[@]} -eq 0 ] && [ "$AUTO_AP" = 1 ] && [ -x "$SELF_DIR/wifi-ap" ]; then
+    echo "ssh-reach: no host reachable, connecting to its AP..." >&2
+    "$SELF_DIR/wifi-ap" connect >&2 || exit 1
+    reachable_hosts
+fi
+
+if [ ${#REACHABLE[@]} -eq 0 ]; then
+    echo "ssh-reach: no reachable host among: ${HOSTS[*]}" >&2
+    echo "hint: run 'wifi-ap connect' (or pass --ap), then retry" >&2
+    exit 1
+fi
+
+if [ ${#REACHABLE[@]} -eq 1 ]; then
+    HOST=${REACHABLE[0]}
+else
+    HOST=$(printf '%s\n' "${REACHABLE[@]}" | pick_one "host") || HOST=""
+fi
+
+[ -n "${HOST:-}" ] || exit 1
+echo "ssh-reach: using $HOST" >&2
+exec ssh -o ServerAliveInterval=10 -o StrictHostKeyChecking=accept-new \
+    "$USER_@$HOST" "$@"
