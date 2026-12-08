@@ -1,238 +1,1217 @@
-#!/usr/bin/env bash
-# wifi-ap: join a Wi-Fi access point without disturbing the existing default
-# route, then reach whatever is behind it. Built for the case where a box's
-# own AP is up but its uplink (and LAN address) is down.
-#
-# Subcommands:
-#   find                   scan; fzf-pick one AP and print its BSSID
-#   connect                join an AP (fzf-picks SSID/BSSID when needed)
-#   wait                   wait for the AP gateway's SSH port
-#   status                 show interface/address and gateway reachability
-#   ssh [args...]          ssh to the AP gateway
-#   disconnect [--forget]  disconnect; optionally delete the profile
-#
-# Environment:
-#   WIFI_AP_SSID      filter/select an SSID   (default: pick from all APs)
-#   WIFI_AP_PSK       passphrase              (default: open network)
-#   WIFI_AP_BSSID     pin a radio, skips pick (default: ask/choose)
-#   WIFI_AP_IFACE     wireless interface      (default: first wifi device)
-#   WIFI_AP_GATEWAY   address behind the AP   (default 10.10.10.10)
-#   WIFI_AP_PROFILE   NetworkManager name     (default wifi-ap)
-#   WIFI_AP_CLIENT_IP static client address   (default: DHCP)
-#   WIFI_AP_USER      ssh user                (default $USER)
-#   WIFI_PICK=0       never prompt; take first scan result
-set -euo pipefail
+#!/usr/bin/env python3
+"""wifi-ap -- join a Wi-Fi access point without changing the default route.
 
-SELF_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=wifi-ap-pick.sh
-. "$SELF_DIR/wifi-ap-pick.sh"
+The tool is built for the case where a box's own access point is up but its
+uplink (and LAN address) is down.  It joins the AP on a separate wireless
+interface, leaves the wired default route in place, and then helps you reach
+whatever is behind the AP.
 
-SSID=${WIFI_AP_SSID:-}
-PSK=${WIFI_AP_PSK:-}
-BSSID=${WIFI_AP_BSSID:-}
-GATEWAY=${WIFI_AP_GATEWAY:-10.10.10.10}
-PROFILE=${WIFI_AP_PROFILE:-wifi-ap}
-CLIENT_IP=${WIFI_AP_CLIENT_IP:-}
-AP_USER=${WIFI_AP_USER:-${USER:-root}}
+Run ``wifi-ap --help`` for examples and environment variables.
+"""
 
-die() { echo "wifi-ap: $*" >&2; exit 1; }
-sudo_() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+from __future__ import annotations
 
-wifi_iface() {
-    if [ -n "${WIFI_AP_IFACE:-}" ]; then
-        printf '%s\n' "$WIFI_AP_IFACE"
-        return
-    fi
-    nmcli -t -f DEVICE,TYPE device status | awk -F: '$2 == "wifi" { print $1; exit }'
-}
+import argparse
+import contextlib
+import getpass
+import itertools
+import logging
+import math
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 
-port_open() { nc -z -w2 "$1" "$2" 2>/dev/null; }
+VERSION = "2.0"
+DEFAULT_GATEWAY = "10.10.10.10"
+DEFAULT_PROFILE = "wifi-ap"
 
-# One line per BSS: BSSID <TAB> signal <TAB> security <TAB> SSID
-scan_aps() {
-    local iface=$1
-    sudo_ ip link set "$iface" up
-    if command -v iw >/dev/null 2>&1; then
-        sudo_ iw dev "$iface" scan 2>/dev/null | awk -v want="$SSID" '
-            function flush() {
-                if (bssid != "" && (want == "" || ssid == want)) {
-                    printf "%s\t%s\t%s\t%s\n", bssid, sig, sec, (ssid == "" ? "<hidden>" : ssid)
-                }
-            }
-            /^BSS / {
-                flush()
-                bssid = $2; sub(/\(on.*/, "", bssid)
-                sig = "?"; sec = "open"; ssid = ""
-            }
-            /^\tsignal: / { sig = $2 }
-            /^\tRSN:/ { sec = "wpa2/3" }
-            /^\tWPA:/ { if (sec == "open") sec = "wpa" }
-            /^\tSSID: / { s = $0; sub(/^\tSSID: /, "", s); ssid = s }
-            END { flush() }
-        '
-    else
-        # nmcli fallback: multiline keeps BSSID colons unambiguous.
-        sudo_ nmcli -m multiline -f BSSID,SIGNAL,SECURITY,SSID device wifi list ifname "$iface" 2>/dev/null \
-            | awk -v want="$SSID" '
-                function flush() {
-                    if (have && (want == "" || ssid == want)) {
-                        s = (sig == "" ? "?" : sig " dBm")
-                        if (sec == "" || sec == "--") sec = "open"
-                        printf "%s\t%s\t%s\t%s\n", bssid, s, sec, (ssid == "" ? "<hidden>" : ssid)
-                    }
-                }
-                /^BSSID:/ { flush(); bssid = substr($0, 7); sig = ""; sec = ""; ssid = ""; have = 1; next }
-                /^SIGNAL:/ { sig = substr($0, 8) }
-                /^SECURITY:/ { sec = substr($0, 10) }
-                /^SSID:/ { ssid = substr($0, 6) }
-                END { flush() }
-            '
-    fi
-}
+RESET = "\033[0m"
+DIM = "2"
+RED = "31"
+GREEN = "32"
+YELLOW = "33"
 
-pick_ap() {
-    local iface=$1 matches line bssid ssid sec
-    if [ -n "$BSSID" ]; then
-        [ -n "$SSID" ] || die "WIFI_AP_BSSID needs WIFI_AP_SSID"
-        printf '%s\t%s\n' "$BSSID" "$SSID"
-        return
-    fi
-    matches=$(scan_aps "$iface")
-    [ -n "$matches" ] || die "scan found no APs"
-    line=$(printf '%s\n' "$matches" | pick_one "AP to join") || die "no AP selected"
-    bssid=$(printf '%s' "$line" | cut -f1)
-    sec=$(printf '%s' "$line" | cut -f3)
-    ssid=$(printf '%s' "$line" | cut -f4)
-    if [ "$ssid" = "<hidden>" ]; then
-        [ -n "$SSID" ] || die "hidden AP selected; set WIFI_AP_SSID"
-        ssid=$SSID
-    fi
-    if [ "$sec" != "open" ] && [ -z "$PSK" ]; then
-        die "'$ssid' is $sec; set WIFI_AP_PSK"
-    fi
-    printf '%s\t%s\n' "$bssid" "$ssid"
-}
+SECRET_KEYS = {"wifi-sec.psk", "wifi-sec.wep-key0"}
 
-cmd_find() {
-    local iface matches line
-    iface=$(wifi_iface)
-    [ -n "$iface" ] || die "no wifi interface found"
-    matches=$(scan_aps "$iface")
-    [ -n "$matches" ] || die "scan found no APs"
-    printf 'BSSID\tSIGNAL\tSECURITY\tSSID\n%s\n' "$matches"
-    if [ "${WIFI_PICK:-1}" != "0" ] && [ -t 1 ]; then
-        line=$(printf '%s\n' "$matches" | pick_one "AP") || line=""
-        if [ -n "$line" ]; then
-            echo "selected: $(printf '%s' "$line" | cut -f1) $(printf '%s' "$line" | cut -f4)" >&2
-            echo "  export WIFI_AP_BSSID=$(printf '%s' "$line" | cut -f1)" >&2
-        fi
-    fi
-}
+log = logging.getLogger("wifi-ap")
 
-cmd_connect() {
-    local iface picked bssid ssid sec ip_args bssid_args i ip=""
-    iface=$(wifi_iface)
-    [ -n "$iface" ] || die "no wifi interface found"
 
-    picked=$(pick_ap "$iface")
-    bssid=$(printf '%s' "$picked" | cut -f1)
-    ssid=$(printf '%s' "$picked" | cut -f2)
-    echo "joining '$ssid' at $bssid on $iface" >&2
+class WifiError(Exception):
+    """An expected failure that should be shown without a traceback."""
 
-    if ! nmcli connection show "$PROFILE" >/dev/null 2>&1; then
-        sudo_ nmcli connection add type wifi con-name "$PROFILE" \
-            ifname "$iface" ssid "$ssid" >/dev/null
-    fi
 
-    if [ -n "$PSK" ]; then
-        sec=(wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK")
-    else
-        sec=(wifi-sec.key-mgmt none)
-    fi
-    if [ -n "$CLIENT_IP" ]; then
-        ip_args=(ipv4.method manual ipv4.addresses "$CLIENT_IP")
-    else
-        ip_args=(ipv4.method auto)
-    fi
-    bssid_args=(802-11-wireless.bssid "$bssid")
+@dataclass(frozen=True)
+class AccessPoint:
+    """One BSSID found during a scan."""
 
-    # never-default keeps the wired default route (and internet) intact.
-    # autoconnect-retries -1 keeps trying while the far side reboots.
-    sudo_ nmcli connection modify "$PROFILE" \
-        connection.interface-name "$iface" \
-        connection.autoconnect yes \
-        connection.autoconnect-retries -1 \
-        ipv4.never-default yes \
-        ipv6.never-default yes \
-        802-11-wireless.ssid "$ssid" \
-        "${bssid_args[@]}" "${sec[@]}" "${ip_args[@]}" >/dev/null
+    ssid: str
+    bssid: str
+    signal: int | None
+    security: str
 
-    sudo_ nmcli connection up "$PROFILE" >/dev/null
+    @property
+    def hidden(self) -> bool:
+        return not self.ssid
 
-    for i in $(seq 1 30); do
-        ip=$(nmcli -g IP4.ADDRESS device show "$iface" | head -n1 | cut -d/ -f1)
-        [ -n "$ip" ] && break
-        sleep 1
-    done
-    [ -n "$ip" ] || die "connected, but $iface got no IPv4 address"
-    echo "client address: $ip on $iface (default route untouched)"
-    cmd_wait
-}
+    @property
+    def label(self) -> str:
+        return self.ssid or "<hidden>"
 
-cmd_wait() {
-    local i
-    for i in $(seq 1 30); do
-        if port_open "$GATEWAY" 22; then
-            echo "gateway reachable: ssh $AP_USER@$GATEWAY"
-            return 0
-        fi
-        sleep 2
-    done
-    die "$GATEWAY:22 did not answer (AP up, far side still booting?)"
-}
+    @property
+    def secured(self) -> bool:
+        return self.security.lower() != "open"
 
-cmd_status() {
-    local iface
-    iface=$(wifi_iface)
-    echo "interface: ${iface:-none}"
-    if [ -n "$iface" ]; then
-        nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS \
-            device show "$iface" 2>/dev/null || true
-    fi
-    echo "gateway:   $GATEWAY"
-    if port_open "$GATEWAY" 22; then
-        echo "ssh:       reachable"
-    else
-        echo "ssh:       unreachable"
-    fi
-}
 
-cmd_ssh() {
-    exec ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
-        "$AP_USER@$GATEWAY" "$@"
-}
+@dataclass(frozen=True)
+class Config:
+    """Runtime configuration, normally filled from ``WIFI_AP_*`` variables."""
 
-cmd_disconnect() {
-    sudo_ nmcli connection down "$PROFILE" >/dev/null 2>&1 || true
-    echo "disconnected $PROFILE"
-    if [ "${1:-}" = "--forget" ]; then
-        sudo_ nmcli connection delete "$PROFILE" >/dev/null 2>&1 || true
-        echo "deleted profile $PROFILE"
-    fi
-}
+    ssid: str = ""
+    psk: str = ""
+    bssid: str = ""
+    iface: str = ""
+    gateway: str = DEFAULT_GATEWAY
+    port: int = 22
+    profile: str = DEFAULT_PROFILE
+    client_ip: str = ""
+    user: str = "root"
+    wait_secs: int = 60
+    pick: bool = True
 
-case "${1:-}" in
-    find)            cmd_find ;;
-    connect|up)      cmd_connect ;;
-    wait)            cmd_wait ;;
-    status)          cmd_status ;;
-    ssh)             shift; cmd_ssh "$@" ;;
-    disconnect|down) shift; cmd_disconnect "$@" ;;
-    *)
-        cat >&2 <<EOF
-usage: $0 {find|connect|wait|status|ssh|disconnect}
-  see the header of this script for environment variables
-EOF
-        exit 2
-        ;;
-esac
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> Config:
+        env = os.environ if environ is None else environ
+        port = _env_int(env, "WIFI_AP_PORT", 22, minimum=1)
+        if port > 65535:
+            raise WifiError(f"WIFI_AP_PORT must be between 1 and 65535, got {port}")
+        return cls(
+            ssid=env.get("WIFI_AP_SSID", ""),
+            psk=env.get("WIFI_AP_PSK", ""),
+            bssid=env.get("WIFI_AP_BSSID", ""),
+            iface=env.get("WIFI_AP_IFACE", ""),
+            gateway=env.get("WIFI_AP_GATEWAY") or DEFAULT_GATEWAY,
+            port=port,
+            profile=env.get("WIFI_AP_PROFILE") or DEFAULT_PROFILE,
+            client_ip=env.get("WIFI_AP_CLIENT_IP", ""),
+            user=env.get("WIFI_AP_USER") or env.get("USER") or "root",
+            wait_secs=_env_int(env, "WIFI_AP_WAIT_SECS", 60, minimum=0),
+            pick=env.get("WIFI_PICK", "1").strip() != "0",
+        )
+
+
+def _env_int(env: Mapping[str, str], name: str, default: int, *, minimum: int) -> int:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw, 10)
+    except ValueError:
+        raise WifiError(f"{name} must be an integer, got {raw!r}") from None
+    if value < minimum:
+        raise WifiError(f"{name} must be >= {minimum}, got {value}")
+    return value
+
+
+# ---------------------------------------------------------------------------
+# Scan parsing
+
+
+def _iw_security(
+    *,
+    has_rsn: bool,
+    has_wpa: bool,
+    has_wep: bool,
+    privacy: bool,
+    auth_suites: str,
+) -> str:
+    suites = auth_suites.upper()
+    if "SAE" in suites:
+        if "PSK" in suites or "EAP" in suites:
+            return "WPA2/WPA3"
+        return "WPA3"
+    if has_rsn:
+        return "WPA2"
+    if has_wpa:
+        return "WPA"
+    if has_wep or privacy:
+        return "WEP"
+    return "open"
+
+
+@dataclass
+class _IwBss:
+    """Mutable state while reading one BSS block from ``iw`` output."""
+
+    bssid: str
+    ssid: str = ""
+    signal: int | None = None
+    has_rsn: bool = False
+    has_wpa: bool = False
+    has_wep: bool = False
+    privacy: bool = False
+    auth: str = ""
+
+
+def parse_iw_scan(text: str) -> list[AccessPoint]:
+    """Parse ``iw dev IFACE scan`` output into access points."""
+    aps: list[AccessPoint] = []
+    state: _IwBss | None = None
+
+    def flush() -> None:
+        if state is None or not state.bssid:
+            return
+        aps.append(
+            AccessPoint(
+                ssid=state.ssid,
+                bssid=state.bssid,
+                signal=state.signal,
+                security=_iw_security(
+                    has_rsn=state.has_rsn,
+                    has_wpa=state.has_wpa,
+                    has_wep=state.has_wep,
+                    privacy=state.privacy,
+                    auth_suites=state.auth,
+                ),
+            )
+        )
+
+    for raw in text.splitlines():
+        if raw.startswith("BSS "):
+            flush()
+            parts = raw.split(maxsplit=1)
+            if len(parts) < 2:
+                state = None
+                continue
+            bssid = parts[1].split("(", 1)[0].strip()
+            state = _IwBss(bssid=bssid)
+            continue
+        if state is None:
+            continue
+
+        stripped = raw.strip()
+        if stripped.startswith("SSID:"):
+            state.ssid = stripped.split(":", 1)[1].strip()
+        elif stripped.startswith("signal:"):
+            match = re.search(r"(-?\d+(?:\.\d+)?)\s*dBm", stripped)
+            if match:
+                state.signal = round(float(match.group(1)))
+        elif stripped.startswith("RSN:"):
+            state.has_rsn = True
+        elif stripped.startswith("WPA:"):
+            state.has_wpa = True
+        elif stripped.startswith("WEP:"):
+            state.has_wep = True
+        elif stripped.startswith("capability:") and "Privacy" in stripped:
+            state.privacy = True
+        elif re.match(r"\*\s*Authentication suites:", stripped, re.IGNORECASE):
+            suites = stripped.split(":", 1)[1]
+            state.auth = f"{state.auth} {suites}".strip()
+
+    flush()
+    return aps
+
+
+def _nmcli_security(raw: str) -> str:
+    value = raw.strip()
+    if not value or value == "--":
+        return "open"
+    upper = value.upper()
+    parts = upper.split()
+    if "WPA3" in parts or "SAE" in parts:
+        if "WPA2" in parts or "WPA1" in parts:
+            return "WPA2/WPA3"
+        return "WPA3"
+    if "WPA2" in parts and "WPA1" in parts:
+        return "WPA/WPA2"
+    return " ".join(parts)
+
+
+def parse_nmcli_scan(text: str) -> list[AccessPoint]:
+    """Parse ``nmcli -m multiline device wifi list`` output.
+
+    nmcli reports signal as a percentage; convert it to the dBm scale used by
+    ``iw`` with the conventional ``dBm = percent / 2 - 100`` mapping.
+    """
+    aps: list[AccessPoint] = []
+    record: dict[str, str] = {}
+
+    def flush() -> None:
+        bssid = record.get("BSSID", "").strip()
+        if not bssid:
+            record.clear()
+            return
+        signal_raw = record.get("SIGNAL", "").strip()
+        try:
+            signal: int | None = round(int(signal_raw) / 2 - 100)
+        except ValueError:
+            signal = None
+        ssid = record.get("SSID", "").strip()
+        if ssid == "--":
+            ssid = ""
+        aps.append(
+            AccessPoint(
+                ssid=ssid,
+                bssid=bssid,
+                signal=signal,
+                security=_nmcli_security(record.get("SECURITY", "")),
+            )
+        )
+        record.clear()
+
+    for line in text.splitlines():
+        if not line.strip():
+            flush()
+            continue
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        key = key.strip().upper()
+        if key == "BSSID" and record.get("BSSID"):
+            flush()
+        record[key] = value.strip()
+
+    flush()
+    return aps
+
+
+def sort_access_points(aps: Iterable[AccessPoint]) -> list[AccessPoint]:
+    """Return access points strongest first, with unknown signal last."""
+    return sorted(
+        aps,
+        key=lambda ap: (
+            ap.signal is None,
+            -(ap.signal if ap.signal is not None else 0),
+            ap.label.casefold(),
+            ap.bssid,
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Human-readable output
+
+
+def signal_meter(signal: int | None) -> str:
+    if signal is None:
+        return "????"
+    quality = max(0, min(100, 2 * (signal + 100)))
+    filled = math.floor(quality / 25 + 0.5)
+    return "█" * filled + "░" * (4 - filled)
+
+
+def signal_cell(signal: int | None) -> str:
+    if signal is None:
+        return "?"
+    return f"{signal} dBm {signal_meter(signal)}"
+
+
+def _table_lines(aps: Sequence[AccessPoint]) -> list[str]:
+    rows = [(ap.label, signal_cell(ap.signal), ap.security, ap.bssid) for ap in aps]
+    headers = ("SSID", "SIGNAL", "SECURITY", "BSSID")
+    widths = [
+        max(len(headers[index]), *(len(row[index]) for row in rows))
+        for index in range(len(headers))
+    ]
+    lines = [
+        "  ".join(
+            headers[index].ljust(widths[index]) for index in range(len(headers))
+        ).rstrip()
+    ]
+    lines.extend(
+        "  ".join(
+            row[index].ljust(widths[index]) for index in range(len(headers))
+        ).rstrip()
+        for row in rows
+    )
+    return lines
+
+
+def format_table(aps: Sequence[AccessPoint]) -> str:
+    return "\n".join(_table_lines(aps)) + "\n"
+
+
+def format_tsv(aps: Sequence[AccessPoint]) -> str:
+    lines = ["SSID\tSIGNAL_DBM\tSECURITY\tBSSID"]
+    lines.extend(
+        f"{ap.label}\t{ap.signal if ap.signal is not None else '?'}\t"
+        f"{ap.security}\t{ap.bssid}"
+        for ap in aps
+    )
+    return "\n".join(lines) + "\n"
+
+
+def short_state(raw: str) -> str:
+    value = raw.strip()
+    if value.endswith(")") and "(" in value:
+        return value.split("(", 1)[1][:-1].strip()
+    return value
+
+
+def parse_device_status(text: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if sep:
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def parse_default_route(text: str) -> str | None:
+    for line in text.splitlines():
+        parts = line.split()
+        if "dev" in parts:
+            index = parts.index("dev")
+            if index + 1 < len(parts):
+                return parts[index + 1]
+    return None
+
+
+def port_open(host: str, port: int, timeout: float = 2.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# UI and command execution
+
+
+def _color_enabled(stream: object) -> bool:
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("TERM") == "dumb":
+        return False
+    isatty = getattr(stream, "isatty", None)
+    return bool(isatty and isatty())
+
+
+class UI:
+    """Small stderr/stdout facade that keeps data and chatter separate."""
+
+    def __init__(self, out=None, err=None) -> None:
+        self.out = sys.stdout if out is None else out
+        self.err = sys.stderr if err is None else err
+        self.out_color = _color_enabled(self.out)
+        self.err_color = _color_enabled(self.err)
+
+    def paint(self, text: str, code: str, *, stream: str = "out") -> str:
+        enabled = self.out_color if stream == "out" else self.err_color
+        return f"\033[{code}m{text}{RESET}" if enabled else text
+
+    def info(self, message: str) -> None:
+        print(f"{self.paint('·', DIM, stream='err')} {message}", file=self.err)
+
+    def ok(self, message: str) -> None:
+        print(f"{self.paint('✓', GREEN, stream='err')} {message}", file=self.err)
+
+    def warn(self, message: str) -> None:
+        print(f"{self.paint('!', YELLOW, stream='err')} {message}", file=self.err)
+
+    def error(self, message: str) -> None:
+        print(f"{self.paint('wifi-ap:', RED, stream='err')} {message}", file=self.err)
+
+    @contextlib.contextmanager
+    def spinner(self, message: str):
+        if not self.err.isatty():
+            yield
+            return
+        stop = threading.Event()
+
+        def spin() -> None:
+            for frame in itertools.cycle("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"):
+                if stop.is_set():
+                    return
+                self.err.write(f"\r{self.paint(frame, DIM, stream='err')} {message}")
+                self.err.flush()
+                stop.wait(0.1)
+
+        thread = threading.Thread(target=spin, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join()
+            self.err.write("\r\033[K")
+            self.err.flush()
+
+
+def configure_logging(verbosity: int) -> None:
+    level = logging.WARNING
+    if verbosity == 1:
+        level = logging.INFO
+    elif verbosity >= 2:
+        level = logging.DEBUG
+    log.handlers.clear()
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    log.addHandler(handler)
+    log.setLevel(level)
+    log.propagate = False
+
+
+def sudo(command: Sequence[str]) -> list[str]:
+    return list(command) if os.geteuid() == 0 else ["sudo", *command]
+
+
+def _printable(command: Sequence[str]) -> str:
+    """Render a command for logs without exposing a Wi-Fi passphrase."""
+    tokens = list(command)
+    for index in range(len(tokens) - 1):
+        if tokens[index] in SECRET_KEYS:
+            tokens[index + 1] = "***"
+    return shlex.join(tokens)
+
+
+def run(
+    command: Sequence[str],
+    *,
+    check: bool = True,
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess[str]:
+    log.info("$ %s", _printable(command))
+    try:
+        proc = subprocess.run(
+            list(command),
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+        )
+    except FileNotFoundError:
+        raise WifiError(f"{command[0]}: command not found") from None
+    except subprocess.TimeoutExpired:
+        raise WifiError(f"{_printable(command)} timed out after {timeout:g}s") from None
+    if proc.stdout:
+        log.debug("stdout: %s", proc.stdout.rstrip())
+    if proc.stderr:
+        log.debug("stderr: %s", proc.stderr.rstrip())
+    if check and proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or "no output"
+        raise WifiError(f"{_printable(command)} failed: {detail}")
+    return proc
+
+
+# ---------------------------------------------------------------------------
+# Scanning and selection
+
+
+def detect_interface() -> str:
+    proc = run(["nmcli", "-t", "-f", "DEVICE,TYPE", "device", "status"], check=False)
+    for line in proc.stdout.splitlines():
+        device, _, kind = line.partition(":")
+        if kind.strip() == "wifi":
+            return device.strip()
+    return ""
+
+
+def _nmcli_scan(iface: str) -> list[AccessPoint]:
+    proc = run(
+        sudo(
+            [
+                "nmcli",
+                "-m",
+                "multiline",
+                "-f",
+                "BSSID,SIGNAL,SECURITY,SSID",
+                "device",
+                "wifi",
+                "list",
+                "ifname",
+                iface,
+            ]
+        ),
+        check=False,
+    )
+    return parse_nmcli_scan(proc.stdout)
+
+
+def _filter_access_points(aps: list[AccessPoint], cfg: Config) -> list[AccessPoint]:
+    if cfg.bssid:
+        wanted = cfg.bssid.casefold()
+        matched = [ap for ap in aps if ap.bssid.casefold() == wanted]
+        if not matched:
+            raise WifiError(f"BSSID {cfg.bssid!r} was not found in the scan")
+        return matched
+    if cfg.ssid:
+        matched = [ap for ap in aps if ap.ssid == cfg.ssid]
+        if not matched:
+            raise WifiError(f"no AP with SSID {cfg.ssid!r} was found")
+        return matched
+    return aps
+
+
+def scan_access_points(cfg: Config, ui: UI) -> list[AccessPoint]:
+    iface = cfg.iface or detect_interface()
+    if not iface:
+        raise WifiError("no wifi interface found (set WIFI_AP_IFACE)")
+
+    aps: list[AccessPoint] = []
+    with ui.spinner(f"scanning {iface}"):
+        run(sudo(["ip", "link", "set", iface, "up"]), check=False)
+
+        if shutil.which("iw"):
+            try:
+                proc = run(sudo(["iw", "dev", iface, "scan"]), check=False, timeout=30)
+            except WifiError:
+                proc = None
+            if proc is not None and proc.returncode == 0:
+                aps = parse_iw_scan(proc.stdout)
+            elif proc is not None:
+                log.debug(
+                    "iw scan failed (%s); falling back to nmcli",
+                    proc.stderr.strip() or f"exit {proc.returncode}",
+                )
+
+        if not aps:
+            aps = _nmcli_scan(iface)
+        if not aps:
+            run(
+                sudo(["nmcli", "device", "wifi", "rescan", "ifname", iface]),
+                check=False,
+            )
+            time.sleep(1)
+            aps = _nmcli_scan(iface)
+
+    if not aps:
+        raise WifiError(f"scan found no APs on {iface} (try 'nmcli device wifi list')")
+
+    aps = _filter_access_points(sort_access_points(aps), cfg)
+    log.info("found %d AP(s) on %s", len(aps), iface)
+    return aps
+
+
+def _choose_from_tty(options: Sequence[str], prompt: str, ui: UI) -> int | None:
+    """Show a numbered menu and return a zero-based index, or None."""
+    if not options:
+        return None
+    if not sys.stdout.isatty():
+        return 0
+
+    for index, option in enumerate(options, start=1):
+        print(f"{index:>3}) {option}", file=ui.err)
+    print(f"Choose 1-{len(options)} [1]: ", end="", file=ui.err, flush=True)
+
+    try:
+        with open("/dev/tty", encoding="utf-8") as tty:
+            answer = tty.readline().strip()
+    except OSError:
+        answer = sys.stdin.readline().strip()
+
+    if answer.lower() in {"q", "quit"}:
+        return None
+    if not answer:
+        return 0
+    try:
+        choice = int(answer)
+    except ValueError:
+        return None
+    if 1 <= choice <= len(options):
+        return choice - 1
+    return None
+
+
+def select_access_point(
+    aps: Sequence[AccessPoint], prompt: str, ui: UI, *, pick: bool = True
+) -> AccessPoint | None:
+    if not aps:
+        return None
+    if len(aps) == 1:
+        return aps[0]
+    if not pick:
+        return aps[0]
+
+    lines = _table_lines(aps)
+    display = lines[1:]
+    by_display = {line: ap for line, ap in zip(display, aps)}
+
+    fzf = shutil.which("fzf")
+    if fzf and sys.stdout.isatty():
+        header = lines[0] + "\nenter: join   esc: cancel"
+        proc = subprocess.run(
+            [
+                fzf,
+                "--reverse",
+                "--height=40%",
+                "--no-multi",
+                "--prompt",
+                f"{prompt}> ",
+                "--header",
+                header,
+            ],
+            input="\n".join(display) + "\n",
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        return by_display.get(proc.stdout.rstrip("\n"))
+
+    index = _choose_from_tty(display, prompt, ui)
+    return None if index is None else aps[index]
+
+
+# ---------------------------------------------------------------------------
+# Connection profiles
+
+
+def prompt_psk(ssid: str) -> str:
+    if not (sys.stderr.isatty() or sys.stdin.isatty()):
+        raise WifiError(
+            f"{ssid!r} requires a passphrase; set WIFI_AP_PSK in a non-interactive run"
+        )
+    try:
+        psk = getpass.getpass(f"passphrase for {ssid!r}: ")
+    except (EOFError, KeyboardInterrupt):
+        raise WifiError("no passphrase entered") from None
+    if not psk:
+        raise WifiError("empty passphrase")
+    return psk
+
+
+def connection_settings(
+    cfg: Config,
+    ap: AccessPoint,
+    ssid: str,
+    psk: str,
+    iface: str,
+) -> list[tuple[str, str]]:
+    settings: list[tuple[str, str]] = [
+        ("connection.interface-name", iface),
+        ("connection.autoconnect", "yes"),
+        ("connection.autoconnect-retries", "-1"),
+        ("ipv4.never-default", "yes"),
+        ("ipv6.never-default", "yes"),
+        ("802-11-wireless.ssid", ssid),
+        ("802-11-wireless.bssid", ap.bssid),
+        ("802-11-wireless.hidden", "yes" if ap.hidden else "no"),
+    ]
+
+    security = ap.security.lower()
+    if not ap.secured:
+        settings.extend(
+            [
+                ("wifi-sec.key-mgmt", "none"),
+                ("wifi-sec.psk", ""),
+            ]
+        )
+    elif "wep" in security:
+        settings.extend(
+            [
+                ("wifi-sec.key-mgmt", "none"),
+                ("wifi-sec.wep-key0", psk),
+            ]
+        )
+    elif security == "wpa3":
+        settings.extend(
+            [
+                ("wifi-sec.key-mgmt", "sae"),
+                ("wifi-sec.psk", psk),
+            ]
+        )
+    else:
+        settings.extend(
+            [
+                ("wifi-sec.key-mgmt", "wpa-psk"),
+                ("wifi-sec.psk", psk),
+            ]
+        )
+
+    if cfg.client_ip:
+        settings.extend(
+            [
+                ("ipv4.method", "manual"),
+                ("ipv4.addresses", cfg.client_ip),
+            ]
+        )
+    else:
+        settings.append(("ipv4.method", "auto"))
+    return settings
+
+
+def profile_exists(name: str) -> bool:
+    proc = run(["nmcli", "-t", "-f", "NAME", "connection", "show"], check=False)
+    return name in proc.stdout.splitlines()
+
+
+def active_profiles() -> list[str]:
+    proc = run(
+        ["nmcli", "-t", "-f", "NAME", "connection", "show", "--active"],
+        check=False,
+    )
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def wait_for_ip(iface: str, timeout: float = 20.0) -> str:
+    deadline = time.monotonic() + timeout
+    while True:
+        proc = run(["nmcli", "-g", "IP4.ADDRESS", "device", "show", iface], check=False)
+        for line in proc.stdout.splitlines():
+            if line.strip():
+                return line.strip()
+        if time.monotonic() >= deadline:
+            return ""
+        time.sleep(1)
+
+
+def wait_for_gateway(cfg: Config, ui: UI, *, timeout: int | None = None) -> None:
+    host = cfg.gateway
+    port = cfg.port
+    secs = cfg.wait_secs if timeout is None else timeout
+    ui.info(f"waiting for {host}:{port} (up to {secs}s)")
+
+    deadline = time.monotonic() + max(0, secs)
+    show_dots = ui.err.isatty()
+    while True:
+        remaining = deadline - time.monotonic()
+        if port_open(host, port, timeout=min(1.0, max(0.2, remaining))):
+            if show_dots:
+                ui.err.write("\n")
+                ui.err.flush()
+            ui.ok(f"gateway reachable: ssh {cfg.user}@{host}")
+            return
+        if remaining <= 0:
+            break
+        if show_dots:
+            ui.err.write(".")
+            ui.err.flush()
+        time.sleep(min(1.0, remaining))
+
+    if show_dots:
+        ui.err.write("\n")
+        ui.err.flush()
+    raise WifiError(f"{host}:{port} did not answer (AP up, far side still booting?)")
+
+
+def current_signal(iface: str) -> str:
+    if shutil.which("iw"):
+        proc = run(["iw", "dev", iface, "link"], check=False)
+        match = re.search(r"signal:\s*(-?\d+)\s*dBm", proc.stdout)
+        if match:
+            return f"{match.group(1)} dBm"
+    proc = run(
+        [
+            "nmcli",
+            "-t",
+            "-f",
+            "IN-USE,SIGNAL",
+            "device",
+            "wifi",
+            "list",
+            "ifname",
+            iface,
+        ],
+        check=False,
+    )
+    for line in proc.stdout.splitlines():
+        in_use, _, signal = line.partition(":")
+        if in_use.strip() == "*":
+            return f"{signal.strip()}%"
+    return ""
+
+
+def default_route_device() -> str | None:
+    proc = run(["ip", "-4", "route", "show", "default"], check=False)
+    return parse_default_route(proc.stdout)
+
+
+# ---------------------------------------------------------------------------
+# Subcommands
+
+
+def cmd_find(args: argparse.Namespace, cfg: Config, ui: UI) -> int:
+    aps = scan_access_points(cfg, ui)
+    interactive = cfg.pick and not args.no_pick and sys.stdout.isatty()
+
+    if interactive:
+        ap = select_access_point(aps, "AP to join", ui)
+        if ap is None:
+            ui.warn("no AP selected")
+            return 1
+        ui.ok(f"selected {ap.label} ({ap.bssid})")
+        if ap.hidden:
+            ui.warn("this AP hides its SSID; also set WIFI_AP_SSID to its name")
+        else:
+            print(f"export WIFI_AP_SSID={shlex.quote(ap.label)}", file=ui.err)
+        print(f"export WIFI_AP_BSSID={shlex.quote(ap.bssid)}", file=ui.err)
+        return 0
+
+    if args.tsv or not sys.stdout.isatty():
+        ui.out.write(format_tsv(aps))
+    else:
+        ui.out.write(format_table(aps))
+    return 0
+
+
+def cmd_connect(args: argparse.Namespace, cfg: Config, ui: UI) -> int:
+    iface = cfg.iface or detect_interface()
+    if not iface:
+        raise WifiError("no wifi interface found (set WIFI_AP_IFACE)")
+
+    aps = scan_access_points(cfg, ui)
+    ap = select_access_point(aps, "AP to join", ui, pick=cfg.pick)
+    if ap is None:
+        raise WifiError("no AP selected")
+
+    ssid = cfg.ssid or ap.ssid
+    if not ssid:
+        raise WifiError(
+            f"selected a hidden AP ({ap.bssid}); set WIFI_AP_SSID to its name"
+        )
+
+    psk = cfg.psk
+    if ap.security.lower() == "open":
+        if psk:
+            ui.warn(f"ignoring WIFI_AP_PSK: {ssid!r} is an open network")
+        psk = ""
+    elif not psk:
+        psk = prompt_psk(ssid)
+
+    ui.info(f"joining {ssid!r} ({ap.bssid}) on {iface}")
+    if profile_exists(cfg.profile):
+        ui.info(f"updating profile {cfg.profile!r}")
+    else:
+        ui.info(f"creating profile {cfg.profile!r}")
+        run(
+            sudo(
+                [
+                    "nmcli",
+                    "connection",
+                    "add",
+                    "type",
+                    "wifi",
+                    "con-name",
+                    cfg.profile,
+                    "ifname",
+                    iface,
+                    "ssid",
+                    ssid,
+                ]
+            )
+        )
+
+    settings = connection_settings(cfg, ap, ssid, psk, iface)
+    flattened: list[str] = []
+    for key, value in settings:
+        flattened.extend([key, value])
+    run(sudo(["nmcli", "connection", "modify", cfg.profile, *flattened]))
+
+    with ui.spinner(f"activating {cfg.profile}"):
+        run(
+            sudo(["nmcli", "connection", "up", cfg.profile]),
+            timeout=90,
+        )
+
+    ip = wait_for_ip(iface)
+    if not ip:
+        raise WifiError(
+            f"connected, but {iface} got no IPv4 address "
+            f"(check 'nmcli device show {iface}')"
+        )
+    ui.ok(f"connected to {ssid!r} on {iface} ({ip})")
+    ui.info("default route left untouched")
+
+    if not args.no_wait:
+        wait_for_gateway(cfg, ui)
+    return 0
+
+
+def cmd_wait(args: argparse.Namespace, cfg: Config, ui: UI) -> int:
+    wait_for_gateway(cfg, ui)
+    return 0
+
+
+def cmd_status(args: argparse.Namespace, cfg: Config, ui: UI) -> int:
+    iface = cfg.iface or detect_interface()
+    state_raw = ""
+    connection = ""
+    addresses: list[str] = []
+    if iface:
+        proc = run(
+            [
+                "nmcli",
+                "-t",
+                "-f",
+                "GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS",
+                "device",
+                "show",
+                iface,
+            ],
+            check=False,
+        )
+        info = parse_device_status(proc.stdout)
+        state_raw = info.get("GENERAL.STATE", "")
+        connection = info.get("GENERAL.CONNECTION", "")
+        addresses = [
+            value for key, value in info.items() if key.startswith("IP4.ADDRESS")
+        ]
+
+    ssid = ""
+    if connection:
+        proc = run(
+            [
+                "nmcli",
+                "-g",
+                "802-11-wireless.ssid",
+                "connection",
+                "show",
+                connection,
+            ],
+            check=False,
+        )
+        ssid = proc.stdout.strip().splitlines()[0] if proc.stdout.strip() else ""
+
+    signal = current_signal(iface) if iface else ""
+    default_dev = default_route_device()
+    reachable = port_open(cfg.gateway, cfg.port, timeout=1.0)
+    gateway = f"{cfg.gateway}:{cfg.port} " + (
+        "reachable" if reachable else "unreachable"
+    )
+    if not default_dev:
+        default_value = "none"
+    elif default_dev == iface:
+        default_value = f"{default_dev} (same as wifi link!)"
+    else:
+        default_value = f"{default_dev} (preserved)"
+
+    rows = [
+        ("interface", iface or "none"),
+        ("state", short_state(state_raw) or "unknown"),
+        ("profile", connection or f"{cfg.profile} (inactive)"),
+        ("ssid", ssid or "-"),
+        ("signal", signal or "-"),
+        ("address", ", ".join(addresses) or "-"),
+        ("gateway", gateway),
+        ("default", default_value),
+    ]
+
+    if args.tsv:
+        for key, value in rows:
+            ui.out.write(f"{key}\t{value}\n")
+        return 0
+
+    colors = {
+        "state": lambda value: (
+            GREEN
+            if value == "connected"
+            else (RED if value == "disconnected" else YELLOW)
+        ),
+        "gateway": lambda value: GREEN if value.endswith("reachable") else YELLOW,
+        "default": lambda value: YELLOW if "same as wifi link" in value else GREEN,
+    }
+    width = max(len(key) for key, _ in rows)
+    for key, value in rows:
+        paint = colors.get(key)
+        styled = ui.paint(value, paint(value), stream="out") if paint else value
+        ui.out.write(f"{ui.paint(key.ljust(width), DIM, stream='out')}  {styled}\n")
+
+    if not reachable:
+        ui.info("run 'wifi-ap wait' to keep waiting for the gateway")
+    return 0
+
+
+def cmd_ssh(args: argparse.Namespace, cfg: Config, ui: UI) -> int:
+    ssh_args = list(args.args)
+    if ssh_args and ssh_args[0] == "--":
+        ssh_args = ssh_args[1:]
+    ui.info(f"ssh {cfg.user}@{cfg.gateway}")
+    command = [
+        "ssh",
+        "-o",
+        "ConnectTimeout=5",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        f"{cfg.user}@{cfg.gateway}",
+        *ssh_args,
+    ]
+    try:
+        os.execvp("ssh", command)
+    except OSError as exc:
+        raise WifiError(f"cannot run ssh: {exc}") from None
+    return 1
+
+
+def cmd_disconnect(args: argparse.Namespace, cfg: Config, ui: UI) -> int:
+    if cfg.profile in active_profiles():
+        run(sudo(["nmcli", "connection", "down", cfg.profile]))
+        ui.ok(f"disconnected {cfg.profile!r}")
+    else:
+        ui.info(f"{cfg.profile!r} is not active")
+
+    if args.forget:
+        if profile_exists(cfg.profile):
+            run(sudo(["nmcli", "connection", "delete", cfg.profile]))
+            ui.ok(f"deleted profile {cfg.profile!r}")
+        else:
+            ui.info(f"profile {cfg.profile!r} does not exist")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Command line
+
+
+EPILOG = """\
+examples:
+  wifi-ap                         show connection status (the default)
+  wifi-ap find                    scan and pick an access point
+  wifi-ap connect                 scan, pick, join, and wait for the gateway
+  wifi-ap connect "Internet in a Box"
+  wifi-ap status
+  wifi-ap ssh uptime              run a command on the AP's far side
+  wifi-ap disconnect --forget     disconnect and delete the saved profile
+
+environment:
+  WIFI_AP_SSID        only show/join this SSID
+  WIFI_AP_PSK         passphrase (prompted when missing and interactive)
+  WIFI_AP_BSSID       pin one radio instead of asking
+  WIFI_AP_IFACE       wireless interface (default: first wifi device)
+  WIFI_AP_GATEWAY     address behind the AP (default: 10.10.10.10)
+  WIFI_AP_PORT        ssh port on the gateway (default: 22)
+  WIFI_AP_PROFILE     NetworkManager profile name (default: wifi-ap)
+  WIFI_AP_CLIENT_IP   static client address, e.g. 192.168.1.5/24 (default: DHCP)
+  WIFI_AP_USER        ssh user (default: $USER)
+  WIFI_AP_WAIT_SECS   how long connect waits for the gateway (default: 60)
+  WIFI_PICK=0         never prompt; take the strongest scan result
+  NO_COLOR=1          disable colour
+"""
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="wifi-ap",
+        description=(
+            "Join a Wi-Fi access point without disturbing the existing default "
+            "route, then reach whatever is behind it."
+        ),
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
+        help="log commands and their output (repeat for more detail)",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+    subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    find = subparsers.add_parser(
+        "find",
+        aliases=["scan"],
+        help="scan and pick an access point",
+        description="Scan for access points. Interactive scans let you pick one.",
+    )
+    find.add_argument("ssid", nargs="?", help="only show access points with this SSID")
+    find.add_argument(
+        "--tsv", action="store_true", help="always print tab-separated output"
+    )
+    find.add_argument(
+        "--no-pick", action="store_true", help="print the scan without prompting"
+    )
+    find.set_defaults(func=cmd_find)
+
+    connect = subparsers.add_parser(
+        "connect",
+        aliases=["join", "up"],
+        help="join an access point and wait for its gateway",
+        description=(
+            "Join an access point. The saved profile keeps the wired default "
+            "route intact and retries forever while the far side reboots."
+        ),
+    )
+    connect.add_argument(
+        "ssid", nargs="?", help="join this SSID instead of picking from a scan"
+    )
+    connect.add_argument(
+        "--no-wait",
+        action="store_true",
+        help="return after getting an address; do not wait for ssh",
+    )
+    connect.set_defaults(func=cmd_connect)
+
+    wait = subparsers.add_parser(
+        "wait",
+        help="wait for the gateway's ssh port",
+        description="Poll the gateway's ssh port until it answers.",
+    )
+    wait.set_defaults(func=cmd_wait)
+
+    status = subparsers.add_parser(
+        "status",
+        aliases=["st"],
+        help="show interface, profile, address, and gateway reachability",
+        description="Show the wireless link and whether the gateway answers.",
+    )
+    status.add_argument(
+        "--tsv", action="store_true", help="print tab-separated key/value pairs"
+    )
+    status.set_defaults(func=cmd_status)
+
+    ssh = subparsers.add_parser(
+        "ssh",
+        help="ssh to the AP gateway",
+        description="Run ssh against the gateway, forwarding all arguments.",
+    )
+    ssh.add_argument(
+        "args",
+        nargs=argparse.REMAINDER,
+        help="command to run on the gateway (everything after ssh)",
+    )
+    ssh.set_defaults(func=cmd_ssh)
+
+    disconnect = subparsers.add_parser(
+        "disconnect",
+        aliases=["down", "leave"],
+        help="disconnect and optionally forget the profile",
+        description="Deactivate the wifi-ap profile and optionally delete it.",
+    )
+    disconnect.add_argument(
+        "--forget", action="store_true", help="also delete the saved profile"
+    )
+    disconnect.set_defaults(func=cmd_disconnect)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "help":
+        argv = [*argv[1:], "--help"] if len(argv) > 1 else ["--help"]
+
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        args.func = cmd_status
+        args.tsv = False
+
+    configure_logging(args.verbose)
+    ui = UI()
+
+    try:
+        cfg = Config.from_env()
+        if getattr(args, "ssid", None):
+            cfg = replace(cfg, ssid=args.ssid)
+        return args.func(args, cfg, ui)
+    except WifiError as exc:
+        ui.error(str(exc))
+        return 1
+    except KeyboardInterrupt:
+        ui.error("interrupted")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
