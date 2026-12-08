@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -88,7 +89,7 @@ def fake_uplink(tmp_path: Path) -> tuple[dict[str, str], Path]:
 
 def run_uplink(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(SCRIPT), *args],
+        [sys.executable, str(SCRIPT), *args],
         env=env,
         text=True,
         capture_output=True,

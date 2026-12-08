@@ -1,39 +1,44 @@
-#!/usr/bin/env bash
-# wifi-uplink: restore a machine's Wi-Fi STA uplink after it came up AP-only
-# (NetworkManager "no secrets" / failed re-association). Run it ON that machine:
-#
-#   wifi-ap ssh sudo ~/bin/wifi-uplink
-#   wifi-ap ssh sudo ~/bin/wifi-uplink --list
-#
-# It lists wireless connection profiles, lets you pick one (when interactive),
-# activates it, and repairs a profile whose PSK became agent-owned
-# ("no secrets: No agents were available").
-#
-# This file deliberately has no dependency on the other wifi-* scripts so it
-# can be copied to the target on its own.
-set -u
+#!/usr/bin/env python3
+"""wifi-uplink: restore a machine's Wi-Fi STA uplink after it came up AP-only.
 
-VERSION=2.0
-VERBOSE=0
-LIST=0
-CHOSEN=""
+NetworkManager can fail to re-associate and leave the machine with no STA
+uplink ("no secrets: No agents were available"). Run this ON that machine:
 
-if [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
-    RED=$'\e[31m'
-    GREEN=$'\e[32m'
-    YELLOW=$'\e[33m'
-    DIM=$'\e[2m'
-    RESET=$'\e[0m'
-else
-    RED=""
-    GREEN=""
-    YELLOW=""
-    DIM=""
-    RESET=""
-fi
+    wifi-ap ssh sudo ~/bin/wifi-uplink
+    wifi-ap ssh sudo ~/bin/wifi-uplink --list
 
-usage() {
-    cat <<'EOF'
+It lists wireless connection profiles, lets you pick one (when interactive),
+activates it, and repairs a profile whose PSK became agent-owned.
+
+Only the Python standard library and nmcli are required, so the script can be
+copied to a target that has no network access to install anything else.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+
+VERSION = "2.1"
+
+RED = GREEN = YELLOW = DIM = RESET = ""
+
+
+def init_colors() -> None:
+    global RED, GREEN, YELLOW, DIM, RESET
+    if sys.stderr.isatty() and not os.environ.get("NO_COLOR") \
+            and os.environ.get("TERM") != "dumb":
+        RED = "\033[31m"
+        GREEN = "\033[32m"
+        YELLOW = "\033[33m"
+        DIM = "\033[2m"
+        RESET = "\033[0m"
+
+
+USAGE = """\
 usage: wifi-uplink [--list] [-v] [--help]
 
 Restore this machine's Wi-Fi STA uplink after it came up AP-only.
@@ -47,230 +52,320 @@ Run it on the machine that lost its uplink, usually over the AP:
   wifi-ap ssh sudo ~/bin/wifi-uplink
   wifi-ap ssh sudo ~/bin/wifi-uplink --list
 
-When several profiles exist, fzf picks one; otherwise a numbered menu is
-used. Set WIFI_PICK=0 to take the first profile without prompting.
-EOF
-}
+When several profiles exist, pick one at the prompt. Set WIFI_PICK=0 to take
+the first profile without prompting.
+"""
 
-say() { printf '%s\n' "$*" >&2; }
-ok() { printf '%s%s%s %s\n' "$GREEN" "restored" "$RESET" "$*" >&2; }
-warn() { printf '%s%s%s %s\n' "$YELLOW" "!" "$RESET" "$*" >&2; }
-err() { printf '%s%s %s%s\n' "$RED" "wifi-uplink:" "$*" "$RESET" >&2; }
-die() { err "$*"; exit 1; }
-vb() { [ "$VERBOSE" -gt 0 ] || return 0; printf '%s%s%s\n' "$DIM" "  $*" "$RESET" >&2; }
 
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --list|-l) LIST=1 ;;
-        -h|--help|help) usage; exit 0 ;;
-        --version) printf 'wifi-uplink %s\n' "$VERSION"; exit 0 ;;
-        -v|--verbose) VERBOSE=$((VERBOSE + 1)) ;;
-        -vv) VERBOSE=$((VERBOSE + 2)) ;;
-        --) shift; break ;;
-        *) die "unknown argument: $1 (try --help)" ;;
-    esac
-    shift
-done
+@dataclass
+class Options:
+    list_only: bool = False
+    verbose: int = 0
 
-command -v nmcli >/dev/null 2>&1 || die "nmcli not found (is NetworkManager installed?)"
-if [ "$(id -u)" = 0 ]; then
-    SUDO=()
-else
-    SUDO=(sudo)
-fi
 
-run() {
-    if [ "$VERBOSE" -gt 0 ]; then
-        local -a shown=("$@")
-        local i
-        for i in "${!shown[@]}"; do
-            case "${shown[$i]}" in
-                wifi-sec.psk|wifi-sec.wep-key0) shown[$((i + 1))]="***" ;;
-            esac
-        done
-        vb "\$ ${shown[*]}"
-    fi
-    "${SUDO[@]}" "$@"
-}
+def say(message: str) -> None:
+    print(message, file=sys.stderr)
 
-read_run() {
-    vb "\$ $*"
-    "$@"
-}
 
-pick_one() {
-    local prompt="${1:-pick}" header="${2:-}"
-    local -a items=() fzf_args=()
-    local line
-    while IFS= read -r line; do
-        items+=("$line")
-    done
-    if [ ${#items[@]} -eq 0 ]; then
-        return 1
-    fi
+def ok(message: str) -> None:
+    print(f"{GREEN}restored{RESET} {message}", file=sys.stderr)
 
-    if [ "${WIFI_PICK:-1}" != "0" ] && command -v fzf >/dev/null 2>&1 && [ -t 1 ]; then
-        fzf_args=(--reverse --height=40% --no-multi --prompt="$prompt ")
-        [ -n "$header" ] && fzf_args+=(--header "$header")
-        printf '%s\n' "${items[@]}" | fzf "${fzf_args[@]}"
-        return $?
-    fi
 
-    if [ "${WIFI_PICK:-1}" = "0" ]; then
-        printf '%s\n' "${items[0]}"
-        return 0
-    fi
+def warn(message: str) -> None:
+    print(f"{YELLOW}!{RESET} {message}", file=sys.stderr)
 
-    if [ ${#items[@]} -eq 1 ]; then
-        printf '%s\n' "${items[0]}"
-        return 0
-    fi
 
-    if [ -r /dev/tty ] && [ -t 1 ]; then
-        local i choice
-        for i in "${!items[@]}"; do
-            printf '%3d) %s\n' "$((i + 1))" "${items[$i]}" >&2
-        done
-        printf 'Choose 1-%d [1]: ' "${#items[@]}" >&2
-        read -r choice < /dev/tty || return 1
-        [ -z "$choice" ] && choice=1
-        if [ "$choice" -ge 1 ] 2>/dev/null && [ "$choice" -le ${#items[@]} ]; then
-            printf '%s\n' "${items[$((choice - 1))]}"
-            return 0
-        fi
-        return 1
-    fi
+def err(message: str) -> None:
+    print(f"{RED}wifi-uplink:{RESET} {message}", file=sys.stderr)
 
-    printf '%s\n' "${items[0]}"
-}
 
-wifi_profiles() {
-    read_run nmcli -t -f NAME,TYPE,ACTIVE connection show \
-        | awk -F: '$2 == "802-11-wireless" { print $1 "\t" ($3 == "yes" ? "active" : "inactive") }'
-}
+def die(message: str) -> None:
+    err(message)
+    raise SystemExit(1)
 
-is_active() {
-    read_run nmcli -t -f NAME connection show --active 2>/dev/null \
-        | grep -Fxq -- "$1"
-}
 
-device_for() {
-    local name=$1 dev
-    dev=$(read_run nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null \
-        | awk -F: -v n="$name" '$1 == n { print $2; exit }')
-    if [ -z "$dev" ]; then
-        dev=$(read_run nmcli -t -f DEVICE,TYPE device status 2>/dev/null \
-            | awk -F: '$2 == "wifi" { print $1; exit }')
-    fi
-    printf '%s\n' "$dev"
-}
+def verbose(options: Options, message: str) -> None:
+    if options.verbose > 0:
+        print(f"{DIM}  {message}{RESET}", file=sys.stderr)
 
-show_address() {
-    local dev=$1 addresses
-    [ -n "$dev" ] || return 0
-    addresses=$(read_run nmcli -g IP4.ADDRESS device show "$dev" 2>/dev/null \
-        | sed '/^$/d' | tr '\n' ' ')
-    addresses=${addresses% }
-    if [ -n "$addresses" ]; then
-        say "  address on $dev: $addresses"
-    else
-        say "  no IPv4 address on $dev yet"
-    fi
-}
 
-activate() {
-    local name=$1 out dev psk
-    if is_active "$name"; then
-        dev=$(device_for "$name")
-        say "'$name' is already active${dev:+ on $dev}"
-        show_address "$dev"
-        return 0
-    fi
+def split_terse(line: str) -> list[str]:
+    """Split one nmcli -t line on unescaped colons and unescape values."""
+    fields: list[str] = []
+    current: list[str] = []
+    escaped = False
+    for char in line:
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == ":":
+            fields.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    fields.append("".join(current))
+    return fields
 
-    say "activating '$name'..."
-    if ! out=$(run nmcli connection up "$name" 2>&1); then
-        if grep -qi 'no secrets' <<<"$out"; then
-            warn "'$name' lost its stored passphrase; repairing the profile"
-            psk=$(run nmcli -s -g 802-11-wireless-security.psk connection show "$name" 2>/dev/null || true)
-            if [ -z "$psk" ]; then
-                say "'$name' has no stored passphrase."
-                say "run: nmcli --ask connection up '$name'"
-                return 1
-            fi
-            run nmcli connection modify "$name" wifi-sec.psk "$psk" wifi-sec.psk-flags 0 >/dev/null
-            if ! out=$(run nmcli connection up "$name" 2>&1); then
-                say "'$name' still failed: ${out//$'\n'/ }"
-                return 1
-            fi
-        else
-            say "'$name' failed: ${out//$'\n'/ }"
+
+def sudo_prefix() -> list[str]:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return []
+    return ["sudo"]
+
+
+def shown_command(argv: list[str]) -> str:
+    shown = list(argv)
+    for index, value in enumerate(shown[:-1]):
+        if value in ("wifi-sec.psk", "wifi-sec.wep-key0"):
+            shown[index + 1] = "***"
+    return " ".join(shown)
+
+
+class Nmcli:
+    def __init__(self, options: Options, sudo: list[str]) -> None:
+        self.options = options
+        self.sudo = sudo
+
+    def run(self, argv: list[str], *, capture: bool = False,
+            merge_stderr: bool = False, log: bool = True) -> subprocess.CompletedProcess[str]:
+        if log:
+            verbose(self.options, f"$ {shown_command(self.sudo + argv)}")
+        command = [*self.sudo, *argv]
+        if capture:
+            return subprocess.run(
+                command,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL,
+                check=False,
+            )
+        return subprocess.run(command, text=True, check=False)
+
+    def capture(self, argv: list[str], *, merge_stderr: bool = False,
+                log: bool = True) -> str:
+        result = self.run(argv, capture=True, merge_stderr=merge_stderr, log=log)
+        return result.stdout or ""
+
+
+def wifi_profiles(nmcli: Nmcli) -> list[tuple[str, str]]:
+    output = nmcli.capture(
+        ["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE", "connection", "show"],
+        merge_stderr=True,
+    )
+    profiles: list[tuple[str, str]] = []
+    for line in output.splitlines():
+        fields = split_terse(line)
+        if len(fields) < 2 or fields[1] != "802-11-wireless":
+            continue
+        state = "active" if len(fields) > 2 and fields[2] == "yes" else "inactive"
+        profiles.append((fields[0], state))
+    return profiles
+
+
+def is_active(nmcli: Nmcli, name: str) -> bool:
+    output = nmcli.capture(
+        ["nmcli", "-t", "-f", "NAME", "connection", "show", "--active"],
+    )
+    return any(split_terse(line)[0] == name for line in output.splitlines() if line)
+
+
+def device_for(nmcli: Nmcli, name: str) -> str:
+    output = nmcli.capture(
+        ["nmcli", "-t", "-f", "NAME,DEVICE", "connection", "show", "--active"],
+    )
+    for line in output.splitlines():
+        fields = split_terse(line)
+        if fields and fields[0] == name:
+            return fields[1] if len(fields) > 1 else ""
+
+    output = nmcli.capture(
+        ["nmcli", "-t", "-f", "DEVICE,TYPE", "device", "status"],
+    )
+    for line in output.splitlines():
+        fields = split_terse(line)
+        if len(fields) > 1 and fields[1] == "wifi":
+            return fields[0]
+    return ""
+
+
+def show_address(nmcli: Nmcli, device: str) -> None:
+    if not device:
+        return
+    output = nmcli.capture(
+        ["nmcli", "-g", "IP4.ADDRESS", "device", "show", device],
+    )
+    addresses = [line for line in output.splitlines() if line]
+    if addresses:
+        say(f"  address on {device}: {' '.join(addresses)}")
+    else:
+        say(f"  no IPv4 address on {device} yet")
+
+
+def activate(nmcli: Nmcli, name: str) -> bool:
+    if is_active(nmcli, name):
+        device = device_for(nmcli, name)
+        suffix = f" on {device}" if device else ""
+        say(f"'{name}' is already active{suffix}")
+        show_address(nmcli, device)
+        return True
+
+    say(f"activating '{name}'...")
+    result = nmcli.run(
+        ["nmcli", "connection", "up", name], capture=True, merge_stderr=True,
+    )
+    if result.returncode != 0:
+        output = result.stdout or ""
+        if "no secrets" in output.lower():
+            warn(f"'{name}' lost its stored passphrase; repairing the profile")
+            psk = nmcli.capture(
+                ["nmcli", "-s", "-g", "802-11-wireless-security.psk",
+                 "connection", "show", name],
+            ).strip()
+            if not psk:
+                say(f"'{name}' has no stored passphrase.")
+                say(f"run: nmcli --ask connection up '{name}'")
+                return False
+            nmcli.run(
+                ["nmcli", "connection", "modify", name, "wifi-sec.psk", psk,
+                 "wifi-sec.psk-flags", "0"],
+                capture=True,
+            )
+            retry = nmcli.run(
+                ["nmcli", "connection", "up", name], capture=True,
+                merge_stderr=True,
+            )
+            if retry.returncode != 0:
+                message = (retry.stdout or "").replace("\n", " ").strip()
+                say(f"'{name}' still failed: {message}")
+                return False
+        else:
+            message = output.replace("\n", " ").strip()
+            say(f"'{name}' failed: {message}")
+            return False
+
+    device = device_for(nmcli, name)
+    time.sleep(2)
+    suffix = f" on {device}" if device else ""
+    ok(f"'{name}'{suffix}")
+    show_address(nmcli, device)
+    return True
+
+
+def pick_one(items: list[str], prompt: str = "pick") -> str | None:
+    if not items:
+        return None
+
+    if os.environ.get("WIFI_PICK", "1") == "0":
+        return items[0]
+    if len(items) == 1:
+        return items[0]
+    if not sys.stdout.isatty():
+        return items[0]
+
+    try:
+        with open("/dev/tty", "r+") as tty:
+            print(prompt, file=sys.stderr)
+            for index, item in enumerate(items, start=1):
+                print(f"{index:3d}) {item}", file=sys.stderr)
+            print(f"Choose 1-{len(items)} [1]: ", end="", file=sys.stderr, flush=True)
+            answer = tty.readline().strip()
+            if not answer:
+                return items[0]
+            try:
+                choice = int(answer)
+            except ValueError:
+                return None
+            if 1 <= choice <= len(items):
+                return items[choice - 1]
+            return None
+    except OSError:
+        return items[0]
+
+
+def parse_args(argv: list[str]) -> Options:
+    options = Options()
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("--list", "-l"):
+            options.list_only = True
+        elif arg in ("-h", "--help", "help"):
+            sys.stdout.write(USAGE)
+            raise SystemExit(0)
+        elif arg == "--version":
+            print(f"wifi-uplink {VERSION}")
+            raise SystemExit(0)
+        elif arg in ("-v", "--verbose"):
+            options.verbose += 1
+        elif arg == "-vv":
+            options.verbose += 2
+        elif arg == "--":
+            i += 1
+            if i < len(argv):
+                die(f"unknown argument: {argv[i]} (try --help)")
+            break
+        else:
+            die(f"unknown argument: {arg} (try --help)")
+        i += 1
+    return options
+
+
+def main(argv: list[str]) -> int:
+    init_colors()
+    options = parse_args(argv)
+
+    if not shutil.which("nmcli"):
+        die("nmcli not found (is NetworkManager installed?)")
+
+    nmcli = Nmcli(options, sudo_prefix())
+    profiles = sorted(wifi_profiles(nmcli), key=lambda item: (item[1], item[0]))
+
+    if options.list_only:
+        if not profiles:
+            say("no wireless connection profiles found")
             return 1
-        fi
-    fi
+        width = max([len("NAME"), *(len(name) for name, _ in profiles)])
+        print(f"{'NAME':<{width}}  STATE")
+        for name, state in profiles:
+            if state == "active":
+                state = f"{GREEN}active{RESET}"
+            print(f"{name:<{width}}  {state}")
+        return 0
 
-    dev=$(device_for "$name")
-    sleep 2
-    ok "'$name'${dev:+ on $dev}"
-    show_address "$dev"
-    return 0
-}
+    if not profiles:
+        say("no wireless connection profiles found")
+        say("hint: nmcli device wifi connect <SSID> --ask")
+        return 1
 
-mapfile -t PROFILES < <(wifi_profiles | sort -t$'\t' -k2,2 -k1,1)
+    if len(profiles) == 1:
+        chosen = profiles[0][0]
+    else:
+        chosen = pick_one([f"{name}\t{state}" for name, state in profiles],
+                          "uplink profile")
+        if not chosen:
+            die("no profile selected")
+        chosen = chosen.split("\t", 1)[0]
 
-if [ "$LIST" = 1 ]; then
-    if [ ${#PROFILES[@]} -eq 0 ]; then
-        say "no wireless connection profiles found"
-        exit 1
-    fi
-    width=4
-    for line in "${PROFILES[@]}"; do
-        name=${line%%$'\t'*}
-        [ ${#name} -gt "$width" ] && width=${#name}
-    done
-    printf '%-*s  %s\n' "$width" "NAME" "STATE"
-    for line in "${PROFILES[@]}"; do
-        name=${line%%$'\t'*}
-        state=${line#*$'\t'}
-        if [ "$state" = "active" ]; then
-            state="${GREEN}active${RESET}"
-        fi
-        printf '%-*s  %s\n' "$width" "$name" "$state"
-    done
-    exit 0
-fi
+    if activate(nmcli, chosen):
+        return 0
 
-if [ ${#PROFILES[@]} -eq 0 ]; then
-    say "no wireless connection profiles found"
-    say "hint: nmcli device wifi connect <SSID> --ask"
-    exit 1
-fi
+    # Fallback: try the remaining profiles in order. This keeps a
+    # non-interactive run useful when the first profile is stale.
+    tried = 0
+    for name, _ in profiles:
+        if name == chosen:
+            continue
+        tried += 1
+        say(f"trying '{name}' instead...")
+        if activate(nmcli, name):
+            return 0
 
-if [ ${#PROFILES[@]} -eq 1 ]; then
-    CHOSEN=${PROFILES[0]%%$'\t'*}
-else
-    line=$(printf '%s\n' "${PROFILES[@]}" | pick_one "uplink profile" "NAME / STATE   enter: activate   esc: cancel") || line=""
-    [ -n "${line:-}" ] || die "no profile selected"
-    CHOSEN=${line%%$'\t'*}
-fi
+    if tried > 0:
+        die("no uplink profile could be activated")
+    die(f"could not activate '{chosen}'")
 
-if activate "$CHOSEN"; then
-    exit 0
-fi
 
-# Fallback: try the remaining profiles in order. This keeps a non-interactive
-# run useful when the first profile is stale.
-tried=0
-for line in "${PROFILES[@]}"; do
-    name=${line%%$'\t'*}
-    [ "$name" = "$CHOSEN" ] && continue
-    tried=$((tried + 1))
-    say "trying '$name' instead..."
-    if activate "$name"; then
-        exit 0
-    fi
-done
-
-if [ "$tried" -gt 0 ]; then
-    die "no uplink profile could be activated"
-fi
-die "could not activate '$CHOSEN'"
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
