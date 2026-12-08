@@ -110,10 +110,11 @@ function fish_prompt --description 'Write out the prompt'
         set -l escaped_root (string escape --style=regex -- $reporoot)
 
         # A worktree at ~/.git-worktrees/<repo>/<branch> is labelled
-        # <repo>/<branch>:/ instead of just <branch>:/.
+        # <repo>:/, matching the main checkout, instead of just <branch>:/.
         set -l label (basename "$reporoot")
         if string match -q -- "$worktree_root/*" "$reporoot"
-            set label (string replace -r '^'(string escape --style=regex -- $worktree_root)'/' '' -- $reporoot)
+            set -l relative (string replace -r '^'(string escape --style=regex -- $worktree_root)'/' '' -- $reporoot)
+            set label (string split -m1 / -- $relative)[1]
         end
 
         string replace // / (string replace -r '^'"$escaped_root"'($|/)' "$label"':$1/' -- $argv)
