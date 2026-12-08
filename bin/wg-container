@@ -1,172 +1,289 @@
-#!/bin/bash
-set -e
+#!/usr/bin/env python3
+"""Run commands inside a WireGuard network namespace.
 
-[[ $UID != 0 ]] && exec sudo -E "$(readlink -f "$0")" "$@"
+    wg-container up <flags> <configName>                # start a VPN connection
+    wg-container exec <flags> <configName?> <command>   # run in the namespace
+    wg-container down <flags> <configName?>             # stop a connection
+    wg-container direct <flags> <configName> <command>  # run without start/stop
+    wg-container list                                   # show active VPNs
+    wg-container help                                   # print this help
 
-freeIp() {
-    for i in $(seq 0 255); do
-        if ! grep -q "10.200.$i.0" $vpnIpPairFile; then
-            echo "$i"
-            return
-        fi
-    done
-    echo "no free ip found!" >&2
-    exit 1
-}
+The state file is <WG_CONTAINER_DIR>/vpnIpPairs (default /var/lib/wg-container).
+Only the Python standard library is used; ip, iptables, ufw, wg-quick and
+runuser must be installed.
+"""
+from __future__ import annotations
 
-usedIp() {
-    ip=$(grep -m 1 "$1" $vpnIpPairFile | awk '{print $3}')
-    if [ -n "$ip" ]; then
-        echo "$ip"
-    else
-        echo "ip not found for $1" >&2
-        exit 2
-    fi
-}
+import getopt
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
-defaultServer() {
-    server=$(grep -m 1 "vpn" $vpnIpPairFile | awk '{print $2}')
-    if [ -n "$server" ]; then
-        echo "$server"
-    else
-        echo "server of default vpn netns not found!" >&2
-        exit 3
-    fi
-}
+PROG = "wg-container"
+DEFAULT_INTERFACE = "enp5s0"
+VPN_DIR = Path(os.environ.get("WG_CONTAINER_DIR", "/var/lib/wg-container"))
+VPN_FILE = VPN_DIR / "vpnIpPairs"
+NETNS_DIR = Path(os.environ.get("WG_CONTAINER_NETNS_DIR", "/etc/netns"))
 
-up() {
-    if [ -n "$1" ]; then
-        server="$1"
-        if [[ $isMulti == true ]]; then
-            netnsName=$server
-        else
-            netnsName="vpn"
-        fi
-        mkdir -p $vpnIpPairLocation
-        touch $vpnIpPairFile
-        netnsIp=$(freeIp)
+VERBOSE = False
 
-        ip netns add "$netnsName"
-        ip netns exec "$netnsName" ip addr add 127.0.0.1/8 dev lo
-        ip netns exec "$netnsName" ip link set lo up
-        ip link add "${netnsName}d" type veth peer name "${netnsName}s"
-        ip link set "${netnsName}d" up
-        ip link set "${netnsName}s" netns "$netnsName" up
-        ip addr add "10.200.$netnsIp.1/24" dev "${netnsName}d"
-        ip netns exec "$netnsName" ip addr add "10.200.$netnsIp.2/24" dev "${netnsName}s"
-        ip netns exec "$netnsName" ip route add default via "10.200.$netnsIp.1" dev "${netnsName}s"
-        iptables -t nat -A POSTROUTING -s "10.200.$netnsIp.0/24" -o "$interface" -j MASQUERADE
-        mkdir -p "/etc/netns/$netnsName"
-        sh -c "echo 'nameserver 9.9.9.9' > /etc/netns/$netnsName/resolv.conf"
-        ip netns exec "$netnsName" wg-quick up "$server"
-        echo "$netnsName $server 10.200.$netnsIp.0" >> $vpnIpPairFile
-        ufw route allow in on "${netnsName}d" out on "$interface"
-        ufw reload
-    else
-        echo "Enter wireguard config name"
-    fi
-}
 
-down() {
-    if [[ $isMulti == true ]]; then
-        if [ -n "$1" ]; then
-            server="$1"
-        else
-            echo "Enter wireguard config name"
-            exit 4
-        fi
-        netnsName=$server
-    else
-        netnsName="vpn"
-        server=$(defaultServer)
-    fi
-    netnsIp=$(usedIp "$netnsName")
+def eprint(*args: object) -> None:
+    print(*args, file=sys.stderr)
 
-    ufw route delete allow in on "${netnsName}d" out on "$interface"
-    iptables -t nat -D POSTROUTING -s "$netnsIp/24" -o "$interface" -j MASQUERADE
-    ip netns exec "$netnsName" wg-quick down "$server"
-    rm -r "/etc/netns/$netnsName"
-    ip link delete "${netnsName}d"
-    ip netns delete "$netnsName"
-    sed -i "/$netnsName/d" $vpnIpPairFile
-    sed -i "/^$/d" $vpnIpPairFile
-    ufw reload
-}
 
-execi() {
-    if [[ $isMulti == true ]]; then
-        netnsName="$1"
-        shift
-    else
-        netnsName="vpn"
-    fi
+def run(argv: list[str]) -> int:
+    if VERBOSE:
+        eprint("+", *argv)
+    try:
+        result = subprocess.run(argv, check=False)
+    except OSError as exc:
+        eprint(f"{PROG}: {exc}")
+        raise SystemExit(127) from exc
+    if result.returncode != 0:
+        raise SystemExit(result.returncode)
+    return result.returncode
 
-    exec ip netns exec "$netnsName" runuser -u "$(id -un ${SUDO_UID:-$(id -u)})" -- "$@" &
-    wait $!
-}
 
-direct() {
-    isMulti=true;
-    server="$1"
-    shift
+def read_pairs(path: Path) -> list[list[str]]:
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    pairs: list[list[str]] = []
+    for line in lines:
+        fields = line.split()
+        if fields:
+            pairs.append(fields)
+    return pairs
 
-    up "$server"
 
-    set +e
-    execi "$server" "$@"
+def free_ip(path: Path) -> str:
+    used = {
+        fields[2] for fields in read_pairs(path) if len(fields) > 2
+    }
+    for index in range(256):
+        candidate = f"10.200.{index}.0"
+        if candidate not in used:
+            return str(index)
+    eprint("no free ip found!")
+    raise SystemExit(1)
 
-    set -e
-    down "$server"
-}
 
-showlist() {
-    echo -e "netnsName\tserver\t\tused ip"
-    echo "------------------------------------------"
-    awk '{printf "%-15s %-15s %-1s\n", $1, $2, $3}' $vpnIpPairFile
-}
+def used_ip(path: Path, name: str) -> str:
+    for fields in read_pairs(path):
+        if fields[0] == name:
+            if len(fields) > 2:
+                return fields[2]
+            break
+    eprint(f"ip not found for {name}")
+    raise SystemExit(2)
 
-showhelp() {
-    echo "Commands:"
-    echo "  wg-container up <flags> <configName>                # Start VPN connection to <configName>"
-    echo "  wg-container exec <flags> <configName?> <command>   # Execute <command> in the VPN namespace"
-    echo "  wg-container down <flags> <configName?>             # Stop VPN connection to <configName>"
-    echo "  wg-container direct <flags> <configName> <command>  # Run <command> in <configName> without starting or stopping it"
-    echo "  wg-container list                                   # Show currently active vpns"
-    echo "  wg-container help                                   # Print this help text"
-    echo "Flags:"
-    echo "  -i <interface>  # Set the used network interface. Default is \"enp5s0\""
-    echo "  -v              # Enable verbose mode / get more debug info"
-    echo "  -h              # Print this help text"
-    echo "  -m              # Use multi mode"
-    exit 0
-}
 
-command="$1"
-shift
+def default_server(path: Path) -> str:
+    for fields in read_pairs(path):
+        if fields[0] == "vpn":
+            if len(fields) > 1:
+                return fields[1]
+            break
+    eprint("server of default vpn netns not found!")
+    raise SystemExit(3)
 
-interface="enp5s0"
-vpnIpPairLocation="/var/lib/wg-container"
-# Structure of vpnIpPairFile: <netnsName> <server> <ip>
-vpnIpPairFile="/var/lib/wg-container/vpnIpPairs"
 
-while getopts "i:vhm" flag; do
-  case $flag in
-    i)  interface=$OPTARG ;;
-    v)  set -x ;;
-    h)  showhelp ;;
-    m)  isMulti=true ;;
-    *)  echo "Unknown flag $flag" >&2; exit 5;;
-  esac
-done
+def remove_pair(path: Path, name: str) -> None:
+    keep = [
+        line for line in path.read_text(errors="replace").splitlines()
+        if line.split() and line.split()[0] != name
+    ]
+    path.write_text("".join(f"{line}\n" for line in keep))
 
-shift $((OPTIND-1))
 
-case "$command" in
-    up) up "$@" ;;
-    down) down "$@" ;;
-    exec) execi "$@" ;;
-    direct) direct "$@" ;;
-    list) showlist ;;
-    help)   showhelp ;;
-    *) echo "Usage: $0 up|down|exec|direct|list|help" >&2; exit 1 ;;
-esac
+def up(server: str, multi: bool, interface: str) -> int:
+    if not server:
+        print("Enter wireguard config name")
+        return 0
+
+    netns = server if multi else "vpn"
+    VPN_DIR.mkdir(parents=True, exist_ok=True)
+    VPN_FILE.touch()
+    netns_ip = free_ip(VPN_FILE)
+
+    device = f"{netns}d"
+    peer = f"{netns}s"
+    subnet = f"10.200.{netns_ip}.0"
+
+    run(["ip", "netns", "add", netns])
+    run(["ip", "netns", "exec", netns, "ip", "addr", "add", "127.0.0.1/8", "dev", "lo"])
+    run(["ip", "netns", "exec", netns, "ip", "link", "set", "lo", "up"])
+    run(["ip", "link", "add", device, "type", "veth", "peer", "name", peer])
+    run(["ip", "link", "set", device, "up"])
+    run(["ip", "link", "set", peer, "netns", netns, "up"])
+    run(["ip", "addr", "add", f"10.200.{netns_ip}.1/24", "dev", device])
+    run(["ip", "netns", "exec", netns, "ip", "addr", "add",
+         f"10.200.{netns_ip}.2/24", "dev", peer])
+    run(["ip", "netns", "exec", netns, "ip", "route", "add", "default",
+         "via", f"10.200.{netns_ip}.1", "dev", peer])
+    run(["iptables", "-t", "nat", "-A", "POSTROUTING", "-s", f"{subnet}/24",
+         "-o", interface, "-j", "MASQUERADE"])
+
+    netns_config = NETNS_DIR / netns
+    netns_config.mkdir(parents=True, exist_ok=True)
+    (netns_config / "resolv.conf").write_text("nameserver 9.9.9.9\n")
+
+    run(["ip", "netns", "exec", netns, "wg-quick", "up", server])
+    with VPN_FILE.open("a") as handle:
+        handle.write(f"{netns} {server} {subnet}\n")
+    run(["ufw", "route", "allow", "in", "on", device, "out", "on", interface])
+    run(["ufw", "reload"])
+    return 0
+
+
+def down(server: str, multi: bool, interface: str) -> int:
+    if multi:
+        if not server:
+            print("Enter wireguard config name")
+            raise SystemExit(4)
+        netns = server
+    else:
+        netns = "vpn"
+        server = default_server(VPN_FILE)
+
+    netns_ip = used_ip(VPN_FILE, netns)
+    device = f"{netns}d"
+
+    run(["ufw", "route", "delete", "allow", "in", "on", device, "out", "on", interface])
+    run(["iptables", "-t", "nat", "-D", "POSTROUTING", "-s", f"{netns_ip}/24",
+         "-o", interface, "-j", "MASQUERADE"])
+    run(["ip", "netns", "exec", netns, "wg-quick", "down", server])
+
+    netns_config = NETNS_DIR / netns
+    if netns_config.is_dir():
+        shutil.rmtree(netns_config)
+    run(["ip", "link", "delete", device])
+    run(["ip", "netns", "delete", netns])
+    remove_pair(VPN_FILE, netns)
+    run(["ufw", "reload"])
+    return 0
+
+
+def caller_user() -> str:
+    uid = os.environ.get("SUDO_UID") or str(os.getuid())
+    try:
+        return pwd.getpwuid(int(uid)).pw_name
+    except (KeyError, ValueError):
+        return pwd.getpwuid(os.getuid()).pw_name
+
+
+def execi(args: list[str], multi: bool) -> int:
+    if multi:
+        netns = args[0] if args else ""
+        args = args[1:]
+    else:
+        netns = "vpn"
+
+    argv = ["ip", "netns", "exec", netns, "runuser", "-u", caller_user(), "--", *args]
+    if VERBOSE:
+        eprint("+", *argv)
+    try:
+        return subprocess.run(argv, check=False).returncode
+    except OSError as exc:
+        eprint(f"{PROG}: {exc}")
+        return 127
+
+
+def direct(server: str, args: list[str], interface: str) -> int:
+    up(server, True, interface)
+    execi([server, *args], True)
+    return down(server, True, interface)
+
+
+def show_list() -> int:
+    print("netnsName\tserver\t\tused ip")
+    print("------------------------------------------")
+    for fields in read_pairs(VPN_FILE):
+        name = fields[0]
+        server = fields[1] if len(fields) > 1 else ""
+        address = fields[2] if len(fields) > 2 else ""
+        print(f"{name:<15} {server:<15} {address:<1}")
+    return 0
+
+
+def show_help() -> int:
+    print("Commands:")
+    print("  wg-container up <flags> <configName>                # Start VPN connection to <configName>")
+    print("  wg-container exec <flags> <configName?> <command>   # Execute <command> in the VPN namespace")
+    print("  wg-container down <flags> <configName?>             # Stop VPN connection to <configName>")
+    print("  wg-container direct <flags> <configName> <command>  # Run <command> in <configName> without starting or stopping it")
+    print("  wg-container list                                   # Show currently active vpns")
+    print("  wg-container help                                   # Print this help text")
+    print("Flags:")
+    print("  -i <interface>  # Set the used network interface. Default is \"enp5s0\"")
+    print("  -v              # Enable verbose mode / get more debug info")
+    print("  -h              # Print this help text")
+    print("  -m              # Use multi mode")
+    return 0
+
+
+def maybe_reexec_root(command: str, argv: list[str]) -> None:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return
+    if command not in ("up", "down", "exec", "direct"):
+        return
+    if shutil.which("sudo") is None:
+        return
+    self_path = str(Path(sys.argv[0]).resolve())
+    try:
+        os.execvp("sudo", ["sudo", "-E", self_path, *argv])
+    except OSError as exc:
+        eprint(f"{PROG}: {exc}")
+        raise SystemExit(127) from exc
+
+
+def main(argv: list[str]) -> int:
+    global VERBOSE
+
+    interface = DEFAULT_INTERFACE
+    multi = False
+    try:
+        options, rest = getopt.getopt(argv, "i:vhm")
+    except getopt.GetoptError as exc:
+        eprint(f"Unknown flag {exc.opt}")
+        return 5
+
+    for option, value in options:
+        if option == "-i":
+            interface = value
+        elif option == "-v":
+            VERBOSE = True
+        elif option == "-h":
+            return show_help()
+        elif option == "-m":
+            multi = True
+
+    command = rest[0] if rest else ""
+    args = rest[1:]
+    maybe_reexec_root(command, argv)
+
+    if command == "up":
+        return up(args[0] if args else "", multi, interface)
+    if command == "down":
+        return down(args[0] if args else "", multi, interface)
+    if command == "exec":
+        return execi(args, multi)
+    if command == "direct":
+        server = args[0] if args else ""
+        return direct(server, args[1:], interface)
+    if command == "list":
+        return show_list()
+    if command == "help":
+        return show_help()
+
+    eprint(f"Usage: {PROG} up|down|exec|direct|list|help")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
