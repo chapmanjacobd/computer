@@ -5,15 +5,102 @@
 #   wifi-ap ssh sudo ~/bin/wifi-uplink
 #   wifi-ap ssh sudo ~/bin/wifi-uplink --list
 #
-# It lists wireless connection profiles, lets you fzf-pick one (when
-# interactive), activates it, and retries once after fixing a profile whose PSK
-# is agent-owned ("no secrets: No agents were available").
+# It lists wireless connection profiles, lets you pick one (when interactive),
+# activates it, and repairs a profile whose PSK became agent-owned
+# ("no secrets: No agents were available").
+#
+# This file deliberately has no dependency on the other wifi-* scripts so it
+# can be copied to the target on its own.
 set -u
 
-# Local selector so this file stays standalone when copied to the target.
+VERSION=2.0
+VERBOSE=0
+LIST=0
+CHOSEN=""
+
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+    RED=$'\e[31m'
+    GREEN=$'\e[32m'
+    YELLOW=$'\e[33m'
+    DIM=$'\e[2m'
+    RESET=$'\e[0m'
+else
+    RED=""
+    GREEN=""
+    YELLOW=""
+    DIM=""
+    RESET=""
+fi
+
+usage() {
+    cat <<'EOF'
+usage: wifi-uplink [--list] [-v] [--help]
+
+Restore this machine's Wi-Fi STA uplink after it came up AP-only.
+
+  wifi-uplink              pick a wireless profile and activate it
+  wifi-uplink --list       list wireless profiles and their state
+  wifi-uplink -v           log the nmcli commands being run
+
+Run it on the machine that lost its uplink, usually over the AP:
+
+  wifi-ap ssh sudo ~/bin/wifi-uplink
+  wifi-ap ssh sudo ~/bin/wifi-uplink --list
+
+When several profiles exist, fzf picks one; otherwise a numbered menu is
+used. Set WIFI_PICK=0 to take the first profile without prompting.
+EOF
+}
+
+say() { printf '%s\n' "$*" >&2; }
+ok() { printf '%s%s%s %s\n' "$GREEN" "restored" "$RESET" "$*" >&2; }
+warn() { printf '%s%s%s %s\n' "$YELLOW" "!" "$RESET" "$*" >&2; }
+err() { printf '%s%s %s%s\n' "$RED" "wifi-uplink:" "$*" "$RESET" >&2; }
+die() { err "$*"; exit 1; }
+vb() { [ "$VERBOSE" -gt 0 ] || return 0; printf '%s%s%s\n' "$DIM" "  $*" "$RESET" >&2; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --list|-l) LIST=1 ;;
+        -h|--help|help) usage; exit 0 ;;
+        --version) printf 'wifi-uplink %s\n' "$VERSION"; exit 0 ;;
+        -v|--verbose) VERBOSE=$((VERBOSE + 1)) ;;
+        -vv) VERBOSE=$((VERBOSE + 2)) ;;
+        --) shift; break ;;
+        *) die "unknown argument: $1 (try --help)" ;;
+    esac
+    shift
+done
+
+command -v nmcli >/dev/null 2>&1 || die "nmcli not found (is NetworkManager installed?)"
+if [ "$(id -u)" = 0 ]; then
+    SUDO=()
+else
+    SUDO=(sudo)
+fi
+
+run() {
+    if [ "$VERBOSE" -gt 0 ]; then
+        local -a shown=("$@")
+        local i
+        for i in "${!shown[@]}"; do
+            case "${shown[$i]}" in
+                wifi-sec.psk|wifi-sec.wep-key0) shown[$((i + 1))]="***" ;;
+            esac
+        done
+        vb "\$ ${shown[*]}"
+    fi
+    "${SUDO[@]}" "$@"
+}
+
+read_run() {
+    vb "\$ $*"
+    "$@"
+}
+
 pick_one() {
-    local prompt="${1:-pick}"
-    local -a items=()
+    local prompt="${1:-pick}" header="${2:-}"
+    local -a items=() fzf_args=()
     local line
     while IFS= read -r line; do
         items+=("$line")
@@ -21,100 +108,148 @@ pick_one() {
     if [ ${#items[@]} -eq 0 ]; then
         return 1
     fi
+
     if [ "${WIFI_PICK:-1}" != "0" ] && command -v fzf >/dev/null 2>&1 && [ -t 1 ]; then
-        printf '%s\n' "${items[@]}" \
-            | fzf --reverse --height=40% --no-multi --prompt="$prompt "
+        fzf_args=(--reverse --height=40% --no-multi --prompt="$prompt ")
+        [ -n "$header" ] && fzf_args+=(--header "$header")
+        printf '%s\n' "${items[@]}" | fzf "${fzf_args[@]}"
         return $?
     fi
+
+    if [ "${WIFI_PICK:-1}" = "0" ]; then
+        printf '%s\n' "${items[0]}"
+        return 0
+    fi
+
     if [ ${#items[@]} -eq 1 ]; then
         printf '%s\n' "${items[0]}"
         return 0
     fi
+
     if [ -r /dev/tty ] && [ -t 1 ]; then
         local i choice
         for i in "${!items[@]}"; do
             printf '%3d) %s\n' "$((i + 1))" "${items[$i]}" >&2
         done
-        printf 'Choose 1-%d: ' "${#items[@]}" >&2
+        printf 'Choose 1-%d [1]: ' "${#items[@]}" >&2
         read -r choice < /dev/tty || return 1
+        [ -z "$choice" ] && choice=1
         if [ "$choice" -ge 1 ] 2>/dev/null && [ "$choice" -le ${#items[@]} ]; then
             printf '%s\n' "${items[$((choice - 1))]}"
             return 0
         fi
         return 1
     fi
+
     printf '%s\n' "${items[0]}"
 }
 
-if [ "$(id -u)" = 0 ]; then
-    SUDO=()
-else
-    SUDO=(sudo -n)
-fi
-run() { "${SUDO[@]}" "$@"; }
-
 wifi_profiles() {
-    run nmcli -t -f NAME,TYPE,ACTIVE connection show \
-        | awk -F: '$2 == "802-11-wireless" { print $1 "\t" ($3 == "yes" ? "active" : "-") }'
+    read_run nmcli -t -f NAME,TYPE,ACTIVE connection show \
+        | awk -F: '$2 == "802-11-wireless" { print $1 "\t" ($3 == "yes" ? "active" : "inactive") }'
+}
+
+is_active() {
+    read_run nmcli -t -f NAME connection show --active 2>/dev/null \
+        | grep -Fxq -- "$1"
 }
 
 device_for() {
     local name=$1 dev
-    dev=$(run nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null \
+    dev=$(read_run nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null \
         | awk -F: -v n="$name" '$1 == n { print $2; exit }')
     if [ -z "$dev" ]; then
-        dev=$(run nmcli -t -f DEVICE,TYPE device status | awk -F: '$2 == "wifi" { print $1; exit }')
+        dev=$(read_run nmcli -t -f DEVICE,TYPE device status 2>/dev/null \
+            | awk -F: '$2 == "wifi" { print $1; exit }')
     fi
     printf '%s\n' "$dev"
 }
 
+show_address() {
+    local dev=$1 addresses
+    [ -n "$dev" ] || return 0
+    addresses=$(read_run nmcli -g IP4.ADDRESS device show "$dev" 2>/dev/null \
+        | sed '/^$/d' | tr '\n' ' ')
+    addresses=${addresses% }
+    if [ -n "$addresses" ]; then
+        say "  address on $dev: $addresses"
+    else
+        say "  no IPv4 address on $dev yet"
+    fi
+}
+
 activate() {
     local name=$1 out dev psk
+    if is_active "$name"; then
+        dev=$(device_for "$name")
+        say "'$name' is already active${dev:+ on $dev}"
+        show_address "$dev"
+        return 0
+    fi
+
+    say "activating '$name'..."
     if ! out=$(run nmcli connection up "$name" 2>&1); then
-        if grep -qi 'no secrets' <<< "$out"; then
+        if grep -qi 'no secrets' <<<"$out"; then
+            warn "'$name' lost its stored passphrase; repairing the profile"
             psk=$(run nmcli -s -g 802-11-wireless-security.psk connection show "$name" 2>/dev/null || true)
-            if [ -n "$psk" ]; then
-                run nmcli connection modify "$name" wifi-sec.psk "$psk" wifi-sec.psk-flags 0
-                if ! out=$(run nmcli connection up "$name" 2>&1); then
-                    echo "$name: $out" >&2
-                    return 1
-                fi
-            else
-                echo "$name: no stored passphrase; run 'nmcli --ask connection up \"$name\"'" >&2
+            if [ -z "$psk" ]; then
+                say "'$name' has no stored passphrase."
+                say "run: nmcli --ask connection up '$name'"
+                return 1
+            fi
+            run nmcli connection modify "$name" wifi-sec.psk "$psk" wifi-sec.psk-flags 0 >/dev/null
+            if ! out=$(run nmcli connection up "$name" 2>&1); then
+                say "'$name' still failed: ${out//$'\n'/ }"
                 return 1
             fi
         else
-            echo "$name: $out" >&2
+            say "'$name' failed: ${out//$'\n'/ }"
             return 1
         fi
     fi
+
     dev=$(device_for "$name")
     sleep 2
-    echo "restored: $name"
-    if [ -n "$dev" ]; then
-        run ip -brief -4 addr show "$dev" || true
-    fi
+    ok "'$name'${dev:+ on $dev}"
+    show_address "$dev"
     return 0
 }
 
-mapfile -t PROFILES < <(wifi_profiles)
+mapfile -t PROFILES < <(wifi_profiles | sort -t$'\t' -k2,2 -k1,1)
 
-if [ "${1:-}" = "--list" ]; then
-    printf 'NAME\tSTATE\n'
-    printf '%s\n' "${PROFILES[@]}"
+if [ "$LIST" = 1 ]; then
+    if [ ${#PROFILES[@]} -eq 0 ]; then
+        say "no wireless connection profiles found"
+        exit 1
+    fi
+    width=4
+    for line in "${PROFILES[@]}"; do
+        name=${line%%$'\t'*}
+        [ ${#name} -gt "$width" ] && width=${#name}
+    done
+    printf '%-*s  %s\n' "$width" "NAME" "STATE"
+    for line in "${PROFILES[@]}"; do
+        name=${line%%$'\t'*}
+        state=${line#*$'\t'}
+        if [ "$state" = "active" ]; then
+            state="${GREEN}active${RESET}"
+        fi
+        printf '%-*s  %s\n' "$width" "$name" "$state"
+    done
     exit 0
 fi
 
 if [ ${#PROFILES[@]} -eq 0 ]; then
-    echo "no wireless connection profiles found" >&2
+    say "no wireless connection profiles found"
+    say "hint: nmcli device wifi connect <SSID> --ask"
     exit 1
 fi
 
 if [ ${#PROFILES[@]} -eq 1 ]; then
     CHOSEN=${PROFILES[0]%%$'\t'*}
 else
-    line=$(printf '%s\n' "${PROFILES[@]}" | pick_one "uplink profile") || line=""
-    [ -n "${line:-}" ] || { echo "no profile selected" >&2; exit 1; }
+    line=$(printf '%s\n' "${PROFILES[@]}" | pick_one "uplink profile" "NAME / STATE   enter: activate   esc: cancel") || line=""
+    [ -n "${line:-}" ] || die "no profile selected"
     CHOSEN=${line%%$'\t'*}
 fi
 
@@ -122,14 +257,20 @@ if activate "$CHOSEN"; then
     exit 0
 fi
 
-# Fallback: try the remaining profiles in order (useful over a non-tty SSH).
+# Fallback: try the remaining profiles in order. This keeps a non-interactive
+# run useful when the first profile is stale.
+tried=0
 for line in "${PROFILES[@]}"; do
     name=${line%%$'\t'*}
     [ "$name" = "$CHOSEN" ] && continue
+    tried=$((tried + 1))
+    say "trying '$name' instead..."
     if activate "$name"; then
         exit 0
     fi
 done
 
-echo "no uplink profile could be activated" >&2
-exit 1
+if [ "$tried" -gt 0 ]; then
+    die "no uplink profile could be activated"
+fi
+die "could not activate '$CHOSEN'"
