@@ -19,9 +19,6 @@ audio-display=no
 deband=no
 tscale=oversample
 
-cache=yes
-demuxer-readahead-secs=120
-
 input-ipc-server=~/.config/mpv/socket
 
 ytdl-format=bestvideo[height<=576][fps<=?31][vcodec!=?vp9]+bestaudio/best[height<=576]/best
@@ -30,7 +27,7 @@ ytdl-raw-options-append='abort-on-error='
 ytdl-raw-options-append='sub-lang=en,en.*,write-sub='
 
 #vo=gpu
-#hwdec=auto-copy
+hwdec=vaapi
 video-sync=display-resample
 hr-seek=absolute
 
@@ -46,10 +43,10 @@ screenshot-directory=~/sync/image/other/
 screenshot-template=mpv-%F-%wH%wM_%wS.%wT
 
 save-position-on-quit
-watch-later-options=vid,aid,sid,volume,start,speed,sub-visibility,sub-delay,sub-speed,deinterlace,video-crop,video-aspect-override,video-aspect-method
+watch-later-options=vid,aid,sid,volume,start,speed,sub-visibility,sub-delay,sub-speed,sub-pos,sub-scale,audio-delay,deinterlace,video-crop,video-aspect-override,video-aspect-method,video-rotate
 write-filename-in-watch-later-config
 
-alang=ja,jp,jpn,kr,krn,cn,ch,de,deu,ger,eng,en,enUS,en-US,English
+alang=ja,ko,zh,de,en
 slang=en,eng
 blend-subtitles=no
 volume=80
@@ -92,6 +89,12 @@ speed=0.5
 
 [extension.gif]
 interpolation=no
+
+[protocol.http]
+demuxer-readahead-secs=120
+
+[protocol.https]
+demuxer-readahead-secs=120
 
 [live]
 no-resume-playback
