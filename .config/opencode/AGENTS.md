@@ -9,7 +9,7 @@
 
 - Make a commit per related change as you go.
 - Stage and commit the files that belong to each change. Keep unrelated edits in separate commits.
-- Add fixup! commits if you test something and need to make a change related to an earlier commit.
+- Add fixup! commits if you test something and need to make a change related to an earlier unpushed commit.
 - If another person helped review or provided ideas add them as a co-author
 - Keep changes local. Only transmit changes to remotes when explicitly instructed to
 - Don't amend commits unless explicitly instructed to
