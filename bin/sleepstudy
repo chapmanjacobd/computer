@@ -1,9 +1,10 @@
 #!/usr/bin/python3
 """Count where processes sleep in the kernel.
 
-Samples /proc/<pid>/wchan and reports how often each process, or each kernel
-function, is seen sleeping. wchan only names the innermost kernel frame, so the
-counts are a coarse view of where waiting time goes.
+Samples /proc/<pid>/task/<tid>/wchan and reports how often each process (or
+thread), or each kernel function, is seen sleeping. wchan only names the
+innermost kernel frame, so the counts are a coarse view of where waiting time
+goes.
 """
 
 import argparse
@@ -20,6 +21,7 @@ DEFAULT_INTERVAL = 0.1
 
 class Sleeper(NamedTuple):
     pid: str
+    tid: str
     function: str
     command: str
     comm: str
@@ -28,6 +30,11 @@ class Sleeper(NamedTuple):
     def label(self) -> str:
         """Command line, or [comm] for kernel threads, which have no cmdline."""
         return self.command or f"[{self.comm}]"
+
+    @property
+    def task(self) -> str:
+        """pid for the main thread, pid/tid for the others."""
+        return self.pid if self.tid == self.pid else f"{self.pid}/{self.tid}"
 
 
 def positive_float(text: str) -> float:
@@ -43,6 +50,7 @@ def parse_args():
     parser.add_argument("--time", "-t", type=positive_float, default=4.1, help="Profiling time in seconds")
     parser.add_argument("--interval", "-i", type=positive_float, default=DEFAULT_INTERVAL, help="Seconds between samples")
     parser.add_argument("--percent", "-p", action="store_true", help="Add each row's share of all sleeping observations")
+    parser.add_argument("--threads", "-T", action="store_true", help="Count each thread instead of only process leaders")
     return parser.parse_args()
 
 
@@ -51,23 +59,48 @@ def read_text(path: str) -> str:
         return f.read()
 
 
-def scan(proc_root: str = "/proc") -> list[Sleeper]:
-    """Return the processes under proc_root that are currently sleeping."""
+def task_dirs(proc_root: str, pid: str, include_threads: bool) -> list[tuple[str, str]]:
+    """Return (tid, task directory) pairs for a process."""
+    task_root = f"{proc_root}/{pid}/task"
+    if not include_threads:
+        return [(pid, f"{task_root}/{pid}")]
+
+    try:
+        return [(tid, f"{task_root}/{tid}") for tid in os.listdir(task_root) if tid.isdigit()]
+    except OSError:
+        return []  # the process exited while we were reading it
+
+
+def scan(proc_root: str = "/proc", include_threads: bool = False) -> list[Sleeper]:
+    """Return the tasks under proc_root that are currently sleeping."""
     sleepers = []
     for pid in os.listdir(proc_root):
         if not pid.isdigit():
             continue
 
-        try:
-            function = read_text(f"{proc_root}/{pid}/wchan").strip()
+        command = None
+        for tid, task_dir in task_dirs(proc_root, pid, include_threads):
+            try:
+                function = read_text(f"{task_dir}/wchan").strip()
+            except OSError:
+                continue
             if function in ("", "0"):
                 continue  # running (or zombie) tasks have no wchan
-            command = read_text(f"{proc_root}/{pid}/cmdline").replace("\0", " ").strip()
-            comm = read_text(f"{proc_root}/{pid}/comm").strip()
-        except OSError:
-            continue  # the process exited while we were reading it
 
-        sleepers.append(Sleeper(pid, function, command, comm))
+            if command is None:
+                try:
+                    command = read_text(f"{proc_root}/{pid}/cmdline").replace("\0", " ").strip()
+                except OSError:
+                    break  # the process exited while we were reading it
+
+            comm = ""
+            if not command:
+                try:
+                    comm = read_text(f"{task_dir}/comm").strip()
+                except OSError:
+                    continue
+
+            sleepers.append(Sleeper(pid, tid, function, command, comm))
 
     return sleepers
 
@@ -79,7 +112,7 @@ def tally(sleepers: Iterable[Sleeper], aggregate_system: bool) -> Counter:
     return counts
 
 
-def collect(seconds: float, interval: float, aggregate_system: bool) -> Counter:
+def collect(seconds: float, interval: float, aggregate_system: bool, include_threads: bool) -> Counter:
     counts: Counter = Counter()
     own_pid = str(os.getpid())
     next_sample = time.monotonic()
@@ -87,7 +120,7 @@ def collect(seconds: float, interval: float, aggregate_system: bool) -> Counter:
 
     try:
         while time.monotonic() < deadline:
-            counts.update(tally((s for s in scan() if s.pid != own_pid), aggregate_system))
+            counts.update(tally((s for s in scan(include_threads=include_threads) if s.pid != own_pid), aggregate_system))
 
             # Keep the cadence even when a scan takes longer than the interval.
             next_sample = max(next_sample + interval, time.monotonic())
@@ -114,14 +147,14 @@ def report(counts: Counter, aggregate_system: bool, show_percent: bool) -> None:
         for function, count in rows:
             print(f"{format_count(count, total, show_percent)}\t{function}")
     else:
-        rows = sorted(counts.items(), key=lambda item: (-item[1], item[0].label, item[0].function))
+        rows = sorted(counts.items(), key=lambda item: (-item[1], item[0].label, item[0].task, item[0].function))
         for sleeper, count in rows:
-            print(f"{format_count(count, total, show_percent)}\t{sleeper.function}\t{sleeper.label}:{sleeper.pid}")
+            print(f"{format_count(count, total, show_percent)}\t{sleeper.function}\t{sleeper.label}:{sleeper.task}")
 
 
 def main() -> None:
     args = parse_args()
-    counts = collect(args.time, args.interval, args.aggregate_system)
+    counts = collect(args.time, args.interval, args.aggregate_system, args.threads)
     report(counts, args.aggregate_system, args.percent)
 
 

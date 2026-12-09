@@ -12,13 +12,21 @@ def sleepstudy(load_script):
     return load_script("sleepstudy")
 
 
+def add_task(process, tid, *, wchan, comm=b"process"):
+    """Create a fake /proc/<pid>/task/<tid> directory."""
+    task = process / "task" / str(tid)
+    task.mkdir(parents=True, exist_ok=True)
+    (task / "wchan").write_text(wchan)
+    (task / "comm").write_bytes(comm)
+
+
 def add_process(root, pid, *, wchan, cmdline=b"", comm=b"process"):
-    """Create a fake /proc/<pid> directory under *root*."""
+    """Create a fake process with one task, returning its /proc/<pid> directory."""
     process = root / pid
     process.mkdir()
-    (process / "wchan").write_text(wchan)
     (process / "cmdline").write_bytes(cmdline)
-    (process / "comm").write_bytes(comm)
+    add_task(process, pid, wchan=wchan, comm=comm)
+    return process
 
 
 def test_scan_finds_sleeping_processes_and_skips_running_ones(sleepstudy, tmp_path):
@@ -26,7 +34,7 @@ def test_scan_finds_sleeping_processes_and_skips_running_ones(sleepstudy, tmp_pa
     add_process(tmp_path, "11", wchan="0\n", cmdline=b"busy\x00", comm=b"busy")
     add_process(tmp_path, "12", wchan="worker_thread\n", comm=b"kworker/0:1")
 
-    sleepers = {sleeper.pid: sleeper for sleeper in sleepstudy.scan(str(tmp_path))}
+    sleepers = {sleeper.tid: sleeper for sleeper in sleepstudy.scan(str(tmp_path))}
 
     assert set(sleepers) == {"10", "12"}
     assert sleepers["10"].function == "hrtimer_nanosleep"
@@ -34,10 +42,34 @@ def test_scan_finds_sleeping_processes_and_skips_running_ones(sleepstudy, tmp_pa
     assert sleepers["12"].label == "[kworker/0:1]"
 
 
+def test_scan_with_threads_reports_each_sleeping_thread(sleepstudy, tmp_path):
+    process = add_process(tmp_path, "100", wchan="0\n", cmdline=b"server\x00", comm=b"server")
+    add_task(process, "100", wchan="ep_poll\n", comm=b"server")
+    add_task(process, "101", wchan="futex_do_wait\n", comm=b"worker")
+    add_task(process, "102", wchan="0\n", comm=b"worker")
+
+    sleepers = sorted(sleepstudy.scan(str(tmp_path), include_threads=True))
+
+    assert [(sleeper.pid, sleeper.tid, sleeper.function) for sleeper in sleepers] == [
+        ("100", "100", "ep_poll"),
+        ("100", "101", "futex_do_wait"),
+    ]
+
+
+def test_scan_ignores_non_leader_threads_by_default(sleepstudy, tmp_path):
+    process = add_process(tmp_path, "100", wchan="ep_poll\n", cmdline=b"server\x00", comm=b"server")
+    add_task(process, "101", wchan="futex_do_wait\n", comm=b"worker")
+
+    [sleeper] = sleepstudy.scan(str(tmp_path))
+
+    assert (sleeper.pid, sleeper.tid) == ("100", "100")
+
+
 def test_scan_skips_processes_that_disappear_mid_read(sleepstudy, tmp_path):
-    # wchan exists but the other files do not, as if the process exited between reads.
-    (tmp_path / "42").mkdir()
-    (tmp_path / "42" / "wchan").write_text("do_wait\n")
+    # wchan exists but cmdline does not, as if the process exited between reads.
+    process = tmp_path / "42"
+    (process / "task").mkdir(parents=True)
+    add_task(process, "42", wchan="do_wait\n")
 
     assert sleepstudy.scan(str(tmp_path)) == []
 
@@ -52,9 +84,9 @@ def test_scan_survives_non_utf8_command_lines(sleepstudy, tmp_path):
 
 def test_tally_groups_sleepers_by_function(sleepstudy):
     sleepers = [
-        sleepstudy.Sleeper("1", "ep_poll", "server", "server"),
-        sleepstudy.Sleeper("2", "ep_poll", "client", "client"),
-        sleepstudy.Sleeper("3", "do_wait", "shell", "shell"),
+        sleepstudy.Sleeper("1", "1", "ep_poll", "server", ""),
+        sleepstudy.Sleeper("2", "2", "ep_poll", "client", ""),
+        sleepstudy.Sleeper("3", "3", "do_wait", "shell", ""),
     ]
 
     counts = sleepstudy.tally(sleepers, aggregate_system=True)
@@ -64,8 +96,8 @@ def test_tally_groups_sleepers_by_function(sleepstudy):
 
 def test_tally_keeps_processes_separate(sleepstudy):
     sleepers = [
-        sleepstudy.Sleeper("1", "ep_poll", "server", "server"),
-        sleepstudy.Sleeper("2", "ep_poll", "client", "client"),
+        sleepstudy.Sleeper("1", "1", "ep_poll", "server", ""),
+        sleepstudy.Sleeper("2", "2", "ep_poll", "client", ""),
     ]
 
     counts = sleepstudy.tally(sleepers, aggregate_system=False)
@@ -97,8 +129,24 @@ def test_report_percentage_is_share_of_all_sleeping_observations(sleepstudy, cap
 
 
 def test_report_shows_function_command_and_pid_per_process(sleepstudy, capsys):
-    counts = Counter({sleepstudy.Sleeper("10", "hrtimer_nanosleep", "sleep 900", "sleep"): 4})
+    counts = Counter({sleepstudy.Sleeper("10", "10", "hrtimer_nanosleep", "sleep 900", ""): 4})
 
     sleepstudy.report(counts, aggregate_system=False, show_percent=False)
 
     assert capsys.readouterr().out == "4\thrtimer_nanosleep\tsleep 900:10\n"
+
+
+def test_report_distinguishes_threads_from_their_process(sleepstudy, capsys):
+    counts = Counter(
+        {
+            sleepstudy.Sleeper("10", "10", "ep_poll", "server", ""): 2,
+            sleepstudy.Sleeper("10", "11", "futex_do_wait", "server", ""): 1,
+        }
+    )
+
+    sleepstudy.report(counts, aggregate_system=False, show_percent=False)
+
+    assert capsys.readouterr().out.splitlines() == [
+        "2\tep_poll\tserver:10",
+        "1\tfutex_do_wait\tserver:10/11",
+    ]
