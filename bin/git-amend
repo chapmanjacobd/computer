@@ -19,7 +19,8 @@ never changed. A backup branch is created unless --no-backup.
 
 Root commits and merge commits are refused. The rewritten tip's tree is
 verified against the original HEAD tree after the branch moves, and the move
-is rolled back if they differ.
+is rolled back if they differ. Undo with ``git amend-undo`` or the printed
+backup branch.
 """
 
 from __future__ import annotations
@@ -161,7 +162,7 @@ def amend(
         print("Aborted; nothing changed.")
         return 0
 
-    new_sha = absorb.apply_plan(plan, program=PROG)
+    new_sha = absorb.apply_plan(plan, reflog_prefix="commit (amend)")
     print(f"Created {absorb.abbrev(new_sha)} {plan.collapse.metadata.subject}")
     if plan.backup:
         print(f"Backup: {plan.backup}")

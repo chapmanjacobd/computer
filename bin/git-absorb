@@ -546,7 +546,7 @@ def rollback_ref(old_head: str, new_head: str) -> None:
     git(["update-ref", "-m", ROLLBACK_MESSAGE, "HEAD", old_head, new_head])
 
 
-def apply_plan(plan: RewritePlan, *, program: str = PROG) -> str:
+def apply_plan(plan: RewritePlan, *, reflog_prefix: str = PROG) -> str:
     """Create the new commits, move HEAD, and return the new tip."""
     collapse = plan.collapse
     new_sha = create_collapsed_commit(
@@ -566,7 +566,7 @@ def apply_plan(plan: RewritePlan, *, program: str = PROG) -> str:
             [
                 "update-ref",
                 "-m",
-                f"{program}: rewrite through {collapse.newer.short}",
+                f"{reflog_prefix}: rewrite through {collapse.newer.short}",
                 "HEAD",
                 new_head,
                 plan.head,
