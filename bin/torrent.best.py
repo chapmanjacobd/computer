@@ -6,14 +6,17 @@ completed count, audio/subtitle tracks, freeleech, age, size, and resolution.
 Full disc images are ranked as DVDs, so WEB-DL releases are preferred over them.
 Listing tables (including Gazelle-style /torrents.php?id= pages, their
 activity_info cards, grouped similar-torrents tables, the UNIT3D
-/torrents/browse search tables with their td-* cells, and the newer UNIT3D
-/torrents/similar/{category}.{tmdb} article.similar-torrent-row lists) are
+/torrents/browse search tables with their td-* cells, the newer UNIT3D
+/torrents/similar/{category}.{tmdb} article.similar-torrent-row lists, and
+NexusPHP /torrents.php browse tables with image-only colhead cells) are
 detected from their contents rather than by URL. Torrents carrying a
 taglist=horror link are printed to stderr and skipped.
-Tracker details.php pages are loaded and their download.php link is downloaded as
-the .torrent. Rows with a direct download link are downloaded without fetching the
-detail page; other selected /torrent/ pages download their .torrent plus the newest
-downloadable English subtitle into --prefix (default: ~/Downloads).
+Tracker details pages (NexusPHP details.php?id=, TorrentTrader
+torrents-details.php?id=, and Gazelle /torrents/ pages) are loaded and their
+download link is downloaded as the .torrent. Rows with a direct download link
+are downloaded without fetching the detail page; other selected /torrent/
+pages download their .torrent plus the newest downloadable English subtitle
+into --prefix (default: ~/Downloads).
 
 Links are paced with --sleep-links (default: 3 seconds). If a 429 or 403 is
 received, downloads stop immediately; remaining movie/tv pages are still
@@ -104,8 +107,8 @@ ISO_DATE_PATTERN = re.compile(
     r"\b(\d{4})-(\d{2})-(\d{2})(?:[ T]?(\d{2}):(\d{2})(?::(\d{2}))?)?"
 )
 
-DETAILS_PHP_PATTERN = re.compile(r"(?:^|/)details\.php$", re.IGNORECASE)
-DOWNLOAD_PHP_PATTERN = re.compile(r"(?:^|/)download\.php$", re.IGNORECASE)
+DETAILS_PHP_PATTERN = re.compile(r"(?:^|/)(?:torrents?[-_])?details\.php$", re.IGNORECASE)
+DOWNLOAD_PHP_PATTERN = re.compile(r"(?:^|/)(?:torrents?[-_])?download\.php(?:/|$)", re.IGNORECASE)
 
 AGE_UNITS = [
     (r"(\d+(?:\.\d+)?)\s*years?", 365),
@@ -277,7 +280,11 @@ def header_cells(table):
 
 def header_label(cell):
     """Return a header cell's label, preferring tooltips over icon-only text."""
-    return (cell.get("data-original-title") or cell.get("title") or cell.get_text() or "").strip().lower()
+    image = cell.find("img")
+    image_label = (image.get("title") or image.get("alt") or "") if image is not None else ""
+    return (
+        cell.get("data-original-title") or cell.get("title") or cell.get_text() or image_label or ""
+    ).strip().lower()
 
 
 def is_grouped_table(table):
@@ -306,7 +313,7 @@ def build_column_map(table):
             columns["leechers"] = index
         elif "snatch" in title or "completed" in title or title in {"c", "dl"} or "downloads" in title:
             columns["completed"] = index
-        elif "age" in title or "uploaded" in title or "date" in title or "created" in title:
+        elif "age" in title or "uploaded" in title or "date" in title or "created" in title or "time" in title:
             columns["age"] = index
         elif "comment" in title:
             columns["comments"] = index
@@ -329,7 +336,7 @@ def get_cell(row, column):
         return None
     if isinstance(column, str):
         return row.select_one(column)
-    cells = row.find_all("td")
+    cells = row.find_all("td", recursive=False)
     return cells[column] if 0 <= column < len(cells) else None
 
 
@@ -554,17 +561,27 @@ def is_action_download(href):
 
 def is_download_href(href):
     path = urlparse(href or "").path
-    return path.endswith("/download") or "/download/" in path or is_action_download(href)
+    return (
+        path.endswith("/download")
+        or "/download/" in path
+        or is_action_download(href)
+        or is_download_php_href(href)
+    )
 
 
 def is_details_php_url(url):
     """Detect tracker detail pages such as /details.php?id=123."""
-    return bool(DETAILS_PHP_PATTERN.search(urlparse(url or "").path)) and bool(url_query(url).get("id"))
+    return is_details_php_href(url)
 
 
 def is_download_php_href(href):
     """Detect tracker download links such as /download.php?id=123."""
     return bool(DOWNLOAD_PHP_PATTERN.search(urlparse(href or "").path))
+
+
+def is_details_php_href(href):
+    """Detect NexusPHP/TorrentTrader-style torrent pages such as torrents-details.php?id=1."""
+    return bool(DETAILS_PHP_PATTERN.search(urlparse(href or "").path)) and bool(url_query(href).get("id"))
 
 
 def is_torrent_detail_link(href):
@@ -573,6 +590,10 @@ def is_torrent_detail_link(href):
 
     path = urlparse(href or "").path
     if re.search(r"/(?:torrent|torrents)/\d", path):
+        return True
+
+    # NexusPHP details.php?id=4937 and TorrentTrader torrents-details.php?id=4937
+    if is_details_php_href(href):
         return True
 
     # Gazelle: torrents.php?id=4937&torrentid=12345 (or ?torrentid=12345)
@@ -620,7 +641,13 @@ def is_details_row(row):
 
 
 def is_colhead_row(row):
-    return any("colhead" in value for value in element_classes(row))
+    if any("colhead" in value for value in element_classes(row)):
+        return True
+    # NexusPHP puts colhead on each header cell instead of on the row.
+    return any(
+        any("colhead" in value for value in element_classes(cell))
+        for cell in row.find_all(["td", "th"], recursive=False)
+    )
 
 
 def table_rows(table):
@@ -772,7 +799,7 @@ def torrent_id_from_url(url):
 def candidate_uses_direct_download(candidate):
     if not candidate.download_url:
         return False
-    if is_action_download(candidate.download_url):
+    if is_action_download(candidate.download_url) or is_download_php_href(candidate.download_url):
         return True
     detail_path = urlparse(candidate.url).path
     download_path = urlparse(candidate.download_url).path
@@ -982,17 +1009,22 @@ def row_label(row):
     cells = row.find_all("td", recursive=False)
     if len(cells) < 2:
         return None
-    strong = cells[0].find("strong")
-    if strong is None:
+    first = cells[0]
+    marker = first.find("strong") or first.find("b")
+    if marker is not None:
+        label = marker.get_text(" ", strip=True)
+    elif "rowhead" in element_classes(first):
+        label = first.get_text(" ", strip=True)
+    else:
         return None
-    label = strong.get_text(" ", strip=True)
+    label = label.rstrip(":").strip()
     return label.casefold() if label else None
 
 
 def find_details_table(soup):
     for table in soup.find_all("table"):
         labels = {label for row in table.find_all("tr") if (label := row_label(row))}
-        if "title" in labels and ("download" in labels or "info hash" in labels):
+        if labels & {"title", "name"} and ("download" in labels or "info hash" in labels):
             return table
     return None
 
@@ -1008,6 +1040,13 @@ def is_torrent_detail_page(soup):
         or soup.select_one(".activity_info, .grouped_info, .torrent_card")
     ):
         return False
+
+    # NexusPHP (details.php?id=, h1#top) and TorrentTrader
+    # (torrents-details.php?id=, #downloadbox) detail pages.
+    if soup.select_one("#downloadbox, fieldset.download"):
+        return True
+    if soup.select_one("h1#top") is not None and soup.select_one('a[href*="download.php"]'):
+        return True
 
     # Gazelle detail pages have no details table, but expose action=download.
     return any(is_action_download(anchor["href"]) for anchor in soup.find_all("a", href=True))
@@ -1181,6 +1220,8 @@ def parse_torrent_page(soup, base_url=None):
 
     download_cell = details_value(table, "Download")
     torrent_url = download_link(download_cell, "/download/torrent/")
+    if torrent_url is None:
+        torrent_url = details_php_download_url(soup, base_url)
     if torrent_url is None:
         torrent_url = action_download_url(soup, base_url)
     if torrent_url is None:
@@ -1371,7 +1412,7 @@ def wait_for_selenium_content(args):
                 ' .similar-torrent-row, .td-name,'
                 ' a[href*="action=download"], a[href*="/download/torrent/"],'
                 ' a[href*="/torrents/download/"], a[href*="download.php"],'
-                ' a[href$="/download"], .fa-download',
+                ' a[href*="details.php"], a[href$="/download"], .fa-download',
             )
         )
     except Exception as excinfo:

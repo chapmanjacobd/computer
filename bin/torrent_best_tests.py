@@ -96,6 +96,57 @@ def make_table(*rows):
     )
 
 
+def nexusphp_table(*rows):
+    """NexusPHP browse layout: image-only colhead cells and nested name tables."""
+    return BeautifulSoup(
+        f"""
+        <table class="torrents" cellspacing="0" cellpadding="5" width="100%">
+            <tr>
+                <td class="colhead">Type</td>
+                <td class="colhead"><a href="?sort=1">Name</a></td>
+                <td class="colhead"><a href="?sort=3"><img alt="comments" title="Number of comments"></a></td>
+                <td class="colhead"><a href="?sort=4"><img alt="time" title="Time added"></a></td>
+                <td class="colhead"><a href="?sort=5"><img alt="size" title="Size"></a></td>
+                <td class="colhead"><a href="?sort=7"><img alt="seeders" title="Number of seeders"></a></td>
+                <td class="colhead"><a href="?sort=8"><img alt="leechers" title="Number of leechers"></a></td>
+                <td class="colhead"><a href="?sort=6"><img alt="snatched" title="Number of snatched"></a></td>
+            </tr>
+            {"".join(rows)}
+        </table>
+        """,
+        "html.parser",
+    )
+
+
+def nexusphp_row(
+    torrent_id,
+    name,
+    *,
+    seeders=1,
+    leechers=0,
+    completed=0,
+    size="1 GB",
+    age="1 day",
+):
+    return f"""
+    <tr>
+        <td class="rowfollow">Movie</td>
+        <td class="rowfollow" width="100%"><table class="torrentname"><tr><td class="embedded">
+            <a href="details.php?id={torrent_id}&amp;hit=1"><b>{name}</b></a>
+        </td></tr></table></td>
+        <td class="rowfollow"><a href="details.php?id={torrent_id}&amp;hit=1&amp;cmtpage=1">3</a></td>
+        <td class="rowfollow nowrap">{age}</td>
+        <td class="rowfollow">{size}</td>
+        <td class="rowfollow">{seeders}</td>
+        <td class="rowfollow">{leechers}</td>
+        <td class="rowfollow">{completed}</td>
+        <td class="embedded">
+            <a href="download.php?id={torrent_id}"><img class="download" alt="download" title="Download torrent"></a>
+        </td>
+    </tr>
+    """
+
+
 def torrent_page(subtitle_rows=""):
     return BeautifulSoup(
         f"""
@@ -521,8 +572,223 @@ def test_parse_details_php_page_without_download_link():
 
 def test_details_php_url_detection():
     assert torrent_best.is_details_php_url("https://example.com/details.php?id=5123")
+    assert torrent_best.is_details_php_url(
+        "https://example.com/torrents-details.php?id=2084"
+    )
+    assert torrent_best.is_details_php_url(
+        "https://example.com/torrent-details.php?id=2084"
+    )
     assert not torrent_best.is_details_php_url("https://example.com/details.php")
     assert not torrent_best.is_details_php_url("https://example.com/torrent/5123")
+    assert not torrent_best.is_details_php_url(
+        "https://example.com/userdetails.php?id=5123"
+    )
+
+    assert torrent_best.is_torrent_detail_link(
+        "https://example.com/details.php?id=5123"
+    )
+    assert torrent_best.is_torrent_detail_link(
+        "https://example.com/torrents-details.php?id=5123&hit=1"
+    )
+    assert not torrent_best.is_torrent_detail_link(
+        "https://example.com/userdetails.php?id=5123"
+    )
+    assert not torrent_best.is_torrent_detail_link(
+        "https://example.com/download.php?id=5123"
+    )
+
+
+def test_download_php_links_are_downloads():
+    assert torrent_best.is_download_href("https://example.com/download.php?id=1")
+    assert torrent_best.is_download_href(
+        "https://example.com/download.php/1/movie.torrent"
+    )
+    assert torrent_best.is_download_href(
+        "https://example.com/torrents-download.php?id=1"
+    )
+    assert not torrent_best.is_download_href(
+        "https://example.com/downloadsubs.php?torrentid=1"
+    )
+
+
+def test_nexusphp_browse_table_candidates():
+    soup = nexusphp_table(
+        nexusphp_row(
+            "101",
+            "Test Movie 2020 1080p",
+            seeders=1,
+            completed=100,
+            age="1 day",
+            size="1 GB",
+        ),
+        nexusphp_row(
+            "102",
+            "Test Movie 2020 720p",
+            seeders=50,
+            completed=0,
+            age="5 years",
+            size="10 GB",
+        ),
+    )
+    base_url = "https://example.com/torrents.php"
+
+    tables = torrent_best.find_torrent_tables(soup)
+    assert len(tables) == 1
+
+    candidates = torrent_best.torrent_candidates(soup, base_url)
+    assert len(candidates) == 2
+    by_id = {
+        torrent_best.torrent_id_from_url(candidate.url): candidate
+        for candidate in candidates
+    }
+
+    first = by_id["101"]
+    assert first.title == "Test Movie 2020 1080p"
+    assert first.url == "https://example.com/details.php?id=101&hit=1"
+    assert first.columns["filename"] == 1
+    assert first.columns["age"] == 3
+    assert first.columns["size"] == 4
+    assert first.columns["seeders"] == 5
+    assert first.columns["leechers"] == 6
+    assert first.columns["completed"] == 7
+    assert first.download_url == "https://example.com/download.php?id=101"
+    assert torrent_best.candidate_uses_direct_download(first)
+
+    assert torrent_best.best_torrent_from_soup(soup, base_url).url == (
+        "https://example.com/details.php?id=101&hit=1"
+    )
+
+
+def test_process_nexusphp_browse_downloads_directly(monkeypatch, tmp_path):
+    listing_url = "https://example.com/torrents.php"
+    html = str(
+        nexusphp_table(
+            nexusphp_row("101", "Test Movie 2020 1080p", seeders=2, completed=7)
+        )
+    )
+    downloads = []
+
+    monkeypatch.setattr(torrent_best, "fetch_html", lambda args, url: html)
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    torrent_best.process_url(args, listing_url, state)
+
+    assert downloads == [
+        (
+            "https://example.com/download.php?id=101",
+            "101 Test Movie 2020 1080p.torrent",
+        )
+    ]
+    assert state.torrents_downloaded == 1
+    assert state.remaining_torrent_urls == []
+
+
+def test_nexusphp_details_page_is_detected():
+    page = BeautifulSoup(
+        """
+        <html><body>
+          <h1 id="top">Test Movie 2020</h1>
+          <table>
+            <tr><td class="rowhead">Download</td><td class="rowfollow">
+              <a href="download.php?id=101">Test.Movie.2020.torrent</a>
+              <a title="Download" href="download.php?id=101"><img class="dt_download" alt="download"></a>
+            </td></tr>
+          </table>
+        </body></html>
+        """,
+        "html.parser",
+    )
+
+    assert torrent_best.is_torrent_detail_page(page)
+    details = torrent_best.parse_details_php_page(
+        page, "https://example.com/details.php?id=101"
+    )
+    assert details.title == "Test Movie 2020"
+    assert details.download_url == "https://example.com/download.php?id=101"
+
+
+def test_torrenttrader_details_page_is_detected():
+    page = BeautifulSoup(
+        """
+        <html><body>
+          <h1>Some Movie</h1>
+          <div id="downloadbox">
+            <a href="download.php?id=2084&amp;name=some.movie.torrent"><img src="dl.png" alt=""></a>
+            <a href="download.php?id=2084&amp;name=some.movie.torrent">Download torrent</a>
+          </div>
+          <fieldset class="download"><legend>Details</legend>
+            <table>
+              <tr><td><b>Info Hash:</b></td><td>abc</td></tr>
+              <tr><td><b>Name:</b></td><td>Some Movie</td></tr>
+            </table>
+          </fieldset>
+        </body></html>
+        """,
+        "html.parser",
+    )
+
+    assert torrent_best.is_torrent_detail_page(page)
+
+
+@pytest.mark.parametrize(
+    ("page_url", "html", "expected_download", "expected_name"),
+    [
+        pytest.param(
+            "https://example.com/details.php?id=101",
+            """
+            <html><body>
+              <h1 id="top">Test Movie 2020</h1>
+              <a href="download.php?id=101">Test.Movie.2020.torrent</a>
+              <a title="Download" href="download.php?id=101"><img class="dt_download" alt="download"></a>
+            </body></html>
+            """,
+            "https://example.com/download.php?id=101",
+            "101 Test Movie 2020.torrent",
+            id="nexusphp",
+        ),
+        pytest.param(
+            "https://example.com/torrents-details.php?id=2084",
+            """
+            <html><body>
+              <h1>Some Movie</h1>
+              <div id="downloadbox">
+                <a href="download.php?id=2084&amp;name=some.movie.torrent"><img src="dl.png" alt=""></a>
+                <a href="download.php?id=2084&amp;name=some.movie.torrent">Download torrent</a>
+              </div>
+            </body></html>
+            """,
+            "https://example.com/download.php?id=2084&name=some.movie.torrent",
+            "2084 Some Movie.torrent",
+            id="torrenttrader",
+        ),
+    ],
+)
+def test_process_nexusphp_and_torrenttrader_details_pages(
+    monkeypatch, tmp_path, page_url, html, expected_download, expected_name
+):
+    monkeypatch.setattr(torrent_best, "fetch_html", lambda args, url: html)
+    downloads = []
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    state = torrent_best.RunState()
+    torrent_best.process_url(args, page_url, state)
+
+    assert downloads == [(expected_download, expected_name)]
+    assert state.torrents_downloaded == 1
+    assert state.remaining_torrent_urls == []
 
 
 def test_process_details_php_page_downloads_download_php_link(monkeypatch, tmp_path):
