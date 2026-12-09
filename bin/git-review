@@ -153,9 +153,9 @@ def ranges_overlap(left, right):
     )
 
 
-def touching_commits(root, target, amended):
-    """List the commits after *target* that change lines *amended* also changes."""
-    edited = diff_line_ranges(root, target, amended)
+def touching_commits(root, target, changed_from, changed_to):
+    """List commits after *target* touching lines *changed_from*..*changed_to*."""
+    edited = diff_line_ranges(root, changed_from, changed_to)
     if not edited:
         return []
 
@@ -770,10 +770,18 @@ def resolve_target(root, base_arg, remote_arg, branch_arg, force):
 
 
 @dataclass
-class PendingEdit:
-    """A collected assistant edit waiting for a rewrite confirmation."""
+class PendingStart:
+    """An assistant start waiting for confirmation of risky later commits."""
 
     key: str
+    assistant: str
+    touching: list[str]
+
+
+@dataclass
+class PendingEdit:
+    """A collected assistant edit waiting for a yes/no rewrite confirmation."""
+
     target: str
     amended: str
     approved_subjects: set[str]
@@ -794,6 +802,7 @@ class Reviewer:
         self.index = 0
         self.pushed = 0
         self.approved = set()
+        self.pending_start = None
         self.pending_edit = None
         self._subjects = {}
 
@@ -837,6 +846,23 @@ class Reviewer:
         )
 
     def prompt(self):
+        if self.pending_start is not None:
+            pending = self.pending_start
+            commits = ", ".join(
+                f"{short_sha(sha)} {self.subject(sha)}" for sha in pending.touching
+            )
+            return (
+                "\n"
+                + self.style.marker(
+                    f"later commits touch this commit's lines: {commits}"
+                )
+                + "\n"
+                + self.style.dim(
+                    f"press {pending.key} again to start the assistant anyway; "
+                    "any other key cancels"
+                )
+                + "\n > "
+            )
         if self.pending_edit is not None:
             pending = self.pending_edit
             commits = ", ".join(
@@ -846,9 +872,7 @@ class Reviewer:
                 "\n"
                 + self.style.marker(f"later commits touch the same lines: {commits}")
                 + "\n"
-                + self.style.dim(
-                    f"press {pending.key} again to apply anyway; any other key cancels"
-                )
+                + self.style.dim("apply the assistant edit anyway? [y/N]")
                 + "\n > "
             )
 
@@ -990,7 +1014,19 @@ class Reviewer:
         return True
 
     def assist_current(self, assistant, key):
-        """Collect an assistant edit and apply it to the displayed commit."""
+        """Warn before starting when later commits touch the target's lines."""
+        sha = self.current
+        parent = first_parent(self.root, sha)
+        if parent is not None:
+            touching = touching_commits(self.root, sha, parent, sha)
+            if touching:
+                self.pending_start = PendingStart(key, assistant, touching)
+                return True
+        self.start_assistant(assistant)
+        return True
+
+    def start_assistant(self, assistant):
+        """Run the assistant, then apply or confirm its collected edit."""
         sha = self.current
         approved_subjects = {self.subject(commit) for commit in self.approved}
         prompt = assistant_prompt(sha, self.subject(sha))
@@ -1009,8 +1045,8 @@ class Reviewer:
             self.notice("assistant made no changes")
             return True
 
-        touching = touching_commits(self.root, sha, amended)
-        pending = PendingEdit(key, sha, amended, approved_subjects, touching)
+        touching = touching_commits(self.root, sha, sha, amended)
+        pending = PendingEdit(sha, amended, approved_subjects, touching)
         if touching:
             self.pending_edit = pending
             return True
@@ -1153,15 +1189,29 @@ class Reviewer:
                 prompt = "\n > "
             key = read_key(prompt)
 
+            if self.pending_start is not None:
+                pending = self.pending_start
+                if key == pending.key:
+                    self.pending_start = None
+                    self.start_assistant(pending.assistant)
+                    redraw = True
+                    continue
+                self.pending_start = None
+                self.notice("assistant start cancelled")
+
             if self.pending_edit is not None:
                 pending = self.pending_edit
-                if key == pending.key:
-                    self.pending_edit = None
+                self.pending_edit = None
+                if key in ("y", "Y"):
                     self.finish_assistant_edit(pending)
                     redraw = True
                     continue
-                self.cancel_pending()
-                self.notice("assistant edit cancelled")
+                clear_pending(self.root)
+                self.notice("assistant edit discarded")
+                if key is None or key == "q":
+                    break
+                redraw = True
+                continue
 
             if key is None or key == "q":
                 break
@@ -1206,6 +1256,8 @@ class Reviewer:
                 self.notice(f"unknown key: {key!r}")
                 redraw = False
 
+        if self.pending_start is not None:
+            self.pending_start = None
         if self.pending_edit is not None:
             self.cancel_pending()
         left = len(unpushed_commits(self.root, self.review_base))

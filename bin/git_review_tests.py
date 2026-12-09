@@ -79,10 +79,23 @@ def replace_line(path: Path, number: int, text: str) -> None:
     path.write_text("".join(lines))
 
 
-def later_lines_repo(git_repo: GitRepo, tmp_path: Path, later_line: int) -> None:
-    """Commit a numbered file, then a later commit changing *later_line*."""
-    pushed_base(git_repo, tmp_path)
-    git_repo.commit_file("lines.txt", lines_text(), "target")
+def lines_base(git_repo: GitRepo, tmp_path: Path) -> None:
+    """Push a base commit that already contains the numbered lines."""
+    git_repo.commit_file("lines.txt", lines_text(), "base lines")
+    make_remote(git_repo, tmp_path)
+    git_repo.run_git("push", "-q", "-u", "origin", "main")
+
+
+def lines_repo(
+    git_repo: GitRepo, tmp_path: Path, target_line: int, later_line: int
+) -> None:
+    """Commit a target line change followed by a later line change."""
+    lines_base(git_repo, tmp_path)
+    replace_line(
+        git_repo.file("lines.txt"), target_line, f"line{target_line:02d} target"
+    )
+    git_repo.run_git("add", "--", "lines.txt")
+    git_repo.run_git("commit", "-m", "target")
     replace_line(
         git_repo.file("lines.txt"), later_line, f"line{later_line:02d} changed"
     )
@@ -557,34 +570,34 @@ def test_A_preserves_unrelated_worktree_changes(
     git_repo.assert_no_transient_state()
 
 
-def test_ai_assistant_warns_when_a_later_commit_touches_the_same_lines(
+def test_ai_assistant_warns_before_starting_when_later_commits_touch_this_commit(
     gr,
     git_repo: GitRepo,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A risky replay waits for confirmation instead of rewriting immediately."""
-    later_lines_repo(git_repo, tmp_path, later_line=6)
+    """A risky target commit asks before launching the assistant."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
     calls: list[str] = []
     monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
 
     assert review(gr, monkeypatch, "o\nq\n") == 0
 
     out = capsys.readouterr().out
-    assert "later commits touch the same lines" in out
-    assert "press o again" in out
-    assert "assistant edit cancelled" in out
-    assert len(calls) == 1
+    assert "touch this commit's lines" in out
+    assert "press o again to start the assistant" in out
+    assert "assistant start cancelled" in out
+    assert calls == []
     content = git_repo.file("lines.txt").read_text()
-    assert "line02 edited" not in content
+    assert "line02 target" in content
     assert "line06 changed" in content
     assert pending_ref(git_repo) == ""
     git_repo.assert_no_transient_state()
 
 
 @pytest.mark.parametrize("key", ["o", "c"])
-def test_ai_assistant_applies_a_confirmed_risky_edit(
+def test_ai_assistant_checks_both_times_and_applies_on_yes(
     gr,
     git_repo: GitRepo,
     tmp_path: Path,
@@ -592,22 +605,68 @@ def test_ai_assistant_applies_a_confirmed_risky_edit(
     capsys: pytest.CaptureFixture[str],
     key: str,
 ) -> None:
-    """Pressing the same key again applies the edit after the warning."""
-    later_lines_repo(git_repo, tmp_path, later_line=6)
+    """The second key starts the assistant; y then applies its risky edit."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
     calls: list[str] = []
     monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
 
-    assert review(gr, monkeypatch, f"{key}\n{key}\nq\n") == 0
+    assert review(gr, monkeypatch, f"{key}\n{key}\ny\nq\n") == 0
 
     out = capsys.readouterr().out
-    assert f"press {key} again" in out
+    assert f"press {key} again to start the assistant" in out
+    assert "apply the assistant edit anyway? [y/N]" in out
     content = git_repo.file("lines.txt").read_text()
     assert "line02 edited" in content
     assert "line06 changed" in content
     assert len(calls) == 1
-    assert git_repo.output(
-        "log", "--reverse", "--format=%s", "HEAD~1..HEAD"
-    ).splitlines() == ["later"]
+    assert pending_ref(git_repo) == ""
+    git_repo.assert_no_transient_state()
+
+
+def test_ai_assistant_discards_the_edit_on_no(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A risky assistant edit is discarded when the user answers no."""
+    lines_repo(git_repo, tmp_path, target_line=15, later_line=6)
+    calls: list[str] = []
+    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
+
+    assert review(gr, monkeypatch, "o\nn\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "apply the assistant edit anyway? [y/N]" in out
+    assert "assistant edit discarded" in out
+    content = git_repo.file("lines.txt").read_text()
+    assert "line15 target" in content
+    assert "line06 changed" in content
+    assert "line02 edited" not in content
+    assert len(calls) == 1
+    assert pending_ref(git_repo) == ""
+    git_repo.assert_no_transient_state()
+
+
+def test_ai_assistant_applies_the_edit_on_yes(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A risky assistant edit is applied when the user answers yes."""
+    lines_repo(git_repo, tmp_path, target_line=15, later_line=6)
+    calls: list[str] = []
+    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
+
+    assert review(gr, monkeypatch, "o\ny\nq\n") == 0
+
+    content = git_repo.file("lines.txt").read_text()
+    assert "line15 target" in content
+    assert "line02 edited" in content
+    assert "line06 changed" in content
+    assert len(calls) == 1
     assert pending_ref(git_repo) == ""
     git_repo.assert_no_transient_state()
 
@@ -620,11 +679,11 @@ def test_ai_assistant_confirmed_conflict_restores_the_history(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Confirming a doomed rewrite still restores the original history."""
-    later_lines_repo(git_repo, tmp_path, later_line=2)
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=2)
     calls: list[str] = []
     monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
 
-    assert review(gr, monkeypatch, "o\no\nq\n") == 0
+    assert review(gr, monkeypatch, "o\no\ny\nq\n") == 0
 
     out = capsys.readouterr().out
     assert "history rewrite conflicted" in out
@@ -636,48 +695,27 @@ def test_ai_assistant_confirmed_conflict_restores_the_history(
     git_repo.assert_no_transient_state()
 
 
-def test_ai_assistant_applies_immediately_when_later_lines_are_far_apart(
+def test_ai_assistant_applies_without_asking_when_lines_are_far_apart(
     gr,
     git_repo: GitRepo,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Distant later edits do not need an extra confirmation."""
-    later_lines_repo(git_repo, tmp_path, later_line=15)
+    """Distant edits need no confirmation before or after the assistant."""
+    lines_repo(git_repo, tmp_path, target_line=15, later_line=6)
     calls: list[str] = []
-    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
+    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(15, calls))
 
     assert review(gr, monkeypatch, "o\nq\n") == 0
 
     out = capsys.readouterr().out
-    assert "touch the same lines" not in out
+    assert "touch this commit's lines" not in out
+    assert "apply the assistant edit anyway" not in out
     content = git_repo.file("lines.txt").read_text()
-    assert "line02 edited" in content
-    assert "line15 changed" in content
+    assert "line15 edited" in content
+    assert "line06 changed" in content
     assert len(calls) == 1
-    assert pending_ref(git_repo) == ""
-    git_repo.assert_no_transient_state()
-
-
-def test_ai_assistant_pending_edit_cancels_on_another_key(
-    gr,
-    git_repo: GitRepo,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Another key cancels the pending edit and is then handled normally."""
-    later_lines_repo(git_repo, tmp_path, later_line=6)
-    calls: list[str] = []
-    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
-
-    assert review(gr, monkeypatch, "o\n]\nq\n") == 0
-
-    out = capsys.readouterr().out
-    assert "assistant edit cancelled" in out
-    assert "commit 2/2" in out
-    assert "line02 edited" not in git_repo.file("lines.txt").read_text()
     assert pending_ref(git_repo) == ""
     git_repo.assert_no_transient_state()
 
