@@ -5,6 +5,8 @@
 
 # User preferences
 
+When task scope is ambiguous between an incremental change and a comprehensive execution, do not guess. Ask the user to clarify the intended scope and depth before taking action.
+
 ## Commits
 
 - Make a commit per related change as you go.
