@@ -12,6 +12,7 @@
 - Add fixup! commits if you test something and need to make a change related to an earlier commit.
 - If another person helped review or provided ideas add them as a co-author
 - Keep changes local. Only transmit changes to remotes when explicitly instructed to
+- Don't amend commits unless explicitly instructed to
 
 ## tmux
 
