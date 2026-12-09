@@ -993,6 +993,27 @@ class Reviewer:
             self.index += 1
         return True
 
+    def print_push_instruction(self):
+        """Print the push command for the approved run, if there is one."""
+        count = self.approved_prefix()
+        if count == 0:
+            self.notice(
+                "nothing to push: the oldest unpushed commit is not approved"
+            )
+            return
+        tip = self.commits[count - 1]
+        argv = push_argv(
+            self.target.remote,
+            self.target.branch,
+            tip,
+            self.target.remote_sha,
+        )
+        print(
+            f"\nTo push the approved commits up to "
+            f"{short_sha(tip)} {self.subject(tip)}, run:"
+        )
+        print(f"  {shlex.join(argv)}")
+
     def unapprove_current(self):
         """Drop the displayed commit from the queue."""
         sha = self.current
@@ -1236,6 +1257,7 @@ class Reviewer:
                 last = self.index + 1 == len(self.commits)
                 redraw = self.approve_current()
                 if last:
+                    self.print_push_instruction()
                     break
             elif key == "u":
                 redraw = self.unapprove_current()
@@ -1272,20 +1294,6 @@ class Reviewer:
             )
         if left:
             print(f"{left} commit(s) left local")
-        count = self.approved_prefix()
-        if count:
-            tip = self.commits[count - 1]
-            argv = push_argv(
-                self.target.remote,
-                self.target.branch,
-                tip,
-                self.target.remote_sha,
-            )
-            print(
-                f"\nTo push the approved commits up to "
-                f"{short_sha(tip)} {self.subject(tip)}, run:"
-            )
-            print(f"  {shlex.join(argv)}")
         return 0
 
 
