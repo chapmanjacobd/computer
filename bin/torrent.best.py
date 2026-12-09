@@ -808,6 +808,12 @@ def candidate_uses_direct_download(candidate):
     return bool(re.match(r"^/torrents/\d+", detail_path) and download_path.endswith("/download"))
 
 
+def torrent_filename(name, max_name_len=255):
+    """Build one .torrent filename, turning slashes in a release title into dashes."""
+    name = re.sub(r"[/\\]", "-", name)
+    return path_utils.clean_path(name.encode(), max_name_len=max_name_len)
+
+
 def direct_download_filename(candidate):
     torrent_id = (url_query(candidate.url).get("torrentid") or [None])[0]
     if torrent_id is None:
@@ -815,7 +821,7 @@ def direct_download_filename(candidate):
         torrent_id = match.group(1) if match else None
     torrent_id = torrent_id or torrent_id_from_url(candidate.download_url)
     prefix = f"{torrent_id} - " if torrent_id else ""
-    return path_utils.clean_path(f"{prefix}{candidate.title}.torrent".encode(), max_name_len=255)
+    return torrent_filename(f"{prefix}{candidate.title}.torrent")
 
 
 def query_download_filename(details, torrent_url):
@@ -827,7 +833,7 @@ def query_download_filename(details, torrent_url):
 
     prefix = f"{torrent_id} - " if torrent_id else ""
     suffix = title or "torrent"
-    return path_utils.clean_path(f"{prefix}{suffix}.torrent".encode(), max_name_len=255)
+    return torrent_filename(f"{prefix}{suffix}.torrent")
 
 
 def action_download_filename(details, torrent_url):

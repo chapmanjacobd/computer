@@ -1196,7 +1196,7 @@ def test_process_grouped_similar_torrents_downloads_directly(monkeypatch, tmp_pa
     assert downloads == [
         (
             "https://example.com/torrents/download/14960",
-            "14960 M/OTHER 1999 1080p Hulu WEB-DL AAC2.0 H.264-ZETA.torrent",
+            "14960 M-OTHER 1999 1080p Hulu WEB-DL AAC2.0 H.264-ZETA.torrent",
         )
     ]
     assert state.torrents_downloaded == 1
@@ -1631,6 +1631,33 @@ def test_action_download_filename_variants():
         title="",
     )
     assert torrent_best.action_download_filename(details, "not a torrent") is None
+
+
+def test_download_filenames_replace_slashes_with_dashes():
+    candidate = torrent_best.TorrentCandidate(
+        url="https://example.com/torrent/42",
+        title="M/OTHER 1999 576p FRA DVD",
+        row=None,
+        columns={},
+        score=0,
+        seeders=0,
+        has_english_subtitles=False,
+    )
+    assert (
+        torrent_best.direct_download_filename(candidate)
+        == "42 M-OTHER 1999 576p FRA DVD.torrent"
+    )
+
+    details = SimpleNamespace(
+        download_url="https://example.com/download.php?id=7",
+        title="M/OTHER 1999",
+    )
+    assert (
+        torrent_best.query_download_filename(
+            details, "https://example.com/details.php?id=7"
+        )
+        == "7 M-OTHER 1999.torrent"
+    )
 
 
 def test_download_php_filename_variants():
