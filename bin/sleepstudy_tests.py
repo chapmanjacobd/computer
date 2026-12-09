@@ -2,6 +2,9 @@
 
 """Tests for sleepstudy's /proc sampling, tallying, and output."""
 
+import os
+import pwd
+import re
 from collections import Counter
 
 import pytest
@@ -80,6 +83,87 @@ def test_scan_survives_non_utf8_command_lines(sleepstudy, tmp_path):
     [sleeper] = sleepstudy.scan(str(tmp_path))
 
     assert sleeper.pid == "7"
+
+
+def test_scan_filters_by_pid(sleepstudy, tmp_path):
+    add_process(tmp_path, "10", wchan="ep_poll\n", cmdline=b"server\x00")
+    add_process(tmp_path, "11", wchan="ep_poll\n", cmdline=b"client\x00")
+
+    process_filter = sleepstudy.ProcessFilter(pids=frozenset({"11"}))
+
+    assert [sleeper.pid for sleeper in sleepstudy.scan(str(tmp_path), process_filter=process_filter)] == ["11"]
+
+
+def test_scan_filters_by_user(sleepstudy, tmp_path):
+    add_process(tmp_path, "10", wchan="ep_poll\n", cmdline=b"server\x00")
+    add_process(tmp_path, "11", wchan="ep_poll\n", cmdline=b"client\x00")
+
+    mine = sleepstudy.ProcessFilter(uids=frozenset({os.getuid()}))
+    other = sleepstudy.ProcessFilter(uids=frozenset({os.getuid() + 1}))
+
+    assert {sleeper.pid for sleeper in sleepstudy.scan(str(tmp_path), process_filter=mine)} == {"10", "11"}
+    assert sleepstudy.scan(str(tmp_path), process_filter=other) == []
+
+
+def test_scan_filters_by_command_pattern(sleepstudy, tmp_path):
+    add_process(tmp_path, "10", wchan="ep_poll\n", cmdline=b"python3 server.py\x00")
+    add_process(tmp_path, "11", wchan="ep_poll\n", cmdline=b"bash\x00")
+    add_process(tmp_path, "12", wchan="worker_thread\n", comm=b"kworker/0:1")
+
+    process_filter = sleepstudy.ProcessFilter(pattern=re.compile("server|kworker"))
+
+    labels = {sleeper.label for sleeper in sleepstudy.scan(str(tmp_path), process_filter=process_filter)}
+
+    assert labels == {"python3 server.py", "[kworker/0:1]"}
+
+
+def test_process_filter_requires_every_condition(sleepstudy):
+    process_filter = sleepstudy.ProcessFilter(
+        pids=frozenset({"1"}),
+        uids=frozenset({1000}),
+        pattern=re.compile("firefox"),
+    )
+
+    assert process_filter.matches("1", "firefox --new-window", 1000)
+    assert not process_filter.matches("2", "firefox --new-window", 1000)
+    assert not process_filter.matches("1", "firefox --new-window", 1001)
+    assert not process_filter.matches("1", "chrome", 1000)
+
+
+def test_process_filter_without_conditions_matches_everything(sleepstudy):
+    process_filter = sleepstudy.ProcessFilter()
+
+    assert process_filter.matches("1", "anything", None)
+
+
+def test_build_process_filter_splits_and_deduplicates_lists(sleepstudy):
+    process_filter = sleepstudy.build_process_filter(["1,2", "2, 3"], [], None)
+
+    assert process_filter.pids == frozenset({"1", "2", "3"})
+
+
+def test_build_process_filter_resolves_user_names(sleepstudy):
+    try:
+        name = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        pytest.skip("current UID has no passwd entry")
+
+    process_filter = sleepstudy.build_process_filter([], [name, str(os.getuid())], None)
+
+    assert process_filter.uids == frozenset({os.getuid()})
+
+
+@pytest.mark.parametrize(
+    ("pids", "users", "command", "message"),
+    [
+        (["not-a-pid"], [], None, "invalid PID"),
+        ([], ["no-such-user-zzz"], None, "unknown user"),
+        ([], [], "[", "invalid regular expression"),
+    ],
+)
+def test_build_process_filter_rejects_bad_input(sleepstudy, pids, users, command, message):
+    with pytest.raises(ValueError, match=message):
+        sleepstudy.build_process_filter(pids, users, command)
 
 
 def test_tally_groups_sleepers_by_function(sleepstudy):

@@ -9,14 +9,33 @@ goes.
 
 import argparse
 import os
+import pwd
+import re
 import time
 from collections import Counter
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import NamedTuple
 
 from library.utils import argparse_utils
 
 DEFAULT_INTERVAL = 0.1
+
+
+@dataclass(frozen=True)
+class ProcessFilter:
+    """Which processes a scan should look at."""
+
+    pids: frozenset[str] = frozenset()
+    uids: frozenset[int] = frozenset()
+    pattern: re.Pattern[str] | None = None
+
+    def matches(self, pid: str, label: str, uid: int | None = None) -> bool:
+        return not (
+            (self.pids and pid not in self.pids)
+            or (self.uids and uid not in self.uids)
+            or (self.pattern is not None and not self.pattern.search(label))
+        )
 
 
 class Sleeper(NamedTuple):
@@ -51,7 +70,67 @@ def parse_args():
     parser.add_argument("--interval", "-i", type=positive_float, default=DEFAULT_INTERVAL, help="Seconds between samples")
     parser.add_argument("--percent", "-p", action="store_true", help="Add each row's share of all sleeping observations")
     parser.add_argument("--threads", "-T", action="store_true", help="Count each thread instead of only process leaders")
-    return parser.parse_args()
+    parser.add_argument(
+        "--pid",
+        action="append",
+        default=[],
+        metavar="PID,...",
+        help="Only these process IDs (comma-separated, repeatable)",
+    )
+    parser.add_argument(
+        "--user",
+        "-u",
+        action="append",
+        default=[],
+        metavar="USER,...",
+        help="Only processes owned by these users or UIDs (comma-separated, repeatable)",
+    )
+    parser.add_argument(
+        "--command",
+        "-c",
+        metavar="REGEX",
+        help="Only commands (or kernel thread names) matching this regular expression",
+    )
+    args = parser.parse_args()
+    try:
+        args.process_filter = build_process_filter(args.pid, args.user, args.command)
+    except ValueError as error:
+        parser.error(str(error))
+    return args
+
+
+def split_values(values: Iterable[str]) -> list[str]:
+    return [part.strip() for value in values for part in value.split(",") if part.strip()]
+
+
+def resolve_user(text: str) -> int:
+    if text.isdigit():
+        return int(text)
+    return pwd.getpwnam(text).pw_uid
+
+
+def build_process_filter(pid_values: Iterable[str], user_values: Iterable[str], command: str | None) -> ProcessFilter:
+    pids = set()
+    for token in split_values(pid_values):
+        if not token.isdigit():
+            raise ValueError(f"invalid PID: {token!r}")
+        pids.add(token)
+
+    uids = set()
+    for token in split_values(user_values):
+        try:
+            uids.add(resolve_user(token))
+        except KeyError:
+            raise ValueError(f"unknown user: {token!r}") from None
+
+    pattern = None
+    if command:
+        try:
+            pattern = re.compile(command)
+        except re.error as error:
+            raise ValueError(f"invalid regular expression {command!r}: {error}") from None
+
+    return ProcessFilter(pids=frozenset(pids), uids=frozenset(uids), pattern=pattern)
 
 
 def read_text(path: str) -> str:
@@ -71,12 +150,26 @@ def task_dirs(proc_root: str, pid: str, include_threads: bool) -> list[tuple[str
         return []  # the process exited while we were reading it
 
 
-def scan(proc_root: str = "/proc", include_threads: bool = False) -> list[Sleeper]:
-    """Return the tasks under proc_root that are currently sleeping."""
+def scan(
+    proc_root: str = "/proc",
+    include_threads: bool = False,
+    process_filter: ProcessFilter | None = None,
+) -> list[Sleeper]:
+    """Return the tasks under proc_root that are currently sleeping and selected."""
+    process_filter = process_filter or ProcessFilter()
+    if process_filter.pids:
+        candidates = sorted(process_filter.pids)
+    else:
+        candidates = [entry for entry in os.listdir(proc_root) if entry.isdigit()]
+
     sleepers = []
-    for pid in os.listdir(proc_root):
-        if not pid.isdigit():
-            continue
+    for pid in candidates:
+        uid = None
+        if process_filter.uids:
+            try:
+                uid = os.stat(f"{proc_root}/{pid}").st_uid
+            except OSError:
+                continue  # the process exited while we were reading it
 
         command = None
         for tid, task_dir in task_dirs(proc_root, pid, include_threads):
@@ -100,7 +193,8 @@ def scan(proc_root: str = "/proc", include_threads: bool = False) -> list[Sleepe
                 except OSError:
                     continue
 
-            sleepers.append(Sleeper(pid, tid, function, command, comm))
+            if process_filter.matches(pid=pid, label=command or f"[{comm}]", uid=uid):
+                sleepers.append(Sleeper(pid, tid, function, command, comm))
 
     return sleepers
 
@@ -112,7 +206,13 @@ def tally(sleepers: Iterable[Sleeper], aggregate_system: bool) -> Counter:
     return counts
 
 
-def collect(seconds: float, interval: float, aggregate_system: bool, include_threads: bool) -> Counter:
+def collect(
+    seconds: float,
+    interval: float,
+    aggregate_system: bool,
+    include_threads: bool,
+    process_filter: ProcessFilter,
+) -> Counter:
     counts: Counter = Counter()
     own_pid = str(os.getpid())
     next_sample = time.monotonic()
@@ -120,7 +220,8 @@ def collect(seconds: float, interval: float, aggregate_system: bool, include_thr
 
     try:
         while time.monotonic() < deadline:
-            counts.update(tally((s for s in scan(include_threads=include_threads) if s.pid != own_pid), aggregate_system))
+            sleepers = scan(include_threads=include_threads, process_filter=process_filter)
+            counts.update(tally((s for s in sleepers if s.pid != own_pid), aggregate_system))
 
             # Keep the cadence even when a scan takes longer than the interval.
             next_sample = max(next_sample + interval, time.monotonic())
@@ -154,7 +255,7 @@ def report(counts: Counter, aggregate_system: bool, show_percent: bool) -> None:
 
 def main() -> None:
     args = parse_args()
-    counts = collect(args.time, args.interval, args.aggregate_system, args.threads)
+    counts = collect(args.time, args.interval, args.aggregate_system, args.threads, args.process_filter)
     report(counts, args.aggregate_system, args.percent)
 
 
