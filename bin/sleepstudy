@@ -1,67 +1,128 @@
 #!/usr/bin/python3
+"""Count where processes sleep in the kernel.
+
+Samples /proc/<pid>/wchan and reports how often each process, or each kernel
+function, is seen sleeping. wchan only names the innermost kernel frame, so the
+counts are a coarse view of where waiting time goes.
+"""
+
+import argparse
 import os
 import time
-from collections import defaultdict
+from collections import Counter
+from collections.abc import Iterable
+from typing import NamedTuple
 
 from library.utils import argparse_utils
+
+DEFAULT_INTERVAL = 0.1
+
+
+class Sleeper(NamedTuple):
+    pid: str
+    function: str
+    command: str
+    comm: str
+
+    @property
+    def label(self) -> str:
+        """Command line, or [comm] for kernel threads, which have no cmdline."""
+        return self.command or f"[{self.comm}]"
+
+
+def positive_float(text: str) -> float:
+    value = float(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"{text!r} must be greater than 0")
+    return value
 
 
 def parse_args():
     parser = argparse_utils.ArgumentParser(description="Aggregate kernel function sleep counts for processes.")
-    parser.add_argument("--aggregate-system", '-a', action="store_true", help="Group by system instead of PID.")
-    parser.add_argument("--time", '-t', type=float, default=4.1, help="Profiling time")
+    parser.add_argument("--aggregate-system", "-a", action="store_true", help="Group by kernel function instead of PID.")
+    parser.add_argument("--time", "-t", type=positive_float, default=4.1, help="Profiling time in seconds")
+    parser.add_argument("--interval", "-i", type=positive_float, default=DEFAULT_INTERVAL, help="Seconds between samples")
+    parser.add_argument("--percent", "-p", action="store_true", help="Add each row's share of all sleeping observations")
     return parser.parse_args()
 
 
-def get_process_data():
-    processes = {}
-    for pid in os.listdir("/proc"):
-        if pid.isdigit():
-            try:
-                with open(f"/proc/{pid}/cmdline") as f:
-                    command = f.read().replace("\0", " ")
-                with open(f"/proc/{pid}/wchan") as f:
-                    function_name = f.read().strip()
-
-                if function_name == '0':
-                    continue
-
-                processes[pid] = {
-                    "command": command,
-                    "function_name": function_name,
-                }
-            except FileNotFoundError:
-                pass  # Process might have terminated
-    return processes
+def read_text(path: str) -> str:
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
 
 
-def main():
-    args = parse_args()
-    counts = defaultdict(lambda: defaultdict(int))
-    start_time = time.time()
+def scan(proc_root: str = "/proc") -> list[Sleeper]:
+    """Return the processes under proc_root that are currently sleeping."""
+    sleepers = []
+    for pid in os.listdir(proc_root):
+        if not pid.isdigit():
+            continue
 
-    while time.time() - start_time < args.time:
-        processes = get_process_data()
-        for pid, data in processes.items():
-            if args.aggregate_system:
-                key = data["function_name"]
-                counts[key]["count"] += 1
-            else:
-                key =  f"{data["function_name"]}{pid}{data["command"]}"
-                counts[key]["pid"] = pid
-                counts[key]["command"] = data["command"]
-                counts[key]["function_name"] = data["function_name"]
-                counts[key]["count"] += 1
-        time.sleep(0.1)
+        try:
+            function = read_text(f"{proc_root}/{pid}/wchan").strip()
+            if function in ("", "0"):
+                continue  # running (or zombie) tasks have no wchan
+            command = read_text(f"{proc_root}/{pid}/cmdline").replace("\0", " ").strip()
+            comm = read_text(f"{proc_root}/{pid}/comm").strip()
+        except OSError:
+            continue  # the process exited while we were reading it
 
-    if args.aggregate_system:
-        counts = sorted(counts.items(), key=lambda item: item[1]["count"], reverse=True)
-        for key, data in counts:
-            print(f"{data['count']}\t{key}")
+        sleepers.append(Sleeper(pid, function, command, comm))
+
+    return sleepers
+
+
+def tally(sleepers: Iterable[Sleeper], aggregate_system: bool) -> Counter:
+    counts: Counter = Counter()
+    for sleeper in sleepers:
+        counts[sleeper.function if aggregate_system else sleeper] += 1
+    return counts
+
+
+def collect(seconds: float, interval: float, aggregate_system: bool) -> Counter:
+    counts: Counter = Counter()
+    own_pid = str(os.getpid())
+    next_sample = time.monotonic()
+    deadline = next_sample + seconds
+
+    try:
+        while time.monotonic() < deadline:
+            counts.update(tally((s for s in scan() if s.pid != own_pid), aggregate_system))
+
+            # Keep the cadence even when a scan takes longer than the interval.
+            next_sample = max(next_sample + interval, time.monotonic())
+            delay = next_sample - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+    except KeyboardInterrupt:
+        pass  # report whatever has been collected so far
+
+    return counts
+
+
+def format_count(count: int, total: int, show_percent: bool) -> str:
+    if not show_percent or not total:
+        return str(count)
+    return f"{count} ({count / total:.1%})"
+
+
+def report(counts: Counter, aggregate_system: bool, show_percent: bool) -> None:
+    total = sum(counts.values())
+
+    if aggregate_system:
+        rows = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        for function, count in rows:
+            print(f"{format_count(count, total, show_percent)}\t{function}")
     else:
-        counts = sorted(counts.items(), key=lambda item: (item[1]["command"], item[1]["count"]), reverse=True)
-        for key, data in counts:
-            print(f"{data['count']}\t{data['function_name']}\t{data['command']}:{data['pid']}")
+        rows = sorted(counts.items(), key=lambda item: (-item[1], item[0].label, item[0].function))
+        for sleeper, count in rows:
+            print(f"{format_count(count, total, show_percent)}\t{sleeper.function}\t{sleeper.label}:{sleeper.pid}")
+
+
+def main() -> None:
+    args = parse_args()
+    counts = collect(args.time, args.interval, args.aggregate_system)
+    report(counts, args.aggregate_system, args.percent)
 
 
 if __name__ == "__main__":
