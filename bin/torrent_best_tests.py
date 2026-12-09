@@ -1859,6 +1859,115 @@ def test_process_url_no_candidate_branches(monkeypatch, caplog):
     assert "Could not find any torrent rows" in caplog.text
 
 
+def test_backup_download_url_finds_single_icon_or_download_php_link():
+    icon_and_php = BeautifulSoup(
+        """
+        <html><body>
+          <h1>Movie</h1>
+          <a href="/download.php?id=42"><i class="fa-solid fa-download"></i></a>
+        </body></html>
+        """,
+        "html.parser",
+    )
+    assert torrent_best.backup_download_url(
+        icon_and_php, "https://example.com/details.php?id=42"
+    ) == "https://example.com/download.php?id=42"
+
+    plain_icon = BeautifulSoup(
+        '<html><body><a href="/torrents/download/7"><i class="fa fa-download"></i></a></body></html>',
+        "html.parser",
+    )
+    assert torrent_best.backup_download_url(
+        plain_icon, "https://example.com/torrents/7"
+    ) == "https://example.com/torrents/download/7"
+
+
+def test_backup_download_url_requires_exactly_one_link():
+    ambiguous = BeautifulSoup(
+        """
+        <a href="/download.php?id=1"><i class="fa-solid fa-download"></i></a>
+        <a href="/download.php?id=2"><i class="fa-solid fa-download"></i></a>
+        """,
+        "html.parser",
+    )
+    assert (
+        torrent_best.backup_download_url(
+            ambiguous, "https://example.com/details.php?id=1"
+        )
+        is None
+    )
+
+    duplicate = BeautifulSoup(
+        """
+        <a href="/download.php?id=1"><i class="fa-solid fa-download"></i></a>
+        <a href="/download.php?id=1"><span class="label">Download</span></a>
+        """,
+        "html.parser",
+    )
+    assert torrent_best.backup_download_url(
+        duplicate, "https://example.com/details.php?id=1"
+    ) == ("https://example.com/download.php?id=1")
+
+    assert (
+        torrent_best.backup_download_url(
+            BeautifulSoup("<html><body><p>nothing</p></body></html>", "html.parser"),
+            "https://example.com/details.php?id=1",
+        )
+        is None
+    )
+
+
+def test_process_url_falls_back_to_lone_download_link(monkeypatch, tmp_path, caplog):
+    page_url = "https://example.com/movie/night-of-the-living-dead-1968"
+    page = """
+    <html><body>
+      <h1>Night of the Living Dead 1968</h1>
+      <a href="/download.php?id=42&amp;type=torrent"><i class="fa-solid fa-download"></i></a>
+    </body></html>
+    """
+    downloads = []
+
+    monkeypatch.setattr(torrent_best, "fetch_html", lambda args, url: page)
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / output_name)
+
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    state = torrent_best.RunState()
+    assert torrent_best.process_url(
+        SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path)),
+        page_url,
+        state,
+    )
+
+    assert downloads == [
+        (
+            "https://example.com/download.php?id=42&type=torrent",
+            "42 Night of the Living Dead 1968.torrent",
+        )
+    ]
+    assert state.torrents_downloaded == 1
+
+
+def test_process_url_does_not_guess_between_backup_links(monkeypatch, caplog):
+    page = """
+    <html><body>
+      <a href="/download.php?id=1"><i class="fa-solid fa-download"></i></a>
+      <a href="/download.php?id=2"><i class="fa-solid fa-download"></i></a>
+    </body></html>
+    """
+    monkeypatch.setattr(torrent_best, "fetch_html", lambda args, url: page)
+
+    assert not torrent_best.process_url(
+        SimpleNamespace(local_html=False, select_only=False),
+        "https://example.com/movie/x",
+        torrent_best.RunState(),
+    )
+    assert "Could not find any torrent rows" in caplog.text
+
+
 def test_process_url_candidate_select_only_and_blocked(monkeypatch, capsys):
     page = read_fixture("movie_page.html")
     monkeypatch.setattr(torrent_best, "fetch_html", lambda args, url: page)

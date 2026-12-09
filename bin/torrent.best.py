@@ -20,6 +20,10 @@ received, downloads stop immediately; remaining movie/tv pages are still
 evaluated and the selected /torrent/ links are appended to
 ~/.local/data/torrent.best/$domain.list.
 
+When a page has no torrent rows, a lone download button (an anchor wrapping a
+fa-download icon, a download.php link, or a direct download link) is used as a
+fallback, but only when it is the page's single such link.
+
 With --drain-backlog, every .list file in ~/.local/data/torrent.best/ is processed
 instead: each line is downloaded and removed from its file once handled. On a
 429 or 403 the run stops and the file keeps the links that were not processed.
@@ -120,6 +124,8 @@ AGE_UNITS = [
 ]
 
 SIZE_UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
+
+BACKUP_DOWNLOAD_ICON_SELECTOR = ".fa-download, .fa-cloud-download-alt, .fa-arrow-circle-down"
 
 
 @dataclass
@@ -686,6 +692,40 @@ def row_download_url(row, columns=None, base_url=None):
     for anchor in anchors:
         if is_download_href(anchor["href"]):
             return absolute_url(anchor["href"], base_url)
+    return None
+
+
+def is_backup_download_anchor(anchor):
+    """Detect a lone download button, such as an <a> wrapping a fa-download icon."""
+    href = (anchor.get("href") or "").strip()
+    if not href or href.startswith(("#", "javascript:", "mailto:")):
+        return False
+    if is_download_php_href(href) or is_download_href(href):
+        return True
+    return anchor.select_one(BACKUP_DOWNLOAD_ICON_SELECTOR) is not None
+
+
+def backup_download_url(soup, base_url=None):
+    """Return the page's only download link when no torrent rows were found.
+
+    Some pages render nothing but a download button - an anchor around a
+    fa-download icon or a bare download.php link - instead of a listing
+    table. Use that link only when exactly one is present, so a page with
+    several download links is never guessed at.
+    """
+    urls = []
+    for anchor in soup.find_all("a", href=True):
+        if not is_backup_download_anchor(anchor):
+            continue
+        url = absolute_url(anchor["href"], base_url)
+        if url and url not in urls:
+            urls.append(url)
+
+    if len(urls) == 1:
+        log.debug("Found a single backup download link: %s", urls[0])
+        return urls[0]
+    if len(urls) > 1:
+        log.debug("Found %d backup download links; not guessing which to use", len(urls))
     return None
 
 
@@ -1330,7 +1370,8 @@ def wait_for_selenium_content(args):
                 '.torrent-file, a.torrent-filename, a.torrent-link, .torrent_row, .activity_info,'
                 ' .similar-torrent-row, .td-name,'
                 ' a[href*="action=download"], a[href*="/download/torrent/"],'
-                ' a[href*="/torrents/download/"], a[href$="/download"]',
+                ' a[href*="/torrents/download/"], a[href*="download.php"],'
+                ' a[href$="/download"], .fa-download',
             )
         )
     except Exception as excinfo:
@@ -1536,6 +1577,31 @@ def process_url(args, url, state=None):
         if horror_urls:
             log.warning("Skipped %d horror torrent(s) in %s; no non-horror torrent selected", len(horror_urls), url)
             return True
+        backup_url = backup_download_url(soup, base_url)
+        if backup_url is not None:
+            if getattr(args, "select_only", False):
+                print(backup_url)
+                return True
+            if state.downloads_blocked:
+                add_remaining(state, url)
+                log.warning("Downloads disabled after HTTP 429/403; queued %s", url)
+                return False
+            details = TorrentPage(
+                title=details_php_title(soup),
+                download_url=backup_url,
+                subtitle_url=None,
+                subtitle_age_years=None,
+                is_english_subtitle=False,
+            )
+            log.info("No torrent rows found in %s; using its only download link %s", url, backup_url)
+            return download_selected(
+                args,
+                url,
+                details,
+                state,
+                output_name=query_download_filename(details, url) or filename_from_url(backup_url),
+                has_subtitle_info=False,
+            )
         if find_torrent_tables(soup) or soup.select_one(SIMILAR_ROW_SELECTOR):
             log.warning("Found torrent rows in %s, but none had a usable detail link", url)
         else:
