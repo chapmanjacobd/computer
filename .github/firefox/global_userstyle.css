@@ -63,7 +63,8 @@ url-prefix("file://") {
 
     * {
         color: #000 !important;
-        text-shadow: 0 0 3px #000 !important;
+        /*         text-shadow: 0 0 3px #000 !important; */
+        text-shadow: none !important;
         box-shadow: none !important;
         background-color: unset !important;
         /*         background-image: none !important; */
@@ -205,31 +206,48 @@ url-prefix("file://") {
         text-indent: 0 !important;
     }
 
-    a:link {
+    a:link,
+    a:link *,
+    a:link *::before,
+    a:link *::after {
         color: #001b48 !important;
         background-color: #C8B4A0;
     }
 
-    a:visited {
+    a:visited,
+    a:visited *,
+    a:visited *::before,
+    a:visited *::after {
         color: #662C49 !important;
     }
 
-    a:hover {
+    a:hover,
+    a:hover *,
+    a:hover *::before,
+    a:hover *::after {
         color: #004830 !important;
         background-color: #f9efd330 !important;
     }
 
-    a:active {
+    a:active,
+    a:active *,
+    a:active *::before,
+    a:active *::after {
         color: #823D10 !important;
     }
-    
-    a div, a b {
+
+    a div,
+    a b {
         color: unset !important;
     }
 
     /* "Top level" div */
     body > div {
         background-color: inherit !important;
+    }
+    
+    body {
+        background: unset !important;
     }
 
     summary,
@@ -333,6 +351,7 @@ url-prefix("file://") {
     .expando a {
         background: none transparent !important;
     }
+
 }
 
 @-moz-document regexp(".*.sh"),
