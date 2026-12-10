@@ -13,10 +13,9 @@
 @namespace xul url(http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul);
 
 :root {
-    --bg-page: #c8b4a0;
-    --bg-page-translucent: #c8b4a0e0;
+    --bg-page: #d9c5b2;
+    --bg-page-translucent: #d9c5b2e0;
     --bg-surface: #cebdab;
-    --bg-surface-translucent: #c7b49fd4;
     --bg-panel: #b7b6b6ad;
     --bg-muted: #a89984;
     --bg-code: #8ba57f;
@@ -35,12 +34,9 @@
     --text-link-active: #823d10;
     --text-link-visited: #662c49;
 
-    --border: #444;
     --border-soft: #474137;
     --border-control: #32302f;
     --border-button: #575757e3;
-    --border-image-link: #001b48;
-    --border-image-link-visited: #662c49;
 
     /* Paint the canvas explicitly. A transparent root lets the white default
      * canvas show through during scrolling and compositing. */
@@ -94,7 +90,6 @@ url-prefix("file://") {
         text-shadow: none !important;
         box-shadow: none !important;
         background-color: transparent !important;
-        border-color: var(--border) !important;
         scroll-padding-top: 0 !important;
     }
 
@@ -115,12 +110,12 @@ url-prefix("file://") {
 
     a img {
         background-color: var(--bg-image-link) !important;
-        border: 1px solid var(--border-image-link) !important;
+        border: 1px solid var(--text-link) !important;
     }
 
     a:visited img {
         background-color: var(--bg-image-link-visited) !important;
-        border: 1px solid var(--border-image-link-visited) !important;
+        border: 1px solid var(--text-link-visited) !important;
     }
 
     p::first-letter,
@@ -230,7 +225,7 @@ url-prefix("file://") {
     span:not(:where([role="img"][aria-label*="star" i], [role="img"][aria-label*="star" i] *)):not(:empty):not([class*="icon"]):not([id*="icon"]):not([class*="star"]):not([id*="star"]):not([id*="rating"]):not([class*="rating"]):not([class*="prite"]):not([class*="diff-text-marker"]) {
         background-image: none !important;
         text-indent: 0 !important;
-        background-color: var(--bg-surface-translucent) !important;
+        background-color: var(--bg-page-translucent) !important;
     }
 
     ::selection {
