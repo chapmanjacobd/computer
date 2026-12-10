@@ -44,9 +44,6 @@ Any portion of my own code I release as CC0
     --border-button: #575757e3;
     --border-image-link: #001b48;
     --border-image-link-visited: #662c49;
-
-    --star-filled: #ffbb29;
-    --star-empty: #b8b8b8;
 }
 
 /* Google search layouts use aria-label containers. Change only the background
@@ -93,7 +90,6 @@ url-prefix("file://") {
     }
 
     * {
-        color: var(--text) !important;
         text-shadow: none !important;
         box-shadow: none !important;
         background-color: transparent !important;
@@ -101,10 +97,15 @@ url-prefix("file://") {
         scroll-padding-top: 0 !important;
     }
 
+    /* Keep the author colors on image-like content, especially rating stars.
+     * The accessible label is more stable than generated class names. */
+    *:not(:where([role="img"][aria-label*="star" i], [role="img"][aria-label*="star" i] *)) {
+        color: var(--text) !important;
+    }
+
     *,
     ::before,
     ::after {
-        color: var(--text);
         border-color: var(--border-soft) !important;
         outline-color: var(--border-soft) !important;
         text-shadow: none !important;
@@ -204,8 +205,9 @@ url-prefix("file://") {
         border-radius: 2px;
     }
 
-    /* Plain text spans get the sepia surface, but leave icon fonts alone. */
-    span:not(:empty):not(.google-symbols):not([class*="icon"]):not([id*="icon"]):not([class*="star"]):not([id*="star"]):not([id*="rating"]):not([class*="rating"]):not([class*="prite"]):not([class*="diff-text-marker"]) {
+    /* Plain text spans get the sepia surface. Leave rating-star and other
+     * image-like content alone so its own artwork and colors survive. */
+    span:not(:where([role="img"][aria-label*="star" i], [role="img"][aria-label*="star" i] *)):not(:empty):not([class*="icon"]):not([id*="icon"]):not([class*="star"]):not([id*="star"]):not([id*="rating"]):not([class*="rating"]):not([class*="prite"]):not([class*="diff-text-marker"]) {
         background-image: none !important;
         text-indent: 0 !important;
         background-color: var(--bg-surface-translucent) !important;
@@ -367,21 +369,6 @@ url-prefix("file://") {
     /* Mozilla addons shrink/expand sections */
     .expando a {
         background: none transparent !important;
-    }
-}
-
-/* Google Maps review ratings are Google Symbols glyphs, not image sprites.
- * The global black text rule turns them black; restore the Maps colors. */
-@-moz-document url-prefix("https://www.google.com/maps"),
-url-prefix("https://maps.google.com"),
-url-prefix("https://www.google.com/search") {
-    .hCCjke.google-symbols {
-        color: var(--star-filled) !important;
-    }
-
-    .hCCjke.google-symbols.C1jvA,
-    .hCCjke.google-symbols.gnOR4e {
-        color: var(--star-empty) !important;
     }
 }
 
