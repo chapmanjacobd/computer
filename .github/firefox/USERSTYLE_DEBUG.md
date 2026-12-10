@@ -1,0 +1,91 @@
+# Debugging `global_userstyle.css`
+
+The launcher runs from this directory. The stylesheet under test is
+`global_userstyle.css`. It is a Firefox `userContent.css` style: it applies to
+web pages, not browser chrome.
+
+Start a session with:
+
+```sh
+./opencode-userstyle 'URL' 'visible symptom'
+```
+
+Omit the arguments to have OpenCode ask for them.
+
+## Reproduce it in Firefox
+
+The reliable way is a temporary profile:
+
+1. Create `<temp>/profile/chrome/userContent.css` from `global_userstyle.css`.
+2. Set `toolkit.legacyUserProfileCustomizations.stylesheets=true` in the
+   profile's `user.js`.
+3. Start Firefox with that profile, open the page, and inspect.
+
+`./userstyle-browser.py` does all of this with Selenium:
+
+```sh
+./userstyle-browser.py 'URL'
+./userstyle-browser.py --wait-for '.selector' --wait 3 'URL'
+./userstyle-browser.py --wait-for '.selector' --wait 3 \
+    --eval 'return getComputedStyle(document.querySelector(".selector")).backgroundColor' 'URL'
+./userstyle-browser.py --screenshot /tmp/opencode/page.png 'URL'
+./userstyle-browser.py --headful 'URL'
+./userstyle-browser.py --keep-profile 'URL'
+```
+
+It prints JSON (`final_url`, `title`, `result`, `screenshot`, `profile`) and
+runs headless by default. Use `--keep-profile` if you want to inspect the
+generated profile after the run.
+
+## `~/bin/web.get`
+
+`~/bin/web.get` is the cookie-aware Selenium fetcher. It reuses the default
+Firefox profile's cookies, which helps with logged-in pages and consent
+screens:
+
+```sh
+web.get 'URL'
+web.get --format html 'URL'
+web.get --eval 'return document.title' 'URL'
+```
+
+Important: `web.get` does **not** install `global_userstyle.css`. It only
+copies cookies into its temporary Selenium profile. For CSS bugs, use
+`userstyle-browser.py`. If a page needs cookies and the stylesheet at the same
+time, extend the harness to copy `cookies.sqlite`, `key4.db`, `cert9.db`,
+`logins.json`, and `permissions.sqlite` from the real profile before launch.
+
+## Debugging checklist
+
+- Reproduce with the exact URL and note whether the bug happens on load,
+  hover, scroll, or only after a specific interaction.
+- Take a screenshot before and after the suspect rule, or compare with the
+  stylesheet disabled, so the visual difference is measurable.
+- To find what is on top at a point, use `document.elementsFromPoint(x, y)`;
+  to find what receives the event, use `document.elementFromPoint(x, y)`.
+- Canvas apps (Google Maps) often draw their own backdrop. A transparent DOM
+  overlay above the canvas shows the canvas through it, which looks like
+  flashing while the canvas repaints. Fix it by painting the common semantic
+  container opaque, not by trying to recolor the canvas.
+- Prefer stable hooks: `role`, `aria-label`, element structure, and `:has()`.
+  Avoid generated class names such as `hCCjke`; they change.
+- Rating-star widgets are identified by
+  `[role="img"][aria-label*="star" i]`, not by Google's star classes.
+- Check the page at a couple of viewport sizes. Sidebars and photo viewers
+  change width and layout.
+- Commit each related fix with a message that explains the visible symptom and
+  the rule that fixes it.
+
+## Current known fixes
+
+- `:root` is painted opaque with `--bg-page`; a transparent root flashed the
+  white default canvas during scroll/compositing.
+- The app panes are opaque:
+  `div[role=main]`, `div[role=feed]`, `div[role=search]`,
+  `div[role=navigation]`, `div:has(> [role=search])`, and the common Maps left
+  column `div:has(> div > ul[role="list"]):has([role="main"])`.
+- Rating widgets keep their author colors because the global black text rule
+  excludes `[role="img"][aria-label*="star" i]` and its descendants.
+- The Google gallery photo-viewer backdrop is a canvas, not a DOM sidebar.
+  Its left column cannot be painted generically without a layout-dependent
+  overlay that would cover photos with different aspect ratios.

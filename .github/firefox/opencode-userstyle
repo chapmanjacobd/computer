@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+
+if [ "${1-}" = "-h" ] || [ "${1-}" = "--help" ]; then
+    cat <<'EOF'
+Usage: ./opencode-userstyle [URL] [SYMPTOM]
+
+Start OpenCode in this directory with userstyle-debugging context.
+
+Examples:
+    ./opencode-userstyle
+    ./opencode-userstyle 'https://www.google.com/maps/...'
+    ./opencode-userstyle 'https://www.google.com/maps/...' 'sidebar flashes white'
+EOF
+    exit 0
+fi
+
+cd -- "$(dirname -- "$(readlink -f -- "$0")")"
+
+url=${1-}
+symptom=${2-}
+
+context="Debug the Firefox userstyle in $(pwd).
+Read USERSTYLE_DEBUG.md first.
+Use ./userstyle-browser.py to load global_userstyle.css into a temporary Firefox profile and reproduce the bug.
+Prefer role, aria-label, and structural :has() selectors over generated class names.
+Ask before making a broad rewrite when the intended scope is unclear."
+
+if [ -n "$url" ]; then
+    context="$context
+
+URL: $url"
+else
+    context="$context
+
+Ask me for the page URL and the visible symptom first."
+fi
+
+if [ -n "$symptom" ]; then
+    context="$context
+Symptom: $symptom"
+fi
+
+exec opencode --prompt "$context"
