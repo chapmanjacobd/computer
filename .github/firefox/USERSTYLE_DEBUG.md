@@ -84,6 +84,10 @@ time, extend the harness to copy `cookies.sqlite`, `key4.db`, `cert9.db`,
   `div[role=main]`, `div[role=feed]`, `div[role=search]`,
   `div[role=navigation]`, `div:has(> [role=search])`, and the common Maps left
   column `div:has(> div > ul[role="list"]):has([role="main"])`.
+- A sticky top menu band is painted opaque with
+  `header > div:has(nav[aria-label])`. Twenty Seventeen pins
+  `.navigation-top` with `position: fixed` once the page scrolls, and the
+  transparent-background reset left article text visible through the menu.
 - Rating widgets keep their author colors because the global black text rule
   excludes `[role="img"][aria-label*="star" i]` and its descendants.
 - The Google gallery photo-viewer backdrop is a canvas, not a DOM sidebar.
