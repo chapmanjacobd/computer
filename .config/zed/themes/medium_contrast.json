@@ -68,7 +68,7 @@
         "editor.active_wrap_guide": "#00000033",
         "editor.document_highlight.read_background": "#0bc94a42",
         "editor.document_highlight.write_background": "#0bc94a42",
-        "terminal.background": "#d1bca7ff",
+        "terminal.background": "#d9c5b2ff",
         "terminal.foreground": "#1a1008ff",
         "terminal.bright_foreground": "#1a1008ff",
         "terminal.dim_foreground": "#5a4a3aff",
