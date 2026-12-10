@@ -4,9 +4,8 @@
 @namespace    userstyles.world/user/chapmanjacobd
 @description  Built upon Solarized Dark Modified Colors. I discovered that adjusting my monitor to minimum brightness and using this style allowed a nice contrast so text was easy to read.
 
-Any portion of my own code I release as CC0
 @author       chapmanjacobd
-@license      CC Zero
+@license      BSD Zero Clause
 ==/UserStyle== */
 
 /* AGENT_SHEET */
@@ -14,8 +13,6 @@ Any portion of my own code I release as CC0
 @namespace xul url(http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul);
 
 :root {
-    color-scheme: light !important;
-
     --bg-page: #c8b4a0;
     --bg-page-translucent: #c8b4a0e0;
     --bg-surface: #cebdab;
@@ -44,6 +41,10 @@ Any portion of my own code I release as CC0
     --border-button: #575757e3;
     --border-image-link: #001b48;
     --border-image-link-visited: #662c49;
+
+    /* Paint the canvas explicitly. A transparent root lets the white default
+     * canvas show through during scrolling and compositing. */
+    background-color: var(--bg-page) !important;
 }
 
 /* Google search layouts use aria-label containers. Change only the background
@@ -63,7 +64,7 @@ url-prefix("ftp://"),
 url-prefix("file://") {
     html {
         scrollbar-width: thin;
-        scrollbar-color: var(--bg-muted) transparent;
+        scrollbar-color: var(--bg-muted) var(--bg-page);
     }
 
     .no-print,
