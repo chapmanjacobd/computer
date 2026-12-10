@@ -10,5 +10,5 @@ function 22
         # whole history. Later runs use the ref written below.
         git copy --new=ask (git rev-list --reverse HEAD) "$argv"
     end
-    and git update-ref "$ref" HEAD
+    and git update-ref --create-reflog -m "22: advance copy cursor" "$ref" HEAD
 end

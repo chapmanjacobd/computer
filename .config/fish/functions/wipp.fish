@@ -29,7 +29,7 @@ function wipp
 
     if set -q _flag_yes; or gum confirm --default=no
         set -l commit_oid (git commit-tree $tree_oid -p $parent_oid -S -m "$msg")
-        git update-ref HEAD $commit_oid $parent_oid
+        git update-ref --create-reflog -m "wipp: $msg" HEAD $commit_oid $parent_oid
         git pull
         git push
     end
