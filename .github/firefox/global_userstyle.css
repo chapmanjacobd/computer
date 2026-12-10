@@ -163,6 +163,16 @@ url-prefix("file://") {
         transition: opacity 0.2s ease;
     }
 
+    /* Opaque scrollable panes and search overlays. Without this, the map or
+     * page canvas shows through app panes while scrolling or hovering. */
+    div[role="main"],
+    div[role="feed"],
+    div[role="search"],
+    div[role="navigation"],
+    div:has(> [role="search"]) {
+        background-color: var(--bg-page) !important;
+    }
+
     /* YouTube annotations */
     .ytp-time-display {
         color: var(--text) !important;
