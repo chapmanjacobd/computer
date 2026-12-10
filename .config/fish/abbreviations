@@ -934,7 +934,6 @@ abbr -a -- gpp git push
 abbr -a -- lbu lb.refresh
 abbr -a -- gdscb 'git diff --staged | cb'
 abbr -a -- dfi df -i
-abbr -a -- amend git commit --amend --no-edit
 abbr -a -- gin git add --intent-to-add .
 abbr -a -- gem gemini
 abbr -a -- fixup git-fixup
@@ -1288,3 +1287,4 @@ abbr -a -- gwd worktree.delete
 abbr -a -- gwm worktree.merge
 abbr -a -- rebase git rebase -i --autosquash
 abbr -a -- grp git review
+abbr -a -- amend git amend
