@@ -234,6 +234,7 @@ rb_libtorrent-python3
 rclone
 remove-retired-packages
 reptyr
+restic
 retroarch
 rmlint
 rpmconf
