@@ -169,7 +169,8 @@ url-prefix("file://") {
     div[role="feed"],
     div[role="search"],
     div[role="navigation"],
-    div:has(> [role="search"]) {
+    div:has(> [role="search"]),
+    div:has(> div > ul[role="list"]):has([role="main"]) {
         background-color: var(--bg-page) !important;
     }
 
