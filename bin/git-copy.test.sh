@@ -6,6 +6,11 @@ cd "$(dirname "$0")"
 PATH=$PWD:$PATH
 export PATH
 
+ask_all='--add=ask --rename=ask --copy=ask --modify=ask'
+existing_all='--add=skip --rename=skip --copy=skip --modify=existing'
+move_existing='--add=skip --rename=existing --copy=skip --modify=existing'
+move_all='--add=skip --rename=include --copy=skip --modify=existing'
+
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 
@@ -233,10 +238,10 @@ add tool and notes'
 [ "$(subjects "$root/subdir")" = "$want" ] ||
     fail "subdir subjects: $(subjects "$root/subdir")"
 
-# --existing-only applies changes to files the destination already has and
+# Skipping every kind applies changes to files the destination already has and
 # ignores the paths a commit adds.
 new_dst_file existing-only existing before
-check_status 0 git copy --exists "$existing_update" "$root/existing-only"
+check_status 0 git copy $existing_all "$existing_update" "$root/existing-only"
 [ "$(cat "$root/existing-only/existing")" = after ] ||
     fail 'existing-only did not update existing'
 [ -e "$root/existing-only/brand-new" ] &&
@@ -250,13 +255,13 @@ update existing and add brand-new'
 # A commit that only adds files is dropped, and the destination stays put.
 new_dst existing-only-add
 head_before=$(git -C "$root/existing-only-add" rev-parse HEAD)
-check_status 1 git copy --existing-only "$only_new" "$root/existing-only-add"
+check_status 1 git copy $existing_all "$only_new" "$root/existing-only-add"
 [ "$(git -C "$root/existing-only-add" rev-parse HEAD)" = "$head_before" ] ||
     fail 'existing-only changed the destination for an added file'
 
 # A deletion still applies when the destination has the file.
 new_dst_file existing-only-delete doomed doomed
-check_status 0 git copy -e "$doomed_remove" "$root/existing-only-delete"
+check_status 0 git copy $existing_all "$doomed_remove" "$root/existing-only-delete"
 [ -e "$root/existing-only-delete/doomed" ] &&
     fail 'existing-only kept a deleted file'
 want='base
@@ -267,7 +272,7 @@ remove doomed'
 
 # A rename would add a path, so neither side is copied.
 new_dst_file existing-only-rename existing after
-check_status 1 git copy --existing-only "$existing_rename" "$root/existing-only-rename"
+check_status 1 git copy $existing_all "$existing_rename" "$root/existing-only-rename"
 [ "$(cat "$root/existing-only-rename/existing")" = after ] ||
     fail 'existing-only renamed the old path'
 [ -e "$root/existing-only-rename/renamed-existing" ] &&
@@ -276,7 +281,7 @@ check_status 1 git copy --existing-only "$existing_rename" "$root/existing-only-
 # --rename=existing keeps that strictness for additions while moving files the
 # destination has. A rename whose source is missing stays out.
 new_dst_file policy-rename-existing existing after
-if ! out=$(git copy --existing-only --rename=existing \
+if ! out=$(git copy $move_existing \
     "$renamed" "$existing_rename" "$root/policy-rename-existing" 2>&1); then
     fail "policy-rename-existing failed: $out"
 fi
@@ -287,11 +292,11 @@ fi
 [ -e "$root/policy-rename-existing/new.txt" ] &&
     fail 'policy-rename-existing copied a rename whose source it lacks'
 
-# --rename=include overrides --existing-only for renames, and the source the
+# --rename=include overrides the skipped kinds for renames, and the source the
 # rename needs is still added without an --add override.
 new_dst policy-rename-include
 old_add_short=$(git -C "$src" show -s --format=%h "$old_add")
-if ! out=$(git copy --existing-only --rename=include "$renamed" \
+if ! out=$(git copy $move_all "$renamed" \
     "$root/policy-rename-include" 2>&1); then
     fail "policy-rename-include failed: $out"
 fi
@@ -316,36 +321,31 @@ fi
 [ -e "$root/policy-add-skip/brand-new" ] &&
     fail 'policy-add-skip copied the added file'
 
-# --diff-filter keeps the listed change kinds and skips the rest.
-new_dst_file diff-filter-include existing before
-check_status 0 git copy --diff-filter=MD "$existing_update" "$root/diff-filter-include"
-[ "$(cat "$root/diff-filter-include/existing")" = after ] ||
-    fail 'diff-filter=MD did not modify an existing file'
-[ -e "$root/diff-filter-include/brand-new" ] &&
-    fail 'diff-filter=MD copied an added file'
+# --delete=skip leaves deletions out.
+new_dst_file policy-delete-skip doomed doomed
+head_before=$(git -C "$root/policy-delete-skip" rev-parse HEAD)
+check_status 1 git copy --delete=skip "$doomed_remove" "$root/policy-delete-skip"
+[ -e "$root/policy-delete-skip/doomed" ] ||
+    fail 'delete=skip removed the file'
+[ "$(git -C "$root/policy-delete-skip" rev-parse HEAD)" = "$head_before" ] ||
+    fail 'delete=skip changed the destination'
 
-# Lowercase letters exclude their kind instead.
-new_dst_file diff-filter-exclude existing before
-check_status 0 git copy --diff-filter=m "$existing_update" "$root/diff-filter-exclude"
-[ "$(cat "$root/diff-filter-exclude/existing")" = before ] ||
-    fail 'diff-filter=m modified an existing file'
-[ -e "$root/diff-filter-exclude/brand-new" ] ||
-    fail 'diff-filter=m dropped the added file'
+# --modify=skip leaves a modification out and still copies the addition.
+new_dst_file policy-modify-skip existing before
+check_status 0 git copy --modify=skip "$existing_update" "$root/policy-modify-skip"
+[ "$(cat "$root/policy-modify-skip/existing")" = before ] ||
+    fail 'modify=skip modified the existing file'
+[ -e "$root/policy-modify-skip/brand-new" ] ||
+    fail 'modify=skip dropped the added file'
 
-new_dst_file diff-filter-delete doomed doomed
-head_before=$(git -C "$root/diff-filter-delete" rev-parse HEAD)
-check_status 1 git copy --diff-filter=d "$doomed_remove" "$root/diff-filter-delete"
-[ -e "$root/diff-filter-delete/doomed" ] ||
-    fail 'diff-filter=d removed the file'
-[ "$(git -C "$root/diff-filter-delete" rev-parse HEAD)" = "$head_before" ] ||
-    fail 'diff-filter=d changed the destination'
-
-new_dst_file diff-filter-rename existing after
-check_status 0 git copy --diff-filter=R "$existing_rename" "$root/diff-filter-rename"
-[ -e "$root/diff-filter-rename/existing" ] &&
-    fail 'diff-filter=R kept the old path'
-[ "$(cat "$root/diff-filter-rename/renamed-existing")" = after ] ||
-    fail 'diff-filter=R did not create the rename target'
+# Skipping every other kind leaves only renames.
+new_dst_file policy-rename-only existing after
+check_status 0 git copy --add=skip --copy=skip --modify=skip --delete=skip \
+    "$existing_rename" "$root/policy-rename-only"
+[ -e "$root/policy-rename-only/existing" ] &&
+    fail 'rename-only kept the old path'
+[ "$(cat "$root/policy-rename-only/renamed-existing")" = after ] ||
+    fail 'rename-only did not create the rename target'
 
 # Without the option the same commit adds the new file.
 new_dst_file existing-only-off existing before
@@ -353,9 +353,9 @@ check_status 0 git copy "$existing_update" "$root/existing-only-off"
 [ -e "$root/existing-only-off/brand-new" ] ||
     fail 'default copy did not add the new file'
 
-# The preview shows only the changes --existing-only would copy.
+# The preview shows only the changes skipping every kind would copy.
 new_dst_file existing-only-preview existing before
-out=$(git copy -n -v --existing-only "$existing_update" "$root/existing-only-preview")
+out=$(git copy -n -v $existing_all "$existing_update" "$root/existing-only-preview")
 case $out in
     *'M existing'*) ;;
     *) fail "existing-only preview lacks existing: $out" ;;
@@ -455,7 +455,7 @@ empty commit'
 # A destination file that differs from the source pre-image is 3-way merged,
 # so changes to other lines still arrive even though a verbatim apply fails.
 new_dst_file merge-3way merge-me "$(printf 'one\ntwo\nTHREE\nfour\nfive\nsix\nseven')"
-check_status 0 git copy --missing=skip --exists "$merge_commit" "$root/merge-3way"
+check_status 0 git copy --missing=skip $existing_all "$merge_commit" "$root/merge-3way"
 want=$(printf 'ONE\ntwo\nTHREE\nfour\nfive\nsix\nseven')
 [ "$(cat "$root/merge-3way/merge-me")" = "$want" ] ||
     fail "merge-3way content: $(cat "$root/merge-3way/merge-me")"
@@ -466,7 +466,7 @@ new_dst_file clash-skip clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/clash-skip/other"
 git -C "$root/clash-skip" add other
 git -C "$root/clash-skip" commit -qm 'add other'
-check_status 1 git copy --missing=skip --conflicts=skip --exists \
+check_status 1 git copy --missing=skip --conflicts=skip $existing_all \
     "$clash_commit^..$other_update" "$root/clash-skip"
 want='base
 add clash
@@ -486,7 +486,7 @@ new_dst_file stop-on-conflict clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/stop-on-conflict/other"
 git -C "$root/stop-on-conflict" add other
 git -C "$root/stop-on-conflict" commit -qm 'add other'
-check_status 1 git copy --missing=skip --conflicts=stop --exists \
+check_status 1 git copy --missing=skip --conflicts=stop $existing_all \
     "$clash_commit^..$other_update" "$root/stop-on-conflict"
 [ -d "$(git -C "$root/stop-on-conflict" rev-parse --absolute-git-dir)/rebase-apply" ] ||
     fail 'stop-on-conflict did not leave an am session'
@@ -508,7 +508,7 @@ new_dst_file conflicts-open clash "$(printf 'one\ndos\nthree')"
 printf 'old\n' >"$root/conflicts-open/other"
 git -C "$root/conflicts-open" add other
 git -C "$root/conflicts-open" commit -qm 'add other'
-check_status 0 env PATH="$fakebin:$PATH" git copy --missing=skip --conflicts=open --exists \
+check_status 0 env PATH="$fakebin:$PATH" git copy --missing=skip --conflicts=open $existing_all \
     "$clash_commit^..$other_update" "$root/conflicts-open"
 want='base
 add clash
@@ -575,7 +575,7 @@ printf 'old\n' >"$root/conflicts-unresolved/other"
 git -C "$root/conflicts-unresolved" add other
 git -C "$root/conflicts-unresolved" commit -qm 'add other'
 check_status 1 env PATH="$noopbin:$PATH" git copy --missing=skip \
-    --conflicts=open --exists "$clash_commit^..$other_update" \
+    --conflicts=open $existing_all "$clash_commit^..$other_update" \
     "$root/conflicts-unresolved"
 [ ! -d "$(git -C "$root/conflicts-unresolved" rev-parse --absolute-git-dir)/rebase-apply" ] ||
     fail 'conflicts-unresolved left an am session'
@@ -606,7 +606,7 @@ printf 'old\n' >"$root/conflicts-interrupt/other"
 git -C "$root/conflicts-interrupt" add other
 git -C "$root/conflicts-interrupt" commit -qm 'add other'
 check_status 130 env PATH="$intbin:$PATH" git copy --missing=skip \
-    --conflicts=open --exists "$clash_commit^..$other_update" \
+    --conflicts=open $existing_all "$clash_commit^..$other_update" \
     "$root/conflicts-interrupt"
 [ ! -d "$(git -C "$root/conflicts-interrupt" rev-parse --absolute-git-dir)/rebase-apply" ] ||
     fail 'conflicts-interrupt left an am session'
@@ -761,17 +761,17 @@ case $out in
     *) fail "missing-skip did not report the skipped commit: $out" ;;
 esac
 
-# The filters still win: an addition they drop is not pulled in.
+# The kind policies still win: an addition they drop is not pulled in.
 new_dst missing-filtered
-if out=$(git copy --diff-filter=M --missing=include "$dep_update" \
+if out=$(git copy --add=skip --missing=include "$dep_update" \
     "$root/missing-filtered" 2>&1); then
-    fail 'missing-filtered copied a filtered addition'
+    fail 'missing-filtered copied an excluded addition'
 fi
 [ ! -e "$root/missing-filtered/dep" ] ||
     fail 'missing-filtered added dep'
 case $out in
-    *'--diff-filter excludes'*) ;;
-    *) fail "missing-filtered did not blame the filter: $out" ;;
+    *'--add=skip excludes'*) ;;
+    *) fail "missing-filtered did not blame the add policy: $out" ;;
 esac
 
 # Deleting a path the destination never had is already done; it must not pull
@@ -874,7 +874,7 @@ case $out in
 esac
 
 # A commit replayed only to catch a file up contributes just that file. Its
-# other paths must not arrive without a --new question.
+# other paths must not arrive without a policy question.
 printf 'n1\n' >"$src/narrow"
 git -C "$src" add narrow
 git -C "$src" commit -qm 'add narrow'
@@ -886,7 +886,7 @@ printf 'n3\n' >"$src/narrow"
 git -C "$src" commit -qam 'narrow v3'
 narrow_v3=$(git -C "$src" rev-parse HEAD)
 new_dst_file narrow-replay narrow n1
-if ! out=$(printf 'y\n' | git copy --new=ask "$narrow_v3" \
+if ! out=$(printf 'y\n' | git copy $ask_all "$narrow_v3" \
     "$root/narrow-replay" 2>&1); then
     fail "narrow-replay failed: $out"
 fi
@@ -1070,10 +1070,10 @@ check_status 2 git copy "$merged" "$root/merge-target"
 [ "$(git -C "$root/merge-target" rev-parse HEAD)" = "$head_before" ] ||
     fail 'merge-target changed'
 
-# --new=ask asks about each path the destination lacks. Answering yes copies
+# Asking about every kind asks about each path the destination lacks. Answering yes copies
 # the new file along with the changes to files it already has.
 new_dst_file new-ask-yes existing before
-if ! out=$(printf 'y\n' | git copy --new=ask "$existing_update" \
+if ! out=$(printf 'y\n' | git copy $ask_all "$existing_update" \
     "$root/new-ask-yes" 2>&1); then
     fail "new-ask-yes failed: $out"
 fi
@@ -1093,7 +1093,7 @@ update existing and add brand-new'
 
 # Answering no still copies the rest of the commit.
 new_dst_file new-ask-no existing before
-if ! out=$(printf 'n\n' | git copy --new=ask "$existing_update" \
+if ! out=$(printf 'n\n' | git copy $ask_all "$existing_update" \
     "$root/new-ask-no" 2>&1); then
     fail "new-ask-no failed: $out"
 fi
@@ -1113,7 +1113,7 @@ new_dst_file new-ask-present existing before
 echo keep >"$root/new-ask-present/brand-new"
 git -C "$root/new-ask-present" add brand-new
 git -C "$root/new-ask-present" commit -qm 'add brand-new'
-if ! out=$(git copy --new=ask "$existing_update" \
+if ! out=$(git copy $ask_all "$existing_update" \
     "$root/new-ask-present" </dev/null 2>&1); then
     fail "new-ask-present failed: $out"
 fi
@@ -1127,7 +1127,7 @@ fi
 # takes the default, which is no, so it declines both paths.
 new_dst new-ask-none
 head_before=$(git -C "$root/new-ask-none" rev-parse HEAD)
-if ! out=$(printf '\n\n' | git copy --new=ask "$mixed" \
+if ! out=$(printf '\n\n' | git copy $ask_all "$mixed" \
     "$root/new-ask-none" 2>&1); then
     fail "new-ask-none failed: $out"
 fi
@@ -1152,7 +1152,7 @@ esac
 # Answering yes makes it the default for the next question: the prompt changes
 # to Y and Enter accepts without the answer being typed again.
 new_dst new-ask-default
-if ! out=$(printf 'y\n\n' | git copy --new=ask "$mixed" \
+if ! out=$(printf 'y\n\n' | git copy $ask_all "$mixed" \
     "$root/new-ask-default" 2>&1); then
     fail "new-ask-default failed: $out"
 fi
@@ -1178,7 +1178,7 @@ add tool and notes'
 # then declined from the second question.
 new_dst new-ask-undo
 head_before=$(git -C "$root/new-ask-undo" rev-parse HEAD)
-if ! out=$(printf 'maybe\ny\nu\nn\nn\n' | git copy --new=ask "$mixed" \
+if ! out=$(printf 'maybe\ny\nu\nn\nn\n' | git copy $ask_all "$mixed" \
     "$root/new-ask-undo" 2>&1); then
     fail "new-ask-undo failed: $out"
 fi
@@ -1202,7 +1202,7 @@ prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
 
 # There is nothing to undo at the first question, so it asks again.
 new_dst new-ask-undo-first
-if ! out=$(printf 'u\ny\nn\n' | git copy --new=ask "$mixed" \
+if ! out=$(printf 'u\ny\nn\n' | git copy $ask_all "$mixed" \
     "$root/new-ask-undo-first" 2>&1); then
     fail "new-ask-undo-first failed: $out"
 fi
@@ -1225,7 +1225,7 @@ git -C "$src" commit -qm 'add three undo paths'
 undo_three=$(git -C "$src" rev-parse HEAD)
 new_dst new-ask-undo-twice
 head_before=$(git -C "$root/new-ask-undo-twice" rev-parse HEAD)
-if ! out=$(printf 'y\ny\nu\nu\nn\nn\nn\n' | git copy --new=ask "$undo_three" \
+if ! out=$(printf 'y\ny\nu\nu\nn\nn\nn\n' | git copy $ask_all "$undo_three" \
     "$root/new-ask-undo-twice" 2>&1); then
     fail "new-ask-undo-twice failed: $out"
 fi
@@ -1258,7 +1258,7 @@ git -C "$src" commit -qam 'consume z-needed'
 undo_dep_consumer=$(git -C "$src" rev-parse HEAD)
 
 new_dst_file new-ask-undo-dep shared 'shared v1'
-if ! out=$(printf 'y\nn\nu\ny\nn\n' | git copy --new=ask --history=full \
+if ! out=$(printf 'y\nn\nu\ny\nn\n' | git copy $ask_all --history=full \
     "$undo_dep_consumer" "$root/new-ask-undo-dep" 2>&1); then
     fail "new-ask-undo-dep failed: $out"
 fi
@@ -1285,7 +1285,7 @@ prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
 # Accepting a change to a path the destination lacks also pulls in the commit
 # that adds it, without a second --missing prompt.
 new_dst new-ask-missing
-if ! out=$(printf 'y\n' | git copy --new=ask --history=full "$dep_update" \
+if ! out=$(printf 'y\n' | git copy $ask_all --history=full "$dep_update" \
     "$root/new-ask-missing" 2>&1); then
     fail "new-ask-missing failed: $out"
 fi
@@ -1303,7 +1303,7 @@ prompts=$(printf '%s\n' "$out" | grep -c 'Copy it?' || true)
 # Declining it leaves the commit out and still succeeds.
 new_dst new-ask-missing-no
 head_before=$(git -C "$root/new-ask-missing-no" rev-parse HEAD)
-if ! out=$(printf 'n\n' | git copy --new=ask "$dep_update" \
+if ! out=$(printf 'n\n' | git copy $ask_all "$dep_update" \
     "$root/new-ask-missing-no" 2>&1); then
     fail "new-ask-missing-no failed: $out"
 fi
@@ -1315,7 +1315,7 @@ fi
 # A rename whose source the destination already has creates no new path, so
 # it is copied without asking.
 new_dst_file new-ask-rename existing after
-if ! out=$(git copy --new=ask "$existing_rename" \
+if ! out=$(git copy $ask_all "$existing_rename" \
     "$root/new-ask-rename" </dev/null 2>&1); then
     fail "new-ask-rename failed: $out"
 fi
@@ -1331,7 +1331,7 @@ esac
 # declining it leaves both sides alone.
 new_dst new-ask-rename-fresh-no
 head_before=$(git -C "$root/new-ask-rename-fresh-no" rev-parse HEAD)
-if ! out=$(printf 'n\n' | git copy --new=ask --history=full "$renamed" \
+if ! out=$(printf 'n\n' | git copy $ask_all --history=full "$renamed" \
     "$root/new-ask-rename-fresh-no" 2>&1); then
     fail "new-ask-rename-fresh-no failed: $out"
 fi
@@ -1349,7 +1349,7 @@ esac
 # A rename whose source the destination never had pulls in the commit that
 # adds the source, without a separate --missing question.
 new_dst new-ask-rename-fresh
-if ! out=$(printf 'y\n' | git copy --new=ask --history=full "$renamed" \
+if ! out=$(printf 'y\n' | git copy $ask_all --history=full "$renamed" \
     "$root/new-ask-rename-fresh" 2>&1); then
     fail "new-ask-rename-fresh failed: $out"
 fi
@@ -1367,7 +1367,7 @@ rename old'
 # old name at the base, and only the rename itself is replayed.
 new_dst new-ask-rename-base
 old_add_short=$(git -C "$src" show -s --format=%h "$old_add")
-if ! out=$(printf 'y\n' | git copy --new=ask "$renamed" \
+if ! out=$(printf 'y\n' | git copy $ask_all "$renamed" \
     "$root/new-ask-rename-base" 2>&1); then
     fail "new-ask-rename-base failed: $out"
 fi
@@ -1395,7 +1395,7 @@ EOF
 chmod +x "$preview_editor"
 rm -f "$root/previewed" "$root/edited"
 if ! out=$(printf 'e\ny\nn\n' | env GIT_EDITOR="$preview_editor" \
-    git copy --new=ask "$mixed" "$root/new-ask-edit" 2>&1); then
+    git copy $ask_all "$mixed" "$root/new-ask-edit" 2>&1); then
     fail "new-ask-edit failed: $out"
 fi
 [ -e "$root/edited" ] ||
@@ -1420,7 +1420,7 @@ esac
 new_dst new-ask-edit-rename
 rm -f "$root/previewed"
 if ! out=$(printf 'e\ny\n' | env GIT_EDITOR="$preview_editor" \
-    git copy --new=ask "$renamed" "$root/new-ask-edit-rename" 2>&1); then
+    git copy $ask_all "$renamed" "$root/new-ask-edit-rename" 2>&1); then
     fail "new-ask-edit-rename failed: $out"
 fi
 [ "$(cat "$root/previewed")" = old ] ||
@@ -1434,7 +1434,7 @@ fi
 new_dst new-ask-edit-modify
 rm -f "$root/previewed"
 if ! out=$(printf 'e\ny\n' | env GIT_EDITOR="$preview_editor" \
-    git copy --new=ask "$dep_update" "$root/new-ask-edit-modify" 2>&1); then
+    git copy $ask_all "$dep_update" "$root/new-ask-edit-modify" 2>&1); then
     fail "new-ask-edit-modify failed: $out"
 fi
 [ "$(cat "$root/previewed")" = 'dep v2' ] ||
@@ -1450,7 +1450,7 @@ git -C "$src" commit -qm 'add remember-me'
 remembered_add=$(git -C "$src" rev-parse HEAD)
 
 new_dst new-ask-remember
-if ! out=$(printf 'n\n' | git copy --new=ask "$remembered_add" \
+if ! out=$(printf 'n\n' | git copy $ask_all "$remembered_add" \
     "$root/new-ask-remember" 2>&1); then
     fail "new-ask-remember failed: $out"
 fi
@@ -1461,7 +1461,7 @@ refusals=$(git -C "$root/new-ask-remember" rev-parse --absolute-git-dir)/git-cop
 grep -q '"remember-me"' "$refusals" ||
     fail 'new-ask-remember did not list the refused path'
 
-if ! out=$(git copy --new=ask "$remembered_add" "$root/new-ask-remember" \
+if ! out=$(git copy $ask_all "$remembered_add" "$root/new-ask-remember" \
     </dev/null 2>&1); then
     fail "new-ask-remember repeat failed: $out"
 fi
@@ -1477,7 +1477,7 @@ esac
 printf 'changed\n' >"$src/remember-me"
 git -C "$src" commit -qam 'change remember-me'
 remembered_change=$(git -C "$src" rev-parse HEAD)
-if ! out=$(git copy --new=ask "$remembered_change" "$root/new-ask-remember" \
+if ! out=$(git copy $ask_all "$remembered_change" "$root/new-ask-remember" \
     </dev/null 2>&1); then
     fail "new-ask-remember change failed: $out"
 fi
@@ -1488,7 +1488,7 @@ esac
     fail 'new-ask-remember copied the changed refused path'
 
 # --forget asks about the path again, and a yes clears the memory.
-if ! out=$(printf 'y\n' | git copy --new=ask --forget=remember-me \
+if ! out=$(printf 'y\n' | git copy $ask_all --forget=remember-me \
     "$remembered_change" "$root/new-ask-remember" 2>&1); then
     fail "new-ask-remember forget failed: $out"
 fi
@@ -1496,21 +1496,21 @@ fi
     fail 'new-ask-remember --forget did not copy the path'
 [ ! -e "$refusals" ] || fail 'new-ask-remember --forget kept the refusal'
 
-# --new=include still copies a remembered path without asking.
+# The default include policy still copies a remembered path without asking.
 printf 'include me\n' >"$src/include-me"
 git -C "$src" add include-me
 git -C "$src" commit -qm 'add include-me'
 include_me=$(git -C "$src" rev-parse HEAD)
 new_dst new-ask-remember-include
-if ! out=$(printf 'n\n' | git copy --new=ask "$include_me" \
+if ! out=$(printf 'n\n' | git copy $ask_all "$include_me" \
     "$root/new-ask-remember-include" 2>&1); then
     fail "new-ask-remember-include failed: $out"
 fi
 [ ! -e "$root/new-ask-remember-include/include-me" ] ||
     fail 'new-ask-remember-include copied the refused path'
-check_status 0 git copy --new=include "$include_me" "$root/new-ask-remember-include"
+check_status 0 git copy "$include_me" "$root/new-ask-remember-include"
 [ -e "$root/new-ask-remember-include/include-me" ] ||
-    fail '--new=include did not copy a refused path'
+    fail 'include did not copy a refused path'
 
 # Undoing a refusal clears it, so the same pass can accept the path.
 mkdir -p "$src/remember-undo"
@@ -1520,7 +1520,7 @@ git -C "$src" add remember-undo
 git -C "$src" commit -qm 'add two remembered paths'
 remember_undo=$(git -C "$src" rev-parse HEAD)
 new_dst new-ask-remember-undo
-if ! out=$(printf 'n\nu\ny\nn\n' | git copy --new=ask "$remember_undo" \
+if ! out=$(printf 'n\nu\ny\nn\n' | git copy $ask_all "$remember_undo" \
     "$root/new-ask-remember-undo" 2>&1); then
     fail "new-ask-remember-undo failed: $out"
 fi
@@ -1535,7 +1535,7 @@ grep -q '"remember-undo/a"' "$refusals" &&
     fail 'new-ask-remember-undo kept the undone refusal'
 
 # --forget-all clears the memory before the copy asks again.
-if ! out=$(printf 'n\n' | git copy --new=ask --forget-all "$remember_undo" \
+if ! out=$(printf 'n\n' | git copy $ask_all --forget-all "$remember_undo" \
     "$root/new-ask-remember-undo" 2>&1); then
     fail "new-ask-remember-undo forget-all failed: $out"
 fi
@@ -1549,7 +1549,7 @@ esac
 
 # A dry run honors the memory and names the paths it would leave out.
 new_dst_file new-ask-remember-dry dep 'dep v2'
-if ! out=$(printf 'n\n' | git copy --new=ask "$remembered_add" \
+if ! out=$(printf 'n\n' | git copy $ask_all "$remembered_add" \
     "$root/new-ask-remember-dry" 2>&1); then
     fail "new-ask-remember-dry setup failed: $out"
 fi
@@ -1558,7 +1558,7 @@ printf 'changed again\n' >"$src/remember-me"
 git -C "$src" add dep remember-me
 git -C "$src" commit -qm 'touch dep and remember-me'
 remember_dry=$(git -C "$src" rev-parse HEAD)
-out=$(git copy -n --new=ask "$remember_dry" "$root/new-ask-remember-dry" </dev/null)
+out=$(git copy -n $ask_all "$remember_dry" "$root/new-ask-remember-dry" </dev/null)
 case $out in
     *'Would leave out these refused paths (1):'*'remember-me'*) ;;
     *) fail "new-ask-remember-dry did not list the refused path: $out" ;;
@@ -1570,7 +1570,7 @@ esac
 # A dry run lists the paths it would ask about and does not read stdin.
 new_dst_file new-ask-preview existing before
 head_before=$(git -C "$root/new-ask-preview" rev-parse HEAD)
-out=$(git copy -n --new=ask "$existing_update" "$root/new-ask-preview" </dev/null)
+out=$(git copy -n $ask_all "$existing_update" "$root/new-ask-preview" </dev/null)
 [ "$(git -C "$root/new-ask-preview" rev-parse HEAD)" = "$head_before" ] ||
     fail 'new-ask-preview changed the destination'
 case $out in
@@ -1585,7 +1585,7 @@ esac
 new_dst new-ask-eof
 head_before=$(git -C "$root/new-ask-eof" rev-parse HEAD)
 got=0
-git copy --new=ask "$only_new" "$root/new-ask-eof" </dev/null >/dev/null 2>&1 ||
+git copy $ask_all "$only_new" "$root/new-ask-eof" </dev/null >/dev/null 2>&1 ||
     got=$?
 [ "$got" -eq 2 ] ||
     fail "new-ask-eof exited $got, want 2"
@@ -1668,7 +1668,7 @@ git -C "$root/quoted-resume" add quoted-clash
 git -C "$root/quoted-resume" commit -qm 'add quoted clash'
 
 got=0
-out=$(printf 'y\n' | env PATH="$intbin:$PATH" git copy --new=ask \
+out=$(printf 'y\n' | env PATH="$intbin:$PATH" git copy $ask_all \
     --conflicts=open "$quoted_clash_base..HEAD" "$root/quoted-resume" 2>&1) ||
     got=$?
 [ "$got" -eq 130 ] || fail "quoted-resume interrupt exited $got: $out"
@@ -1680,7 +1680,7 @@ esac
     fail 'quoted-resume applied the tab path before the interruption'
 
 got=0
-out=$(git copy --new=ask --conflicts=skip \
+out=$(git copy $ask_all --conflicts=skip \
     "$quoted_clash_base..HEAD" "$root/quoted-resume" </dev/null 2>&1) || got=$?
 [ "$got" -eq 1 ] || fail "quoted-resume resume exited $got: $out"
 case $out in
@@ -1694,12 +1694,16 @@ check_status 2 git copy "$root/dry-run"
 check_status 2 git copy -1 "$root"
 check_status 2 git copy -1 "$root/does-not-exist"
 check_status 2 git copy --bogus -1 "$root/dry-run"
-check_status 2 git copy --diff-filter=Q -1 "$root/dry-run"
+check_status 2 git copy --new=ask -1 "$root/dry-run"
+check_status 2 git copy --existing-only -1 "$root/dry-run"
+check_status 2 git copy --diff-filter=R -1 "$root/dry-run"
 check_status 2 git copy --missing=bogus -1 "$root/dry-run"
 check_status 2 git copy --history=bogus -1 "$root/dry-run"
 check_status 2 git copy --base=bogus -1 "$root/dry-run"
 check_status 2 git copy --history=full --base=HEAD -1 "$root/dry-run"
-check_status 2 git copy --new=bogus -1 "$root/dry-run"
+check_status 2 git copy --delete=bogus -1 "$root/dry-run"
+check_status 2 git copy --delete=ask -1 "$root/dry-run"
+check_status 2 git copy --add=existing -1 "$root/dry-run"
 check_status 2 git copy --add=bogus -1 "$root/dry-run"
 check_status 2 git copy --rename=bogus -1 "$root/dry-run"
 check_status 2 git copy --copy=bogus -1 "$root/dry-run"
@@ -1720,7 +1724,7 @@ check_status 2 git copy -1 "$src"
 new_dst dirty
 printf 'changed\n' >"$root/dirty/base"
 got=0
-out=$(printf 'y\n' | git copy --new=ask "$quoted_names" "$root/dirty" 2>&1) ||
+out=$(printf 'y\n' | git copy $ask_all "$quoted_names" "$root/dirty" 2>&1) ||
     got=$?
 [ "$got" -eq 2 ] || fail "dirty exited $got, want 2"
 case $out in

@@ -41,7 +41,7 @@ def test_22_copies_all_history_when_the_cursor_is_missing(
     repo.commit_file("a.txt", "two\n", "two")
     runner, destination, env = copy_setup(repo, tmp_path)
 
-    result = run_fish(str(runner), cwd=repo.path, env=env, input="a\n")
+    result = run_fish(str(runner), cwd=repo.path, env=env, input="y\n")
 
     assert result.returncode == 0, result.stderr
     assert subjects(repo, destination) == ["one", "two"]
@@ -56,11 +56,11 @@ def test_22_copies_only_commits_after_the_cursor(
     repo.commit_file("a.txt", "one\n", "one")
     runner, destination, env = copy_setup(repo, tmp_path)
     assert (
-        run_fish(str(runner), cwd=repo.path, env=env, input="a\n").returncode == 0
+        run_fish(str(runner), cwd=repo.path, env=env, input="y\n").returncode == 0
     )
     repo.commit_file("a.txt", "two\n", "two")
 
-    result = run_fish(str(runner), cwd=repo.path, env=env, input="a\n")
+    result = run_fish(str(runner), cwd=repo.path, env=env, input="y\n")
 
     assert result.returncode == 0, result.stderr
     assert subjects(repo, destination) == ["one", "two"]
