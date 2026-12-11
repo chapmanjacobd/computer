@@ -59,6 +59,8 @@ bind M-B prevword all
 bind M-F nextword all
 bind M-Left prevword all
 bind M-Right nextword all
+bind M-Left prevword search
+bind M-Right nextword search
 
 bind ^L linter execute
 bind ^T cutrestoffile execute

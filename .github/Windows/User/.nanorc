@@ -58,6 +58,8 @@ unbind M-F all
 bind M-F nextword main
 bind M-Left prevword main
 bind M-Right nextword main
+bind M-Left prevword search
+bind M-Right nextword search
 
 set titlecolor bold,white,black
 set promptcolor black,normal
