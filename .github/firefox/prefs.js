@@ -9,7 +9,7 @@ user_pref("browser.bookmarks.restore_default_bookmarks", false);
 user_pref("browser.bookmarks.showMobileBookmarks", true);
 user_pref("browser.contentblocking.category", "custom");
 user_pref("browser.ctrlTab.sortByRecentlyUsed", true);
-user_pref("browser.display.background_color", "#c8b4a0");
+user_pref("browser.display.background_color", "#d9c5b2");
 user_pref("browser.discovery.enabled", false);
 user_pref("browser.download.alwaysOpenPanel", false);
 user_pref("browser.download.autohideButton", false);

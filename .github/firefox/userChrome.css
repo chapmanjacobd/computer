@@ -7,7 +7,7 @@
 }
 #browser vbox#appcontent tabbrowser, #content, #tabbrowser-tabpanels, 
 browser[type=content-primary],browser[type=content] > html {
-    background: #c8b4a0 !important
+    background: #d9c5b2 !important
 }
 
 /* Firefox 160 sets an inline `padding-inline-start: var(--space-small)` on
