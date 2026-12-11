@@ -51,6 +51,7 @@ bind ^z undo main
 bind M-R redo main
 bind M-U undo main
 bind ^H chopwordleft main
+bind M-? chopwordleft main
 
 unbind M-B all
 unbind M-F all

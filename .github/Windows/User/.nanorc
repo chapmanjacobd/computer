@@ -45,6 +45,7 @@ bind ^z undo main
 bind M-R redo main
 bind M-U undo main
 bind ^H chopwordleft main
+bind M-? chopwordleft main
 
 bind ^L linter execute
 bind ^T cutrestoffile execute
