@@ -30,6 +30,9 @@
   # ...
   env -u TMUX -u TMUX_PANE tmux -S "$sock" kill-server
   ```
+## find
+
+- Never run `find /`. It will always time out. You could use it under ~/.config or another small folder. Or use `locate --existing --literal --ignore-case`.
 
 ## Naming and documentation
 
