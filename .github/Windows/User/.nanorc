@@ -13,7 +13,7 @@ set tabsize 4
 set constantshow
 set trimblanks
 set softwrap
-set atblanks
+unset atblanks
 set afterends
 set smarthome
 set stateflags
@@ -30,10 +30,10 @@ bind ^/ comment main
 bind ^A mark main
 bind ^C copy main
 bind ^E execute main
-bind ^f whereis all
-bind ^h replace main
+# Keep Tab bound to insert/indent even if a system nanorc rebinds it.
+bind ^I tab main
+bind F5 refresh main
 bind ^l location all
-bind ^i refresh main
 bind ^O insert main
 bind ^R replace main
 bind ^s savefile main
@@ -47,19 +47,19 @@ bind M-U undo main
 bind ^H chopwordleft main
 bind M-? chopwordleft main
 
+unbind M-B all
+unbind M-F all
+bind M-B prevword all
+bind M-F nextword all
+bind M-Left prevword all
+bind M-Right nextword all
+bind M-Left prevword search
+bind M-Right nextword search
+
 bind ^L linter execute
 bind ^T cutrestoffile execute
 
 bind ^T gotodir browser
-
-unbind M-B all
-bind M-B prevword main
-unbind M-F all
-bind M-F nextword main
-bind M-Left prevword main
-bind M-Right nextword main
-bind M-Left prevword search
-bind M-Right nextword search
 
 set titlecolor bold,white,black
 set promptcolor black,normal
