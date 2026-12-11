@@ -1,7 +1,7 @@
-# Debugging `global_userstyle.css`
+# Debugging `userContent.css`
 
 The launcher runs from this directory. The stylesheet under test is
-`global_userstyle.css`. It is a Firefox `userContent.css` style: it applies to
+`userContent.css`. It is a Firefox `userContent.css` style: it applies to
 web pages, not browser chrome.
 
 Start a session with:
@@ -16,7 +16,7 @@ Omit the arguments to have OpenCode ask for them.
 
 The reliable way is a temporary profile:
 
-1. Create `<temp>/profile/chrome/userContent.css` from `global_userstyle.css`.
+1. Create `<temp>/profile/chrome/userContent.css` from `userContent.css`.
 2. Set `toolkit.legacyUserProfileCustomizations.stylesheets=true` in the
    profile's `user.js`.
 3. Start Firefox with that profile, open the page, and inspect.
@@ -49,7 +49,7 @@ web.get --format html 'URL'
 web.get --eval 'return document.title' 'URL'
 ```
 
-Important: `web.get` does **not** install `global_userstyle.css`. It only
+Important: `web.get` does **not** install `userContent.css`. It only
 copies cookies into its temporary Selenium profile. For CSS bugs, use
 `userstyle-browser.py`. If a page needs cookies and the stylesheet at the same
 time, extend the harness to copy `cookies.sqlite`, `key4.db`, `cert9.db`,

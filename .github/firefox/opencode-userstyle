@@ -22,7 +22,7 @@ symptom=${2-}
 
 context="Debug the Firefox userstyle in $(pwd).
 Read USERSTYLE_DEBUG.md first.
-Use ./userstyle-browser.py to load global_userstyle.css into a temporary Firefox profile and reproduce the bug.
+Use ./userstyle-browser.py to load userContent.css into a temporary Firefox profile and reproduce the bug.
 Prefer role, aria-label, and structural :has() selectors over generated class names.
 Ask before making a broad rewrite when the intended scope is unclear."
 

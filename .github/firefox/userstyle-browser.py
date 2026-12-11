@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open a URL with global_userstyle.css installed as Firefox userContent.css.
+"""Open a URL with userContent.css installed as Firefox userContent.css.
 
 This creates a temporary Firefox profile, copies the stylesheet to
 <profile>/chrome/userContent.css, enables legacy profile customizations, and
@@ -42,8 +42,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--userstyle",
         type=Path,
-        default=HERE / "global_userstyle.css",
-        help="Stylesheet to install (default: global_userstyle.css next to this script)",
+        default=HERE / "userContent.css",
+        help="Stylesheet to install (default: userContent.css next to this script)",
     )
     parser.add_argument(
         "--headful",
