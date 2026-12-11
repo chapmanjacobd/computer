@@ -236,7 +236,7 @@ abbr -a -- autoclicker repeat.delay 0.1 _dotool_click left
 abbr -a -- exiftool 'exiftool -g -a -u'
 abbr -a -- ip.addr ip.public
 abbr -a -- update.grub sudo grub2-mkconfig -o /boot/grub2/grub.cfg
-abbr -a -- added.unstaged untracked
+abbr -a -- added.unstaged 'git untracked'
 abbr -a -- lower string lower
 abbr -a -- tmux.slow tmux detach-client -a
 abbr -a -- locate 'servers.ssh locate --literal --ignore-case (cb | chars.no.quote)'
@@ -274,7 +274,7 @@ abbr -a -- highmem 'ps -eo pid,etime,%mem,command ww --sort=-rss | head -n 5'
 abbr -a -- continue.from lines.after
 abbr -a -- continue.to lines.until
 abbr -a -- writes fatrace_agg_size.py --min-size=3M --min-delta=2M --sort=size:desc
-abbr -a -- morg 'organize.fish (modified.staged) (modified) (added) (untracked)'
+abbr -a -- morg 'organize.fish (git modified --staged) (git modified) (git added) (git untracked)'
 abbr -a -- cb.edit 'cb | vipe | cb'
 abbr -a -- journal journalctl -g
 abbr -a -- cipher.caesar tr a-z n-za-m
@@ -1361,7 +1361,19 @@ abbr -a -- port port.info
 abbr -a -- r fish.restart
 abbr -a -- s file.sub
 abbr -a -- o open
-abbr -a -- created added
+abbr -a -- created 'git added'
+# Git path filters (old names -> git commands)
+abbr -a -- added 'git added'
+abbr -a -- deleted 'git deleted'
+abbr -a -- modified 'git modified'
+abbr -a -- renamed 'git renamed'
+abbr -a -- untracked 'git untracked'
+abbr -a -- unmerged 'git unmerged-paths'
+abbr -a -- changedtype 'git typechanged'
+abbr -a -- deleted.staged 'git deleted --staged'
+abbr -a -- modified.staged 'git modified --staged'
+abbr -a -- changedtype.staged 'git typechanged --staged'
+abbr -a -- git-rename 'git branch-rename'
 
 # Compatibility aliases for extensionless script renames (old name -> new name)
 abbr -a -- area.py area
