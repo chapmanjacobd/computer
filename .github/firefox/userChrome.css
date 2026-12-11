@@ -70,3 +70,13 @@ browser[type=content-primary],browser[type=content] > html {
 #nav-bar #fxa-avatar-image {
   fill: #241436 !important;
 }
+
+/* Nova also composites the page's :root background behind urlbar result
+ * favicons. History, bookmark, and tab rows therefore show the site icon
+ * below a page-colored plate, or only the plate. Lift the result images into
+ * the row's stacking context so the icon paints above it. Transparent pixels
+ * still show the beige plate, matching the rest of the chrome. */
+#urlbar-results img {
+  position: relative !important;
+  z-index: 1 !important;
+}
