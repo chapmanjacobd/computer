@@ -93,14 +93,22 @@ colors.
 
 ## Current known fixes
 
-- `:root` is painted opaque with `--bg-page`; a transparent root flashed the
-  white default canvas during scroll/compositing.
-- Urlbar result favicons are lifted above that root paint with
+- Web pages paint the canvas on `body`, with `html` transparent so the body
+  background propagates to the canvas. Painting `:root` instead made Firefox
+  162 Nova composite a page-colored plate over urlbar result favicons. A
+  global `:root` paint cannot be turned off for web pages with a later rule;
+  Nova still used it for the plate. A transparent root and body flashed the
+  white canvas, but the propagated body paint prevents that.
+- Documents outside the web-page block (`about:`, `view-source:`, `data:`,
+  `resource:`, `blob:`, `moz-extension:`) keep the `:root` paint. `about:blank`
+  matches both blocks; the web-page `html:not(#userstyle-off-never)` rule is
+  more specific and keeps it transparent there.
+- Urlbar result favicons are also lifted with
   `#urlbar-results img { position: relative; z-index: 1 }` in
   `userChrome.css`. Firefox 162 Nova composites the page canvas behind
   history, bookmark, and tab row favicons, so without the rule the site icon
-  sits below the page-colored plate. Transparent pixels still show the beige
-  plate; that is expected.
+  sits below the page-colored plate. This remains a fallback for documents
+  that still paint `:root`.
 - The app panes are opaque:
   `div[role=main]`, `div[role=feed]`, `div[role=search]`,
   `div[role=navigation]`, `div:has(> [role=search])`, and the common Maps left
