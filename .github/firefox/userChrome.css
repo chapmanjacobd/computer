@@ -61,21 +61,71 @@ browser[type=content-primary],browser[type=content] > html {
   border-radius: 0 !important;
 }
 
-/* Firefox 162 Nova composites the page's :root background behind the toolbar
- * icon glyphs, so their transparent pixels show the light sepia page color as
- * a plate. Light theme icons wash out against it. Paint the monochrome
- * toolbar icons dark; raster extension icons keep their own colors. */
-#nav-bar [class*="icon"],
-#nav-bar #identity-icon,
-#nav-bar #fxa-avatar-image {
-  fill: #241436 !important;
+/* Firefox 162 Nova follows the system's dark KDE theme on startup, so the
+ * Default theme paints the toolbars grey even though the page uses the sepia
+ * palette. Paint the visible chrome beige here.
+ *
+ * The color goes on a pseudo-element, not on the toolbar itself: Nova samples
+ * the toolbar background for the urlbar result favicon plate, and a beige
+ * toolbar brings the beige plate back. Keeping the real background dark lets
+ * the plate match the dark result panel. */
+#navigator-toolbox,
+#nav-bar,
+#PersonalToolbar,
+#toolbar-menubar {
+  background-color: transparent !important;
+  background-image: none !important;
+  color: #241436 !important;
 }
 
-/* Nova also composites the page's :root background behind urlbar result
- * favicons. History, bookmark, and tab rows therefore show the site icon
- * below a page-colored plate, or only the plate. Lift the result images into
- * the row's stacking context so the icon paints above it. Transparent pixels
- * still show the beige plate, matching the rest of the chrome. */
+#nav-bar,
+#PersonalToolbar,
+#toolbar-menubar {
+  position: relative !important;
+}
+
+#nav-bar::before,
+#PersonalToolbar::before,
+#toolbar-menubar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-color: #d9c5b2 !important;
+  z-index: -1;
+}
+
+#urlbar > .urlbar-background,
+#searchbar {
+  background-color: #cebdab !important;
+  background-image: none !important;
+  border-color: #474137 !important;
+  outline-color: #474137 !important;
+}
+
+#urlbar > .urlbar-input-container,
+#urlbar-input,
+#searchbar,
+.searchbar-textbox {
+  color: #241436 !important;
+}
+
+/* Make context-fill SVG icons use the dark fill. Without
+ * -moz-context-properties the fill declaration alone does nothing. Raster
+ * extension icons keep their own colors. */
+#nav-bar [class*="icon"],
+#PersonalToolbar [class*="icon"],
+#toolbar-menubar [class*="icon"],
+#nav-bar #identity-icon,
+#nav-bar #fxa-avatar-image {
+  -moz-context-properties: fill, fill-opacity !important;
+  fill: #241436 !important;
+  color: #241436 !important;
+}
+
+/* Nova composites the current document's canvas behind urlbar result
+ * favicons. Web pages keep that canvas transparent and paint it on body, but
+ * non-web documents still paint :root. Lift the result images into the row's
+ * stacking context so the site icon stays visible there. */
 #urlbar-results img {
   position: relative !important;
   z-index: 1 !important;

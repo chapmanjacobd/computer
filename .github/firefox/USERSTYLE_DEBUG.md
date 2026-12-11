@@ -109,6 +109,14 @@ colors.
   history, bookmark, and tab row favicons, so without the rule the site icon
   sits below the page-colored plate. This remains a fallback for documents
   that still paint `:root`.
+- The dark Default theme's toolbars are painted beige in `userChrome.css`.
+  The color goes on `#nav-bar::before` (and the bookmarks/menubar equivalents),
+  not on the toolbar elements themselves: Nova samples the toolbar background
+  for the urlbar result favicon plate, and painting the toolbar directly
+  brings the beige plate back. Text and context-fill SVG icons are forced
+  dark; `-moz-context-properties: fill, fill-opacity` is required for the SVG
+  fill to take effect. The urlbar field uses `--bg-surface` with a dark
+  border.
 - The app panes are opaque:
   `div[role=main]`, `div[role=feed]`, `div[role=search]`,
   `div[role=navigation]`, `div:has(> [role=search])`, and the common Maps left
