@@ -60,3 +60,13 @@ browser[type=content-primary],browser[type=content] > html {
 .toolbarbutton-1 {
   border-radius: 0 !important;
 }
+
+/* Firefox 162 Nova composites the page's :root background behind the toolbar
+ * icon glyphs, so their transparent pixels show the light sepia page color as
+ * a plate. Light theme icons wash out against it. Paint the monochrome
+ * toolbar icons dark; raster extension icons keep their own colors. */
+#nav-bar [class*="icon"],
+#nav-bar #identity-icon,
+#nav-bar #fxa-avatar-image {
+  fill: #241436 !important;
+}
