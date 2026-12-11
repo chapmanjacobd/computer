@@ -1,6 +1,6 @@
 #!/usr/bin/env pytest
 
-"""Tests for the local SQLite analyzer used by ``sqlite.diskusage.py``."""
+"""Tests for the local SQLite analyzer used by ``sqlite.diskusage``."""
 
 import sqlite3
 
@@ -9,7 +9,7 @@ import pytest
 
 @pytest.fixture
 def diskusage(load_script):
-    return load_script("sqlite.diskusage.py")
+    return load_script("sqlite.diskusage")
 
 
 def create_database(path, statements):

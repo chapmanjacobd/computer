@@ -1,0 +1,8 @@
+complete -c btrfs.snapshots.diff -s p -l parent -r -f -a "(__fish_complete_directories)" -d 'Parent snapshot (must exist and be read-only)'
+complete -c btrfs.snapshots.diff -s c -l child -r -f -a "(__fish_complete_directories)" -d 'Child snapshot (created if missing)'
+complete -c btrfs.snapshots.diff -s f -l file -r -F -d 'Diff file'
+complete -c btrfs.snapshots.diff -s t -l filter -d 'Hide temporary files and earlier modifications'
+complete -c btrfs.snapshots.diff -s a -l by_path -d 'Group commands by path'
+complete -c btrfs.snapshots.diff -s s -l csv -d 'CSV output'
+complete -c btrfs.snapshots.diff -s j -l json -d 'JSON output (commands only)'
+complete -c btrfs.snapshots.diff -s b -l bogus -d 'Add bogus renamed_from action when grouping by path'

@@ -1,6 +1,6 @@
 #!/usr/bin/env pytest
 
-"""Tests for the ``Dirmon`` state machine in ``cp.settled.py``."""
+"""Tests for the ``Dirmon`` state machine in ``cp.settled``."""
 
 import hashlib
 import os
@@ -21,7 +21,7 @@ class Clock:
 
 @pytest.fixture
 def settled(load_script):
-    module = load_script("cp.settled.py")
+    module = load_script("cp.settled")
     module.Hasher = hashlib.sha1
     return module
 

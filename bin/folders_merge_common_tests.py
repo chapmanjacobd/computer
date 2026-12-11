@@ -12,7 +12,7 @@ import pytest
 
 @pytest.fixture
 def merge(load_script):
-    return load_script("folders.merge.common.py")
+    return load_script("folders.merge.common")
 
 
 def write_file(path: Path, data: bytes = b"x") -> Path:
@@ -276,7 +276,7 @@ def test_main_simulate_reports_duplicates_without_merging(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["folders.merge.common.py", "--simulate", str(first), str(second)],
+        ["folders.merge.common", "--simulate", str(first), str(second)],
     )
 
     merge.main()

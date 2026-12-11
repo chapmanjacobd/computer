@@ -1,5 +1,5 @@
 #!/usr/bin/env pytest
-"""Integration tests for net-snapshot.py against the loopback interface."""
+"""Integration tests for net-snapshot against the loopback interface."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).with_name("net-snapshot.py")
+SCRIPT = Path(__file__).with_name("net-snapshot")
 
 
 @pytest.fixture

@@ -149,4 +149,4 @@ zoxide init fish | source
 # Add the worktree fallback used by `z <repo> <branch>`.
 source $__fish_config_dir/functions/z.fish
 
-set fish_color_host_remote (~/bin/str_rgb.py $hostname)
+set fish_color_host_remote (~/bin/str_rgb $hostname)

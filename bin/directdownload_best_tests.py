@@ -1,5 +1,6 @@
 #!/usr/bin/env pytest
 
+import importlib.machinery
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,9 +10,12 @@ from urllib.parse import quote
 import pytest
 from bs4 import BeautifulSoup
 
-MODULE_PATH = Path(__file__).with_name("directdownload.best.py")
+MODULE_PATH = Path(__file__).with_name("directdownload.best")
 
-spec = importlib.util.spec_from_file_location("directdownload_best", MODULE_PATH)
+spec = importlib.util.spec_from_loader(
+    "directdownload_best",
+    importlib.machinery.SourceFileLoader("directdownload_best", str(MODULE_PATH)),
+)
 directdownload_best = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(directdownload_best)
 

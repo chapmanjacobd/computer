@@ -1,6 +1,6 @@
 #!/usr/bin/env pytest
 
-"""Tests for ``gitconfig.format.py``."""
+"""Tests for ``gitconfig.format``."""
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -29,7 +29,7 @@ CONFIG_TEXT = st.lists(LINE, max_size=8).map("\n".join)
 
 @pytest.fixture
 def gitconfig(load_script):
-    return load_script("gitconfig.format.py")
+    return load_script("gitconfig.format")
 
 
 @pytest.mark.parametrize(

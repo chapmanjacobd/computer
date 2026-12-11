@@ -1,6 +1,6 @@
 #!/usr/bin/env pytest
 
-"""Tests for ``sqlite.fix.id.autoincrement.py``."""
+"""Tests for ``sqlite.fix.id.autoincrement``."""
 
 import sqlite3
 import sys
@@ -10,7 +10,7 @@ import pytest
 
 @pytest.fixture
 def fixer(load_script):
-    return load_script("sqlite.fix.id.autoincrement.py")
+    return load_script("sqlite.fix.id.autoincrement")
 
 
 def create_database(path, statements):
@@ -231,7 +231,7 @@ def test_failure_partway_leaves_no_temp_table(fixer, tmp_path):
 
 
 def test_main_missing_database_exits_with_error(fixer, monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(sys, "argv", ["sqlite.fix.id.autoincrement.py", "gone.db", "t"])
+    monkeypatch.setattr(sys, "argv", ["sqlite.fix.id.autoincrement", "gone.db", "t"])
 
     with pytest.raises(SystemExit) as excinfo:
         fixer.main()
@@ -248,7 +248,7 @@ def test_main_success_exits_zero(fixer, monkeypatch, tmp_path):
             "INSERT INTO t VALUES (NULL, 'one')",
         ],
     )
-    monkeypatch.setattr(sys, "argv", ["sqlite.fix.id.autoincrement.py", str(path), "t"])
+    monkeypatch.setattr(sys, "argv", ["sqlite.fix.id.autoincrement", str(path), "t"])
 
     with pytest.raises(SystemExit) as excinfo:
         fixer.main()

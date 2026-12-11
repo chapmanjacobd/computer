@@ -1,5 +1,5 @@
 #!/usr/bin/env pytest
-"""Tests for net-loadtest.py using a local HTTP server for curl traffic."""
+"""Tests for net-loadtest using a local HTTP server for curl traffic."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).with_name("net-loadtest.py")
+SCRIPT = Path(__file__).with_name("net-loadtest")
 BLOB = b"x" * (1024 * 1024)
 
 pytestmark = pytest.mark.skipif(

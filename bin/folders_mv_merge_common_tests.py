@@ -10,7 +10,7 @@ import pytest
 
 @pytest.fixture
 def mv_merge(load_script):
-    return load_script("folders.mv.merge.common.py")
+    return load_script("folders.mv.merge.common")
 
 
 def write_file(path: Path, data: bytes = b"x") -> Path:
@@ -20,7 +20,7 @@ def write_file(path: Path, data: bytes = b"x") -> Path:
 
 
 def run_main(monkeypatch, module, *argv):
-    monkeypatch.setattr(sys, "argv", ["folders.mv.merge.common.py", *map(str, argv)])
+    monkeypatch.setattr(sys, "argv", ["folders.mv.merge.common", *map(str, argv)])
     module.main()
 
 

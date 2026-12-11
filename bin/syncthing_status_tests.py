@@ -1,5 +1,5 @@
 #!/usr/bin/env pytest
-"""Tests for syncthing.status.py using a fake Syncthing REST API."""
+"""Tests for syncthing.status using a fake Syncthing REST API."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).with_name("syncthing.status.py")
+SCRIPT = Path(__file__).with_name("syncthing.status")
 API_KEY = "test-key"
 
 RECENT = datetime.now(UTC).isoformat()

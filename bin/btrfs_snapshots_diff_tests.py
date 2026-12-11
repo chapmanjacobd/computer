@@ -1,6 +1,6 @@
 #!/usr/bin/env pytest
 
-"""Tests for the Btrfs send-stream parser in ``btrfs.snapshots.diff.py``."""
+"""Tests for the Btrfs send-stream parser in ``btrfs.snapshots.diff``."""
 
 import os
 import struct
@@ -15,7 +15,7 @@ UUID = "00112233445566778899aabbccddeeff"
 
 @pytest.fixture
 def btrfs(load_script):
-    return load_script("btrfs.snapshots.diff.py")
+    return load_script("btrfs.snapshots.diff")
 
 
 def tlv_attr(btrfs, name, payload):

@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# xcaliber.sh
+# xcaliber
 # Assumes a base white theme, and modifies screen using xcalib to create "themes"
 # requires: xcalib and fzf
 

@@ -1,18 +1,20 @@
 #!/usr/bin/env pytest
-"""Tests for net-tune.py planning and manifest handling."""
+"""Tests for net-tune planning and manifest handling."""
 
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import subprocess
 import sys
 from pathlib import Path
 
-SCRIPT = Path(__file__).with_name("net-tune.py")
+SCRIPT = Path(__file__).with_name("net-tune")
 
 
 def load_module():
-    spec = importlib.util.spec_from_file_location("net_tune", SCRIPT)
+    loader = importlib.machinery.SourceFileLoader("net_tune", str(SCRIPT))
+    spec = importlib.util.spec_from_loader("net_tune", loader)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

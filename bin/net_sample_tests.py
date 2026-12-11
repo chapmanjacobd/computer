@@ -1,5 +1,5 @@
 #!/usr/bin/env pytest
-"""Integration tests for net-sample.py against the loopback interface."""
+"""Integration tests for net-sample against the loopback interface."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).with_name("net-sample.py")
-REPORT = Path(__file__).with_name("net-report.py")
+SCRIPT = Path(__file__).with_name("net-sample")
+REPORT = Path(__file__).with_name("net-report")
 
 pytestmark = pytest.mark.skipif(
     not shutil.which("ping") or not shutil.which("ethtool"),

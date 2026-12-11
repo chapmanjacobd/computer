@@ -1,5 +1,6 @@
 #!/usr/bin/env pytest
 
+import importlib.machinery
 import importlib.util
 from datetime import datetime
 from pathlib import Path
@@ -15,9 +16,12 @@ from library.data.http_errors import (
 )
 
 FIXTURES = Path(__file__).with_name("torrent.best.fixtures")
-MODULE_PATH = Path(__file__).with_name("torrent.best.py")
+MODULE_PATH = Path(__file__).with_name("torrent.best")
 
-spec = importlib.util.spec_from_file_location("torrent_best", MODULE_PATH)
+spec = importlib.util.spec_from_loader(
+    "torrent_best",
+    importlib.machinery.SourceFileLoader("torrent_best", str(MODULE_PATH)),
+)
 torrent_best = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(torrent_best)
 
@@ -1402,7 +1406,7 @@ def test_parse_args_local_html_and_flags(monkeypatch):
     monkeypatch.setattr(
         "sys.argv",
         [
-            "torrent.best.py",
+            "torrent.best",
             "--no-selenium",
             "--local-html",
             "--select-only",
@@ -1425,7 +1429,7 @@ def test_parse_args_local_html_and_flags(monkeypatch):
 def test_parse_args_drain_backlog_ignores_paths(monkeypatch, caplog):
     monkeypatch.setattr(
         "sys.argv",
-        ["torrent.best.py", "--no-selenium", "--drain-backlog", "ignored.html"],
+        ["torrent.best", "--no-selenium", "--drain-backlog", "ignored.html"],
     )
     args = torrent_best.parse_args()
     assert args.drain_backlog is True
@@ -1433,7 +1437,7 @@ def test_parse_args_drain_backlog_ignores_paths(monkeypatch, caplog):
 
 
 def test_parse_args_rejects_invalid_wait(monkeypatch):
-    monkeypatch.setattr("sys.argv", ["torrent.best.py", "--wait", "soon"])
+    monkeypatch.setattr("sys.argv", ["torrent.best", "--wait", "soon"])
     with pytest.raises(SystemExit):
         torrent_best.parse_args()
 
