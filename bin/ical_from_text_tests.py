@@ -4,6 +4,7 @@
 
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -220,6 +221,40 @@ def test_render_escapes_text_and_uses_crlf(ical):
     assert "DTSTAMP:20261210T090000Z\r\n" in content
 
 
+def test_gcal_url_for_timed_event(ical):
+    event = ical.Event(
+        title="Lunch with Bob",
+        start=datetime(2026, 12, 11, 12, 0, tzinfo=UTC),
+        end=datetime(2026, 12, 11, 13, 0, tzinfo=UTC),
+        description="Bring notes\nSecond line",
+    )
+
+    url = ical.google_calendar_url(event)
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query)
+
+    assert parsed.scheme == "https"
+    assert parsed.netloc == "calendar.google.com"
+    assert parsed.path == "/calendar/render"
+    assert query["action"] == ["TEMPLATE"]
+    assert query["text"] == ["Lunch with Bob"]
+    assert query["dates"] == ["20261211T120000Z/20261211T130000Z"]
+    assert query["details"] == ["Bring notes\nSecond line"]
+
+
+def test_gcal_url_for_all_day_event(ical):
+    event = ical.Event(
+        title="Holiday",
+        start=datetime(2026, 12, 20, tzinfo=UTC),
+        end=datetime(2026, 12, 21, tzinfo=UTC),
+        all_day=True,
+    )
+
+    query = parse_qs(urlparse(ical.google_calendar_url(event)).query)
+
+    assert query["dates"] == ["20261220/20261221"]
+
+
 def test_render_all_day_dates(ical):
     event = ical.Event(
         title="Holiday",
@@ -291,6 +326,23 @@ def test_main_reads_stdin(ical, tmp_path, capsys):
     assert code == 0
     assert len(list(tmp_path.iterdir())) == 1
     assert "dentist-20270105.ics" in capsys.readouterr().out
+
+
+def test_main_gcal_prints_url_and_writes_nothing(ical, tmp_path, capsys):
+    code = ical.main(
+        ["--gcal", "Lunch", "with", "Bob", "tomorrow", "at", "noon"],
+        output_dir=tmp_path,
+        now=NOW,
+    )
+
+    out = capsys.readouterr().out.strip()
+    query = parse_qs(urlparse(out).query)
+
+    assert code == 0
+    assert out.startswith("https://calendar.google.com/calendar/render?")
+    assert query["text"] == ["Lunch with Bob"]
+    assert query["dates"] == ["20261211T120000Z/20261211T130000Z"]
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_main_without_a_date_writes_nothing(ical, tmp_path, capsys):

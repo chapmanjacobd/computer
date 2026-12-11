@@ -8,6 +8,7 @@ as the event title and description:
 
     ical.from.text Lunch with Bob tomorrow at noon
     ical.from.text "Standup 2026-12-11 09:30 for 15 minutes"
+    ical.from.text --gcal Lunch with Bob tomorrow at noon
     printf 'Dentist Jan 5th at 3pm\nBring insurance card\n' | ical.from.text
 
 Supported prose includes ISO and numeric dates, month names, ``today``,
@@ -19,8 +20,10 @@ without a date uses today when it is still ahead, otherwise tomorrow.  An
 event without an end time lasts one hour.
 
 Only one file is written per invocation; its path is printed to stdout.  If
-the same event is parsed twice the same path is reused.  A comma in the first
-remaining line splits the title from the description, so
+the same event is parsed twice the same path is reused.  With ``--gcal`` no
+file is written; a Google Calendar add-event URL is printed instead.
+
+A comma in the first remaining line splits the title from the description, so
 ``Dentist Jan 5th at 3pm, bring insurance card`` yields the title ``Dentist``
 and the description ``bring insurance card``.
 """
@@ -38,6 +41,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import TextIO
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from dateutil import parser as date_parser
@@ -48,6 +52,7 @@ LOG = logging.getLogger("ical.from.text")
 DEFAULT_OUTPUT_DIR = Path("/tmp")
 DEFAULT_DURATION = timedelta(hours=1)
 FALLBACK_TITLE = "Untitled event"
+GOOGLE_CALENDAR_RENDER = "https://calendar.google.com/calendar/render"
 
 # RFC 5545 limits a content line to 75 octets, excluding CRLF.
 LINE_OCTETS = 75
@@ -644,6 +649,28 @@ def output_path(event: Event, directory: Path) -> Path:
     return directory / f"{_slug(event.title)}-{stamp}.ics"
 
 
+def google_calendar_url(event: Event) -> str:
+    """Return a Google Calendar link that opens *event* for saving."""
+    if event.all_day:
+        end_date = event.end.date()
+        if end_date <= event.start.date():
+            end_date = event.start.date() + timedelta(days=1)
+        dates = f"{event.start:%Y%m%d}/{end_date:%Y%m%d}"
+    else:
+        dates = (
+            f"{_as_utc(event.start):%Y%m%dT%H%M%SZ}/{_as_utc(event.end):%Y%m%dT%H%M%SZ}"
+        )
+
+    parameters = {
+        "action": "TEMPLATE",
+        "text": event.title,
+        "dates": dates,
+    }
+    if event.description:
+        parameters["details"] = event.description
+    return f"{GOOGLE_CALENDAR_RENDER}?{urlencode(parameters)}"
+
+
 def _configure_logging(verbosity: int) -> None:
     level = logging.WARNING
     if verbosity == 1:
@@ -672,8 +699,15 @@ def main(
         description="Turn a block of text into one iCalendar file under /tmp.",
         epilog=(
             "Pass the text as arguments, or pipe it on stdin. "
-            "Only one file is written per invocation."
+            "Without --gcal one iCalendar file is written per invocation; "
+            "--gcal writes no file."
         ),
+    )
+    argument_parser.add_argument(
+        "-g",
+        "--gcal",
+        action="store_true",
+        help="print a Google Calendar add-event URL instead of writing a file",
     )
     argument_parser.add_argument(
         "-v",
@@ -706,11 +740,22 @@ def main(
 
     try:
         event = parse_event(text, now=now)
-        content = render_ics(event, now=now)
     except (ValueError, OverflowError) as error:
         LOG.error("%s", error)
         return 2
 
+    if args.gcal:
+        print(google_calendar_url(event))
+        LOG.info(
+            "Google Calendar URL for title=%r start=%s end=%s all_day=%s",
+            event.title,
+            event.start.isoformat(),
+            event.end.isoformat(),
+            event.all_day,
+        )
+        return 0
+
+    content = render_ics(event, now=now)
     directory = Path(output_dir) if output_dir is not None else DEFAULT_OUTPUT_DIR
     path = output_path(event, directory)
     temporary = path.with_name(f"{path.name}.tmp")
