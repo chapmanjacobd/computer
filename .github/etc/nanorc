@@ -21,6 +21,7 @@ set trimblanks
 set softwrap
 unset atblanks
 set afterends
+set wordbounds
 set smarthome
 set stateflags
 set positionlog
