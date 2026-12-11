@@ -385,6 +385,63 @@ url-prefix("file://") {
     .expando a {
         background: none transparent !important;
     }
+
+    /* Bookmarklet opt-out. Page scripts cannot override user-origin
+     * !important declarations, so the disabled state lives here and the
+     * bookmarklet only toggles html[data-userstyle-off]. Layout, fonts and
+     * sizes stay with the site; the properties this sheet overrides go back
+     * to UA defaults (neutral white page, native controls, UA link colors).
+     * The impossible :not() raises specificity above this sheet's own
+     * !important rules without depending on source order. */
+    html[data-userstyle-off]:not(#userstyle-off-never) {
+        background-color: #fff !important;
+        color: #000 !important;
+    }
+
+    html[data-userstyle-off]:not(#userstyle-off-never) * {
+        appearance: auto !important;
+        background-color: transparent !important;
+        border-color: currentColor !important;
+        border-radius: 0 !important;
+        border-style: none !important;
+        border-width: 0 !important;
+        color: inherit !important;
+        opacity: 1 !important;
+        outline-color: currentColor !important;
+        scrollbar-color: auto !important;
+        scrollbar-width: auto !important;
+        text-indent: 0 !important;
+        text-shadow: none !important;
+        box-shadow: none !important;
+    }
+
+    /* Restore recognizable link colors on top of the inherited text color. */
+    html[data-userstyle-off]:not(#userstyle-off-never) a:link {
+        color: #0000ee !important;
+    }
+
+    html[data-userstyle-off]:not(#userstyle-off-never) a:visited {
+        color: #551a8b !important;
+    }
+
+    html[data-userstyle-off]:not(#userstyle-off-never) a:hover,
+    html[data-userstyle-off]:not(#userstyle-off-never) a:active {
+        color: #d00 !important;
+    }
+
+    html[data-userstyle-off]:not(#userstyle-off-never) *::before,
+    html[data-userstyle-off]:not(#userstyle-off-never) *::after {
+        background-color: transparent !important;
+        border-color: currentColor !important;
+        color: inherit !important;
+        text-shadow: none !important;
+        box-shadow: none !important;
+    }
+
+    html[data-userstyle-off]:not(#userstyle-off-never) ::selection {
+        background-color: highlight !important;
+        color: highlighttext !important;
+    }
 }
 
 @-moz-document regexp(".*.sh"), regexp(".*.txt") {
