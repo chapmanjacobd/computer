@@ -147,7 +147,6 @@ url-prefix("file://") {
     div[class*="uiContextualLayer"],
     div[role="region"],
     div[role="dialog"],
-    html[darker-dark-theme],
     div[class*="clearfix"] {
         background-color: var(--bg-page-translucent) !important;
         transition: opacity 0.2s ease;
@@ -284,9 +283,13 @@ url-prefix("file://") {
      * background propagate to the canvas, so repainted areas still do not
      * flash white while scrolling. Firefox 162 Nova also composites a painted
      * :root background behind chrome images, which covered urlbar result
-     * favicons with a page-colored plate. */
-    html,
-    html[darker-dark-theme] {
+     * favicons with a page-colored plate.
+     *
+     * The impossible :not() raises this above every class/attribute selector
+     * above that can match html (e.g. [class*="open"]), so none of them can
+     * block propagation. The data-userstyle-off rule is more specific and
+     * still wins. */
+    html:not(#userstyle-off-never) {
         background: transparent !important;
     }
 
