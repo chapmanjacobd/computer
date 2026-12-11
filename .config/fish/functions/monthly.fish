@@ -1,6 +1,6 @@
 function monthly
     sudo btrfs filesystem defragment -r ~/lb/ ~/m/ ~/mc/ ~/j/
-    forganize
+    organize.full
     sudo btrfs filesystem defragment -r ~/lb/
 
     # sudo updatedb

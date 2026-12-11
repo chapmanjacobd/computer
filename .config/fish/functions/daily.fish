@@ -20,7 +20,7 @@ function daily
 
     ~/j/social/
     library database add tildes ~/lb/sites/social/tildes.db xk3 --cookies ~/.local/cookies-tildes-net.txt
-    for title in (sqlite --no-headers --raw-lines ~/lb/sites/social/tildes.db 'select path from media' | sed 's|.*\(/\)||' | lines.no.empty | chars.no.quotes)
+    for title in (sqlite --no-headers --raw-lines ~/lb/sites/social/tildes.db 'select path from media' | sed 's|.*\(/\)||' | lines.nonblank | chars.no.quotes)
         sqlite --no-headers --raw-lines ~/lb/sites/social/tildes.db "select text from media where path like '%$title'" >$title.html
     end
     for group in (sqlite --no-headers --raw-lines ~/lb/sites/social/tildes.db 'select distinct topic_group from media')
@@ -33,7 +33,7 @@ function daily
     file.urls.titles.preserve
     git add .
     files.urls.fill.web.titles (files.urls)
-    morganize.all
+    organize.fish.all
 
     library database download ~/lb/dl/audio.db --audio --prefix (d dump/audio/) -w m.time_modified=0
 

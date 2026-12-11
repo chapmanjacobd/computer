@@ -12,8 +12,8 @@ function windows.minimize.all
 
     set is_enabled (kreadconfig6 --file kwinrc --group Plugins --key monocle_ultrawideEnabled)
     if test "$is_enabled" = true
-        # ultrawideMonocle.off
+        # screen.ultrawide.monocle.off
         sleep 0.5
-        # ultrawideMonocle.on
+        # screen.ultrawide.monocle.on
     end
 end

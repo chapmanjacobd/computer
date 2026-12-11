@@ -1,6 +1,6 @@
 # Defined interactively
 function qbt.queue
-    torganize
+    organize.torrents
     priv.allocate.torrents
     torrents.maintenance
     qbt.unseed

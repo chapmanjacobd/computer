@@ -1,11 +1,11 @@
 # Defined interactively
 function wtseek
-    kwin.FocusUnderMouse
+    kwin.focus.under.mouse
     b repeat.delay 0.7 _dotool_key i
     set key_pid (jobs -lp)
 
     wt $argv
 
     kill $key_pid
-    kwin.FocusFollowsMouse
+    kwin.focus.follows.mouse
 end

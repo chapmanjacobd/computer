@@ -2,7 +2,7 @@
 function hourly
     priv.hourly
 
-    torganize
+    organize.torrents
     if test (uptime.seconds) -gt 3600; and not copying
         priv.allocate.torrents
     end

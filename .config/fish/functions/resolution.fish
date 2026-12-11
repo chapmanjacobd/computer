@@ -6,5 +6,5 @@ function resolution --description 'Current resolution'
         return
     end
 
-    xrandr | grep \* | lines.coln 1
+    xrandr | grep \* | lines.column 1
 end

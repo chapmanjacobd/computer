@@ -30,7 +30,7 @@ abbr -a -- q exit
 abbr -a -- rm trash
 abbr -a -- rmove 'rsync -a --info=progress2 --no-inc-recursive --remove-source-files --backup-dir (date "+%d.%m.%Y")'
 abbr -a -- rmv 'rclone move --delete-empty-src-dirs'
-abbr -a -- sdi dnfinstall
+abbr -a -- sdi dnf.install
 abbr -a -- sdu 'sudo dnf update'
 abbr -a -- size 'wc -c | numfmt --to=iec'
 abbr -a -- sl ls
@@ -66,8 +66,8 @@ abbr -a -- gdh git diff HEAD^
 abbr -a -- mpv480 mpv -vf scale:-2:480:flags=fast_bilinear
 abbr -a -- gcd git checkout
 abbr -a -- relmv lb relmv
-abbr -a -- pi pipinstall
-abbr -a -- ci cargoinstall
+abbr -a -- pi pip.install
+abbr -a -- ci cargo.install
 abbr -a -- gitfetch 'find . -maxdepth 8 -type d -name .git | xargs  -P8 -I{} git -C {}/../ fetch --all'
 abbr -a -- sshh ssh\ pakon\ -t\ tmux\ new-session\ -A\ -s\ phone\ \"\'fish\ -c\ home.clean\;\ exec\ fish\'\"
 abbr -a -- dragondrop dragondrop --on-top --all-compact
@@ -93,7 +93,7 @@ abbr -a -- gitrm git rm --cached
 abbr -a -- color pastel
 abbr -a -- cbf cb.file
 abbr -a -- inotify kde-inotify-survey
-abbr -a -- syss timer.status
+abbr -a -- syss timers.log
 abbr -a -- re file.eval.random
 abbr -a -- random-eval file.eval.random
 abbr -a -- er file.eval.random
@@ -182,8 +182,8 @@ abbr -a -- words /usr/share/dict/words
 abbr -a -- power.save sudo cpupower frequency-set -g powersave
 abbr -a -- power.performance sudo cpupower frequency-set -g performance
 abbr -a -- teesum 'tee | lines.sum'
-abbr -a -- dnferase dnfremove
-abbr -a -- sde dnfremove
+abbr -a -- dnferase dnf.remove
+abbr -a -- sde dnf.remove
 abbr -a -- ext4 sudo mkfs.ext4 -T largefile -m 0 -e continue
 abbr -a -- trash.dirs trash-list --trash-dirs
 abbr -a -- lsfs lsblk -fa -o FSAVAIL,MOUNTPOINTS,NAME,FSTYPE,FSVER
@@ -266,7 +266,7 @@ abbr -a -- perftop sudo perf top
 abbr -a -- catbin type.cat
 abbr -a -- straightquote sed 's/[“”]/"/g; s/[‘’]/\'/g'
 abbr -a -- partition sudo sgdisk --zap-all -n 0:0:0 -t 0:8300
-abbr -a -- port.user portuser
+abbr -a -- portuser port.user
 abbr -a -- tail 'tail -n$LINES'
 abbr -a -- head 'head -n$LINES'
 abbr -a -- highcpu 'ps -eo pid,etime,%cpu,command ww --sort=-pcpu | head -n 5'
@@ -274,12 +274,12 @@ abbr -a -- highmem 'ps -eo pid,etime,%mem,command ww --sort=-rss | head -n 5'
 abbr -a -- continue.from lines.after
 abbr -a -- continue.to lines.until
 abbr -a -- writes fatrace_agg_size.py --min-size=3M --min-delta=2M --sort=size:desc
-abbr -a -- morg 'morganize (modified.staged) (modified) (added) (untracked)'
+abbr -a -- morg 'organize.fish (modified.staged) (modified) (added) (untracked)'
 abbr -a -- cb.edit 'cb | vipe | cb'
 abbr -a -- journal journalctl -g
 abbr -a -- cipher.caesar tr a-z n-za-m
 abbr -a -- chars wc -c
-abbr -a -- connectpg portforward remote-address 5432
+abbr -a -- connectpg port.forward remote-address 5432
 abbr -a -- history.last history -1
 abbr -a -- dedupe unique
 abbr -a -- kill.jobs 'kill (jobs -p)'
@@ -381,7 +381,7 @@ abbr -a -- ytsearch search.youtube
 abbr -a -- whitespace chars.singlespace
 abbr -a -- tgrep trace
 abbr -a -- torrent-maintenance torrents.maintenance
-abbr -a -- lb-maintainence lb.maintainence
+abbr -a -- lb-maintainence lb.maintenance
 abbr -a -- mins_since datestamp.mins.since
 abbr -a -- html_force_url html.url.force
 abbr -a -- lbupgrade lb.upgrade
@@ -436,8 +436,8 @@ abbr -a -- is_sparse_file file.is.sparse
 abbr -a -- filter_opts optparse
 abbr -a -- ppause-fzf ps.fzf.pause
 abbr -a -- ppause ps.pause
-abbr -a -- focus_under_mouse kwin.FocusUnderMouse
-abbr -a -- focus_follows_mouse kwin.FocusFollowsMouse
+abbr -a -- focus_under_mouse kwin.focus.under.mouse
+abbr -a -- focus_follows_mouse kwin.focus.follows.mouse
 abbr -a -- truncatelines files.lines.truncate
 abbr -a -- locate_folders folders.locate
 abbr -a -- fd-date fd.date
@@ -479,10 +479,10 @@ abbr -a -- filesize file.size
 abbr -a -- trash-size trash.size
 abbr -a -- rpmsize rpm.size
 abbr -a -- gitsize git-size
-abbr -a -- torrent_size torrent.size
+abbr -a -- torrent_size torrents.size
 abbr -a -- gcp-resize gcp.resize
 abbr -a -- cb2pdf cb.to.pdf
-abbr -a -- diff-pairwise pairwise.diff
+abbr -a -- diff-pairwise diff.pairwise
 abbr -a -- wipd wip.diff
 abbr -a -- krohnkite_off krohnkite.off
 abbr -a -- turn-monitor-off screen.off
@@ -505,7 +505,7 @@ abbr -a -- git-changelog git-changelog
 abbr -a -- avg_size files.size.avg
 abbr -a -- logeach log.each
 abbr -a -- eachpc servers.ssh.each
-abbr -a -- speak text.to.speach
+abbr -a -- speak text.to.speech
 abbr -a -- git_branch git.branch
 abbr -a -- gitMoveToNewBranch git-rebranch-unstaged
 abbr -a -- redarc_site_search redarc.site.search
@@ -567,7 +567,7 @@ abbr -a -- img_radial_gradient image.gradient.radial
 abbr -a -- not-fish prompt.minimal
 abbr -a -- standuphorizontally standup.horizontal
 abbr -a -- eval-file file.eval
-abbr -a -- eval-dir folder.eval
+abbr -a -- eval-dir folder.files.eval
 abbr -a -- fish-map lines.eval
 abbr -a -- gscbdl gcs.cb.dl
 abbr -a -- mam_db_dl mam.db.dl
@@ -581,7 +581,7 @@ abbr -a -- presume-all ps.resume.all
 abbr -a -- trash-restore-all trash.restore.all
 abbr -a -- minimize_all windows.minimize.all
 abbr -a -- maximize_all windows.maximize.all
-abbr -a -- morganize-all morganize.all
+abbr -a -- morganize-all organize.fish.all
 abbr -a -- sqlall sql.all
 abbr -a -- allscreens screens.on.all
 abbr -a -- pss ps.all
@@ -620,7 +620,7 @@ abbr -a -- seqn seq.n
 abbr -a -- clean_home home.clean
 abbr -a -- wipclean wip.clean
 abbr -a -- roman number.to.roman
-abbr -a -- bytes2human size.human
+abbr -a -- bytes2human human.from.bytes
 abbr -a -- duckdb-open duckdb.open
 abbr -a -- fdopen fd.open
 abbr -a -- sqlite-open sqlite.open
@@ -635,8 +635,8 @@ abbr -a -- domains chars.domain
 abbr -a -- rsink rsync.stdin
 abbr -a -- fish_commandline_stdin commandline.stdin
 abbr -a -- mecho args.or.stdin
-abbr -a -- coln lines.coln
-abbr -a -- linetail lines.rcolumn
+abbr -a -- coln lines.column
+abbr -a -- linetail lines.column.right
 abbr -a -- krohnkite_on krohnkite.on
 abbr -a -- screen.on screen.on
 abbr -a -- display.enable screen.on
@@ -649,8 +649,8 @@ abbr -a -- noonday noon
 abbr -a -- systemd-cron systemd.cron
 abbr -a -- fs_display display.enable
 abbr -a -- trash-empty trash.empty
-abbr -a -- trim files.lines.no.empty
-abbr -a -- strip lines.no.empty
+abbr -a -- trim files.lines.trim
+abbr -a -- strip lines.nonblank
 abbr -a -- ffprobejson ffprobe.json
 abbr -a -- yaml2json yaml.to.json
 abbr -a -- volumedown catt.volume.down
@@ -777,7 +777,7 @@ abbr -a -- sqlite-column-counts sqlite.column.counts
 abbr -a -- sqlite-columns-counts sqlite.columns.counts
 abbr -a -- sqlgrep_playlists search.db.playlists
 abbr -a -- random_choice random.status
-abbr -a -- timer-status timer.status
+abbr -a -- timer-status timers.log
 abbr -a -- timers-status timers.status
 abbr -a -- sqlite-views sqlite.views
 abbr -a -- lswin windows
@@ -787,7 +787,7 @@ abbr -a -- typebin type.cat
 abbr -a -- git-cat gh.cat
 abbr -a -- eval-shuf-repeat file.eval.shuf.repeat
 abbr -a -- eval-repeat file.eval.repeat
-abbr -a -- eval-repeat-dir folder.eval.repeat
+abbr -a -- eval-repeat-dir folder.files.eval.repeat
 abbr -a -- keyboard-repeat-char input.key.repeat
 abbr -a -- random_thousanths random.float
 abbr -a -- percent_from_float percent.from.float
@@ -836,13 +836,13 @@ abbr -a -- filecount files.count
 abbr -a -- filelength file.lines.count
 abbr -a -- stdin_count_failed eval.stdin.status.count
 abbr -a -- json-keys-count json.keys.count
-abbr -a -- torrent_count torrent.count
+abbr -a -- torrent_count torrents.count
 abbr -a -- snapshot folder.snapshot
 abbr -a -- iiab-start iiab.start
 abbr -a -- timers-start timers.start
 abbr -a -- lt-start lt.start
 abbr -a -- ffreport ffmpeg.decode.report
-abbr -a -- kill-on-port killport
+abbr -a -- kill-on-port port.kill
 abbr -a -- ffmpegFixAudioChromecast audio.to.chromecast
 abbr -a -- lastconfigaccessed files.modified.last
 abbr -a -- match-last-head lines.until.last
@@ -895,10 +895,10 @@ abbr -a -- py_stat stat.python
 abbr -a -- pulumi-cp-secret pulumi.secret.copy
 abbr -a -- gitcopy git-copy
 abbr -a -- mam_db_dl_query mam.db.dl.query
-abbr -a -- firefox-history search.firefoxhistory
+abbr -a -- firefox-history search.firefox.history
 abbr -a -- ffquality ffmpeg.decode.quality
 abbr -a -- tmux-close-empty tmux.close.empty
-abbr -a -- filter-empty-lines lines.not.empty
+abbr -a -- filter-empty-lines lines.nonempty
 abbr -a -- fish_functions fish.functions
 abbr -a -- note vipe
 abbr -a -- ps.mem sudo ps_mem --split-args --swap
@@ -1291,5 +1291,74 @@ abbr -a -- amend git amend
 abbr -a -- rsync.deploy 'rsync -a --delay-updates --delete-after'
 abbr -a -- co copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
 abbr -a -- coco copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --continue
-abbr -a -- untimestamp unix2human
+abbr -a -- untimestamp human.from.unix_timestamp
 abbr -a -- reboot? 'sudo needs-restarting -r'
+
+# Compatibility aliases for renamed commands (old name -> new name)
+abbr -a -- kwin.FocusFollowsMouse kwin.focus.follows.mouse
+abbr -a -- search.firefoxhistory search.firefox.history
+abbr -a -- files.lines.no.empty files.lines.trim
+abbr -a -- findandreplace.regex text.replace.regex
+abbr -a -- kwin.FocusUnderMouse kwin.focus.under.mouse
+abbr -a -- ultrawideMonocle.off screen.ultrawide.monocle.off
+abbr -a -- ultrawideMonocle.on screen.ultrawide.monocle.on
+abbr -a -- folder.eval.repeat folder.files.eval.repeat
+abbr -a -- lb.maintainence lb.maintenance
+abbr -a -- lines.not.empty lines.nonempty
+abbr -a -- text.to.speach text.to.speech
+abbr -a -- lines.no.empty lines.nonblank
+abbr -a -- js2bookmarklet js.to.bookmarklet
+abbr -a -- cargouninstall cargo.uninstall
+abbr -a -- findandreplace text.replace
+abbr -a -- lines.rcolumn lines.column.right
+abbr -a -- common_prefix string.common.prefix
+abbr -a -- access_log_ua logs.nginx.useragent
+abbr -a -- torrent.count torrents.count
+abbr -a -- morganize.all organize.fish.all
+abbr -a -- pairwise.diff diff.pairwise
+abbr -a -- timer.status timers.log
+abbr -a -- torrent.size torrents.size
+abbr -a -- pipuninstall pip.uninstall
+abbr -a -- cargoinstall cargo.install
+abbr -a -- cargorelease cargo.release
+abbr -a -- folder.eval folder.files.eval
+abbr -a -- gouninstall go.uninstall
+abbr -a -- portforward port.forward
+abbr -a -- lines.coln lines.column
+abbr -a -- unix2human human.from.unix_timestamp
+abbr -a -- size.human human.from.bytes
+abbr -a -- parentname path.parent.name
+abbr -a -- branchname git.branch.name
+abbr -a -- diskstatus disk.status
+abbr -a -- tubeupdate tube.update
+abbr -a -- pipinstall pip.install
+abbr -a -- dnfinstall dnf.install
+abbr -a -- MPV_SOCKET _mpv.socket
+abbr -a -- spongebob file.lines.dedupe.stdin
+abbr -a -- union_all ogr.union.all
+abbr -a -- pchildren ps.children.tree
+abbr -a -- goinstall go.install
+abbr -a -- dnfremove dnf.remove
+abbr -a -- dorganize organize.downloads
+abbr -a -- forganize organize.full
+abbr -a -- morganize organize.fish
+abbr -a -- torganize organize.torrents
+abbr -a -- redirects urls.redirects
+abbr -a -- useragent urls.useragent
+abbr -a -- dlstatus dl.status
+abbr -a -- cargofix cargo.fix
+abbr -a -- worddiff diff.word
+abbr -a -- killport port.kill
+abbr -a -- freeport port.find.free
+abbr -a -- pparent ps.parent
+abbr -a -- dirdiff diff.dir
+abbr -a -- scandb db.scan
+abbr -a -- titled file.titlecase
+abbr -a -- SELECT clickhouse.select
+abbr -a -- wipm wip.commit
+abbr -a -- wipp wip.commit.auto
+abbr -a -- port port.info
+abbr -a -- r fish.restart
+abbr -a -- s file.sub
+abbr -a -- o open
+abbr -a -- created added

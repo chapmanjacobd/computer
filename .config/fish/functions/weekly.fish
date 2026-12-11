@@ -13,7 +13,7 @@ function weekly
     lb file normalize --run ~/sync/
     files.casefold ~/sync/ --run
 
-    morganize.all
+    organize.fish.all
 
     mam.update
 
@@ -42,7 +42,7 @@ function weekly
     lb database merge online-local ~/lb/dl/video.db --yes
     lb database merge online-local ~/lb/dl/audio.db --yes
 
-    tubeupdate
+    tube.update
     for db in ~/lb/sites/*.db ~/lb/sites/manual/*.db
         lb database update links $db
     end
