@@ -117,6 +117,14 @@ colors.
   dark; `-moz-context-properties: fill, fill-opacity` is required for the SVG
   fill to take effect. The urlbar field uses `--bg-surface` with a dark
   border.
+- Menus, popups, and the omnibox suggestion panel use the same beige:
+  `#main-window menupopup, #main-window panel` override
+  `--panel-background-color`, `--panel-text-color`, `--panel-border-color`,
+  and the hover/active button tokens. Menu hover/active system colors are
+  overridden directly. The urlbar panel uses `#urlbar .urlbarView-background`
+  and the `--urlbarview-*` tokens; the find bar is painted directly. This is
+  scoped to `#main-window` so DevTools and other chrome documents keep their
+  own themes.
 - The app panes are opaque:
   `div[role=main]`, `div[role=feed]`, `div[role=search]`,
   `div[role=navigation]`, `div:has(> [role=search])`, and the common Maps left

@@ -66,9 +66,9 @@ browser[type=content-primary],browser[type=content] > html {
  * palette. Paint the visible chrome beige here.
  *
  * The color goes on a pseudo-element, not on the toolbar itself: Nova samples
- * the toolbar background for the urlbar result favicon plate, and a beige
- * toolbar brings the beige plate back. Keeping the real background dark lets
- * the plate match the dark result panel. */
+ * the toolbar background for the urlbar result favicon plate. Keeping the real
+ * background transparent lets each result row's own background show through
+ * the favicon cutout instead of a toolbar-colored plate. */
 #navigator-toolbox,
 #nav-bar,
 #PersonalToolbar,
@@ -129,4 +129,70 @@ browser[type=content-primary],browser[type=content] > html {
 #urlbar-results img {
   position: relative !important;
   z-index: 1 !important;
+}
+
+/* Paint the window and the remaining chrome surfaces with the page sepia.
+ * Scoped to the browser window so DevTools and other chrome documents keep
+ * their own themes. */
+#main-window,
+#browser,
+#appcontent {
+  background-color: #d9c5b2 !important;
+}
+
+/* Menus, popups, and panels. The panel background/text come from these
+ * tokens; menu hover and active use system colors, so override those
+ * directly. */
+#main-window menupopup,
+#main-window panel {
+  --panel-background-color: #d9c5b2 !important;
+  --panel-text-color: #241436 !important;
+  --panel-border-color: #474137 !important;
+  --panel-separator-color: #474137 !important;
+  --panel-icon-fill: #241436 !important;
+  --text-color-disabled: #8a7a66 !important;
+  --button-background-color-hover: #cebdab !important;
+  --button-background-color-active: #c0ac96 !important;
+  --button-text-color-hover: #241436 !important;
+  --button-text-color-active: #241436 !important;
+}
+
+#main-window menupopup > menu[_moz-menuactive]:not([disabled]),
+#main-window menupopup > menuitem[_moz-menuactive]:not([disabled]) {
+  background-color: #cebdab !important;
+  color: #241436 !important;
+}
+
+/* Omnibox suggestions */
+#urlbar .urlbarView {
+  color: #241436 !important;
+  --urlbarview-text-color-action: #5c4b36 !important;
+  --urlbarview-text-color-secondary: #5c4b36 !important;
+  --urlbarview-background-color-hover: #cebdab !important;
+  --urlbarview-background-color-selected: #c0ac96 !important;
+  --urlbarview-text-color-selected: #241436 !important;
+}
+
+#urlbar .urlbarView-background {
+  background-color: #d9c5b2 !important;
+  background-image: none !important;
+  border-color: #474137 !important;
+}
+
+/* Find bar */
+#main-window findbar {
+  background-color: #d9c5b2 !important;
+  color: #241436 !important;
+  border-color: #474137 !important;
+}
+
+#main-window findbar .findbar-textbox {
+  background-color: #cebdab !important;
+  color: #241436 !important;
+  border-color: #474137 !important;
+}
+
+#main-window findbar .findbar-button {
+  color: #241436 !important;
+  fill: #241436 !important;
 }
