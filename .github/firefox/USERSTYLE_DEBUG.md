@@ -93,8 +93,11 @@ colors.
 
 ## Current known fixes
 
-- `:root` is painted opaque with `--bg-page`; a transparent root flashed the
-  white default canvas during scroll/compositing.
+- The canvas is painted on `body` with `html` transparent. Painting `:root`
+  instead made Firefox 162 Nova composite a page-colored plate over urlbar
+  result favicons (history, bookmark, and tab rows), so the site icons were
+  invisible. A transparent root and body flashed the white canvas, but the
+  body background propagates to the canvas and still prevents that.
 - The app panes are opaque:
   `div[role=main]`, `div[role=feed]`, `div[role=search]`,
   `div[role=navigation]`, `div:has(> [role=search])`, and the common Maps left

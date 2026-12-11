@@ -37,10 +37,6 @@
     --border-soft: #474137;
     --border-control: #32302f;
     --border-button: #575757e3;
-
-    /* Paint the canvas explicitly. A transparent root lets the white default
-     * canvas show through during scrolling and compositing. */
-    background-color: var(--bg-page) !important;
 }
 
 /* Google search layouts use aria-label containers. Change only the background
@@ -130,7 +126,6 @@ url-prefix("file://") {
         color: unset !important;
     }
 
-    html,
     li ul,
     ul li,
     table,
@@ -285,8 +280,18 @@ url-prefix("file://") {
         background-color: inherit !important;
     }
 
-    body {
+    /* Paint the canvas on body, not :root. A transparent root lets the body
+     * background propagate to the canvas, so repainted areas still do not
+     * flash white while scrolling. Firefox 162 Nova also composites a painted
+     * :root background behind chrome images, which covered urlbar result
+     * favicons with a page-colored plate. */
+    html,
+    html[darker-dark-theme] {
         background: transparent !important;
+    }
+
+    body {
+        background: var(--bg-page) !important;
     }
 
     summary,
