@@ -15,7 +15,6 @@ set trimblanks
 set softwrap
 set atblanks
 set afterends
-set wordbounds
 set smarthome
 set stateflags
 set positionlog
@@ -57,6 +56,8 @@ unbind M-B all
 bind M-B prevword main
 unbind M-F all
 bind M-F nextword main
+bind M-Left prevword main
+bind M-Right nextword main
 
 set titlecolor bold,white,black
 set promptcolor black,normal

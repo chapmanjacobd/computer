@@ -21,7 +21,6 @@ set trimblanks
 set softwrap
 unset atblanks
 set afterends
-set wordbounds
 set smarthome
 set stateflags
 set positionlog
@@ -58,6 +57,8 @@ unbind M-B all
 unbind M-F all
 bind M-B prevword all
 bind M-F nextword all
+bind M-Left prevword all
+bind M-Right nextword all
 
 bind ^L linter execute
 bind ^T cutrestoffile execute
