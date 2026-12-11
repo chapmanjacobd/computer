@@ -37,6 +37,10 @@
     --border-soft: #474137;
     --border-control: #32302f;
     --border-button: #575757e3;
+
+    /* Paint the canvas explicitly. A transparent root lets the white default
+     * canvas show through during scrolling and compositing. */
+    background-color: var(--bg-page) !important;
 }
 
 /* Google search layouts use aria-label containers. Change only the background
@@ -126,6 +130,7 @@ url-prefix("file://") {
         color: unset !important;
     }
 
+    html,
     li ul,
     ul li,
     table,
@@ -147,6 +152,7 @@ url-prefix("file://") {
     div[class*="uiContextualLayer"],
     div[role="region"],
     div[role="dialog"],
+    html[darker-dark-theme],
     div[class*="clearfix"] {
         background-color: var(--bg-page-translucent) !important;
         transition: opacity 0.2s ease;
@@ -279,22 +285,8 @@ url-prefix("file://") {
         background-color: inherit !important;
     }
 
-    /* Paint the canvas on body, not :root. A transparent root lets the body
-     * background propagate to the canvas, so repainted areas still do not
-     * flash white while scrolling. Firefox 162 Nova also composites a painted
-     * :root background behind chrome images, which covered urlbar result
-     * favicons with a page-colored plate.
-     *
-     * The impossible :not() raises this above every class/attribute selector
-     * above that can match html (e.g. [class*="open"]), so none of them can
-     * block propagation. The data-userstyle-off rule is more specific and
-     * still wins. */
-    html:not(#userstyle-off-never) {
-        background: transparent !important;
-    }
-
     body {
-        background: var(--bg-page) !important;
+        background: transparent !important;
     }
 
     summary,
