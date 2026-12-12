@@ -239,12 +239,15 @@ url-prefix("file://") {
         text-indent: 0 !important;
     }
 
+    /* Color generated content with the link, but never paint its background.
+     * Sites use full-size ::before/::after boxes as hover or click overlays
+     * (LinkedIn notification rows do); an opaque page color on those boxes
+     * hides the content underneath until a hover rule makes it translucent. */
     a:link,
     a:link *,
     a:link *::before,
     a:link *::after {
         color: var(--text-link) !important;
-        background-color: var(--bg-page);
     }
 
     a:visited,
@@ -259,6 +262,10 @@ url-prefix("file://") {
     a:hover *::before,
     a:hover *::after {
         color: var(--text-link-hover) !important;
+    }
+
+    a:hover,
+    a:hover * {
         background-color: var(--bg-hover-soft) !important;
     }
 

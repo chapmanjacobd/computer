@@ -154,6 +154,13 @@ colors.
   `body`, and inheriting the body color made them opaque beige over the
   Console. Transparent top-level shells already show the body canvas, so the
   shell paint was removed.
+- Link colors apply to `::before` and `::after` so generated content matches
+  the link, but link rules must not paint pseudo-element backgrounds.
+  LinkedIn's notification rows place a full-size `::after` click overlay
+  inside each row's link. An opaque `background-color: var(--bg-page)` on
+  `a:link *::after` covered the row text; the hover rule then swapped it for a
+  translucent color, so text appeared only while hovering. Backgrounds stay
+  on elements, where the global transparent reset governs them.
 - A sticky top menu band is painted opaque with
   `header > div:has(nav[aria-label])`. Twenty Seventeen pins
   `.navigation-top` with `position: fixed` once the page scrolls, and the
