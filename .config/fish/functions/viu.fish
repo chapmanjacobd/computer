@@ -47,24 +47,5 @@ function viu --description 'View images, with tail-style headers when given mult
         return
     end
 
-    set -l first 1
-    set -l ret 0
-
-    for file in $files
-        if test $first -eq 0
-            printf '\n'
-        end
-        set first 0
-
-        if test "$file" = -
-            printf '==> standard input <==\n'
-        else
-            printf '==> %s <==\n' "$file"
-        end
-
-        command viu $opts $file
-        or set ret $status
-    end
-
-    return $ret
+    files.each command viu $opts -- $files
 end
