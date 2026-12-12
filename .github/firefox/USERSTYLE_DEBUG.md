@@ -29,6 +29,8 @@ The reliable way is a temporary profile:
 ./userstyle-browser.py --wait-for '.selector' --wait 3 \
     --eval 'return getComputedStyle(document.querySelector(".selector")).backgroundColor' 'URL'
 ./userstyle-browser.py --screenshot /tmp/opencode/page.png 'URL'
+./userstyle-browser.py --hover 'div[aria-label="Example"]' --screenshot /tmp/opencode/hover.png 'URL'
+./userstyle-browser.py --profile default-release 'URL'
 ./userstyle-browser.py --headful 'URL'
 ./userstyle-browser.py --keep-profile 'URL'
 ```
@@ -52,8 +54,9 @@ web.get --eval 'return document.title' 'URL'
 Important: `web.get` does **not** install `userContent.css`. It only
 copies cookies into its temporary Selenium profile. For CSS bugs, use
 `userstyle-browser.py`. If a page needs cookies and the stylesheet at the same
-time, extend the harness to copy `cookies.sqlite`, `key4.db`, `cert9.db`,
-`logins.json`, and `permissions.sqlite` from the real profile before launch.
+time, pass `--profile`: it copies `cookies.sqlite` (checkpointed first),
+`cert9.db`, `key4.db`, `logins.json`, and `permissions.sqlite` from the named
+profile before launch.
 
 ## Browser chrome (`userChrome.css`)
 
