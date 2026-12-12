@@ -51,7 +51,10 @@
 # answers and skips the commits already copied, so Ctrl-C and the next run
 # pick up near where the previous one stopped. The file is removed once there
 # is nothing left to resume. Paths refused by an ask policy are remembered
-# separately in <destination>/.git/git-copy/refused.json, which is kept.
+# separately in <destination>/.git/git-copy/refused.json, which is kept. While
+# the destination lacks a refused path, changes to it are left out of whichever
+# commit touches it, so one refused path does not block the rest of a mixed
+# commit. --add=include overrides the memory, as it does for additions.
 #
 # A --dry-run preview lists the commits, the files each one changes (-v), any
 # commit that supplies a needed file but is not in the copy, and the full list
@@ -1028,6 +1031,22 @@ class Copy:
         """The file set the copy starts from, before any commit is applied."""
         self.filter_have = self.dest_paths()
 
+    def refused_path_is_out(self, path: str) -> bool:
+        """Whether a remembered refusal keeps a path the destination lacks out.
+
+        A refusal is remembered when --add=ask declines to create a path. It
+        keeps that path out of later changes too, so one refused path does not
+        block the other paths a commit changes. --add=include overrides the
+        memory, as it does for additions, and an accepted rename source is
+        already on its way in.
+        """
+        return (
+            path in self.refused
+            and path not in self.filter_have
+            and path not in self.new_source
+            and self.opts.add_policy != "include"
+        )
+
     def filter_new_changes(self, sha: str) -> None:
         """Keep changes to paths the destination has; ask about the rest.
 
@@ -1036,7 +1055,9 @@ class Copy:
         Under existing, only changes whose pre-image path the destination has
         are copied; additions are always skipped. Under skip, the kind is
         dropped even when its path exists. Accepted paths enter the simulated
-        file set, so later commits need no second answer.
+        file set, so later commits need no second answer. A path a previous
+        answer refused is dropped from every kind of change while the
+        destination lacks it, so the rest of a mixed commit still applies.
         """
         included: list[Change] = []
         for change in self.changes[sha]:
@@ -1063,6 +1084,14 @@ class Copy:
                     included.append(change)
                     self.filter_have.add(src)
             elif kind in ("R", "C"):
+                if self.refused_path_is_out(src):
+                    # The pre-image stays out, so there is nothing to move or
+                    # copy; the path is already reported where it was refused.
+                    continue
+                if self.refused_path_is_out(dst):
+                    self.remembered.add(dst)
+                    self.decline_path(dst)
+                    continue
                 if policy == "include":
                     included.append(change)
                     if src not in self.new_source:
@@ -1112,6 +1141,12 @@ class Copy:
                     included.append(change)
                     self.filter_have.discard(src)
             else:
+                if self.refused_path_is_out(src):
+                    # Creating the path was refused, so a change to it is out
+                    # too; the rest of the commit can still apply.
+                    self.remembered.add(src)
+                    self.decline_path(src)
+                    continue
                 if policy == "include":
                     included.append(change)
                     self.filter_have.add(src)

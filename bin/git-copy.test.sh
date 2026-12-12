@@ -1432,6 +1432,79 @@ esac
 [ ! -e "$root/new-ask-remember/remember-me" ] ||
     fail 'new-ask-remember copied the changed refused path'
 
+# With only additions asking, a refused path must not block the rest of a
+# commit that also changes a path the destination has.
+printf 'refused\n' >"$src/refused-mixed"
+git -C "$src" add refused-mixed
+git -C "$src" commit -qm 'add refused-mixed'
+refused_mixed_add=$(git -C "$src" rev-parse HEAD)
+printf 'keep\n' >"$src/keep-wanted"
+git -C "$src" add keep-wanted
+git -C "$src" commit -qm 'add keep-wanted'
+printf 'keep v2\n' >"$src/keep-wanted"
+printf 'refused v2\n' >"$src/refused-mixed"
+git -C "$src" add keep-wanted refused-mixed
+git -C "$src" commit -qm 'change refused and wanted'
+mixed_refused=$(git -C "$src" rev-parse HEAD)
+
+new_dst_file mixed-refused keep-wanted keep
+if ! out=$(printf 'n\n' | git copy --add=ask "$refused_mixed_add" \
+    "$root/mixed-refused" 2>&1); then
+    fail "mixed-refused setup failed: $out"
+fi
+if ! out=$(git copy --add=ask "$mixed_refused" "$root/mixed-refused" 2>&1); then
+    fail "mixed-refused failed: $out"
+fi
+want='base
+add keep-wanted
+change refused and wanted'
+[ "$(subjects "$root/mixed-refused")" = "$want" ] ||
+    fail "mixed-refused subjects: $(subjects "$root/mixed-refused")"
+[ "$(cat "$root/mixed-refused/keep-wanted")" = 'keep v2' ] ||
+    fail 'mixed-refused did not copy the wanted change'
+[ -e "$root/mixed-refused/refused-mixed" ] &&
+    fail 'mixed-refused copied the refused path'
+case $out in
+    *'skipped'*) fail "mixed-refused skipped a commit: $out" ;;
+esac
+case $out in
+    *'refused-mixed (remembered)'*) ;;
+    *) fail "mixed-refused did not report the refused path: $out" ;;
+esac
+
+# The same holds for a rename whose source stays out: the other rename in the
+# commit still applies.
+printf 'keep\n' >"$src/old-keep"
+printf 'refused\n' >"$src/old-refused"
+git -C "$src" add old-keep old-refused
+git -C "$src" commit -qm 'add renamable files'
+renamable_add=$(git -C "$src" rev-parse HEAD)
+git -C "$src" mv old-keep new-keep
+git -C "$src" mv old-refused new-refused
+git -C "$src" commit -qm 'rename both files'
+renamed_both=$(git -C "$src" rev-parse HEAD)
+
+new_dst mixed-rename
+printf 'keep\n' >"$root/mixed-rename/old-keep"
+git -C "$root/mixed-rename" add old-keep
+git -C "$root/mixed-rename" commit -qm 'add old-keep'
+if ! out=$(printf 'n\n' | git copy --add=ask "$renamable_add" \
+    "$root/mixed-rename" 2>&1); then
+    fail "mixed-rename setup failed: $out"
+fi
+if ! out=$(git copy --add=ask "$renamed_both" "$root/mixed-rename" 2>&1); then
+    fail "mixed-rename failed: $out"
+fi
+[ -e "$root/mixed-rename/new-keep" ] ||
+    fail 'mixed-rename did not copy the wanted rename'
+[ -e "$root/mixed-rename/old-keep" ] &&
+    fail 'mixed-rename kept the rename source'
+[ -e "$root/mixed-rename/new-refused" ] &&
+    fail 'mixed-rename created the refused target'
+case $out in
+    *'skipped'*) fail "mixed-rename skipped a commit: $out" ;;
+esac
+
 # --forget asks about the path again, and a yes clears the memory.
 if ! out=$(printf 'y\n' | git copy $ask_all --forget=remember-me \
     "$remembered_change" "$root/new-ask-remember" 2>&1); then
