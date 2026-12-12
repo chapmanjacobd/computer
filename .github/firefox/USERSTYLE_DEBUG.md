@@ -154,10 +154,14 @@ colors.
   `body`, and inheriting the body color made them opaque beige over the
   Console. Transparent top-level shells already show the body canvas, so the
   shell paint was removed.
+- Stylesheet custom properties carry the `--userstyle-` prefix. Author
+  `:root` declarations outrank user-origin ones for the same name, so a site
+  defining `--bg-page` or `--text` would otherwise recolor every rule that
+  reads it, and generic names would leak our palette into the site's CSS.
 - Link colors apply to `::before` and `::after` so generated content matches
   the link, but link rules must not paint pseudo-element backgrounds.
   LinkedIn's notification rows place a full-size `::after` click overlay
-  inside each row's link. An opaque `background-color: var(--bg-page)` on
+  inside each row's link. An opaque `background-color: var(--userstyle-bg-page)` on
   `a:link *::after` covered the row text; the hover rule then swapped it for a
   translucent color, so text appeared only while hovering. Backgrounds stay
   on elements, where the global transparent reset governs them.

@@ -12,31 +12,34 @@
 @namespace html url(http://www.w3.org/1999/xhtml);
 @namespace xul url(http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul);
 
+/* Prefix the custom properties. Author :root declarations beat user-origin
+ * ones for the same name, so a site defining --bg-page would recolor the
+ * theme, and generic names would leak our values into the site's own CSS. */
 :root {
-    --bg-page: #d9c5b2;
-    --bg-page-translucent: #d9c5b2e0;
-    --bg-surface: #cebdab;
-    --bg-panel: #b7b6b6ad;
-    --bg-muted: #a89984;
-    --bg-code: #8ba57f;
-    --bg-mark: #cc241d;
-    --bg-selection: #c8ebb2;
-    --bg-hover: #ebdbb2aa;
-    --bg-hover-soft: #f9efd330;
-    --bg-image-link: #0000004d;
-    --bg-image-link-visited: #c01169d9;
+    --userstyle-bg-page: #d9c5b2;
+    --userstyle-bg-page-translucent: #d9c5b2e0;
+    --userstyle-bg-surface: #cebdab;
+    --userstyle-bg-panel: #b7b6b6ad;
+    --userstyle-bg-muted: #a89984;
+    --userstyle-bg-code: #8ba57f;
+    --userstyle-bg-mark: #cc241d;
+    --userstyle-bg-selection: #c8ebb2;
+    --userstyle-bg-hover: #ebdbb2aa;
+    --userstyle-bg-hover-soft: #f9efd330;
+    --userstyle-bg-image-link: #0000004d;
+    --userstyle-bg-image-link-visited: #c01169d9;
 
-    --text: #000;
-    --text-label: #3a2c0a;
-    --text-link-base: #0a2b20;
-    --text-link: #001b48;
-    --text-link-hover: #004830;
-    --text-link-active: #823d10;
-    --text-link-visited: #662c49;
+    --userstyle-text: #000;
+    --userstyle-text-label: #3a2c0a;
+    --userstyle-text-link-base: #0a2b20;
+    --userstyle-text-link: #001b48;
+    --userstyle-text-link-hover: #004830;
+    --userstyle-text-link-active: #823d10;
+    --userstyle-text-link-visited: #662c49;
 
-    --border-soft: #474137;
-    --border-control: #32302f;
-    --border-button: #575757e3;
+    --userstyle-border-soft: #474137;
+    --userstyle-border-control: #32302f;
+    --userstyle-border-button: #575757e3;
 }
 
 /* Google search layouts use aria-label containers. Change only the background
@@ -44,8 +47,8 @@
  * by elements that also have role="img". */
 @-moz-document url-prefix("https://www.google.com/search") {
     div[aria-label]:not([role="img"]) {
-        color: var(--text) !important;
-        background-color: var(--bg-surface) !important;
+        color: var(--userstyle-text) !important;
+        background-color: var(--userstyle-bg-surface) !important;
     }
 }
 
@@ -56,7 +59,7 @@ url-prefix("ftp://"),
 url-prefix("file://") {
     html {
         scrollbar-width: thin;
-        scrollbar-color: var(--bg-muted) var(--bg-page);
+        scrollbar-color: var(--userstyle-bg-muted) var(--userstyle-bg-page);
     }
 
     .no-print,
@@ -64,7 +67,7 @@ url-prefix("file://") {
         border: unset;
         color: unset;
         background: unset;
-        background-color: var(--bg-panel) !important;
+        background-color: var(--userstyle-bg-panel) !important;
     }
 
     .entry.res-selected,
@@ -92,26 +95,26 @@ url-prefix("file://") {
     /* Keep the author colors on image-like content, especially rating stars.
      * The accessible label is more stable than generated class names. */
     *:not(:where([role="img"][aria-label*="star" i], [role="img"][aria-label*="star" i] *)) {
-        color: var(--text) !important;
+        color: var(--userstyle-text) !important;
     }
 
     *,
     ::before,
     ::after {
-        border-color: var(--border-soft) !important;
-        outline-color: var(--border-soft) !important;
+        border-color: var(--userstyle-border-soft) !important;
+        outline-color: var(--userstyle-border-soft) !important;
         text-shadow: none !important;
         box-shadow: none !important;
     }
 
     a img {
-        background-color: var(--bg-image-link) !important;
-        border: 1px solid var(--text-link) !important;
+        background-color: var(--userstyle-bg-image-link) !important;
+        border: 1px solid var(--userstyle-text-link) !important;
     }
 
     a:visited img {
-        background-color: var(--bg-image-link-visited) !important;
-        border: 1px solid var(--text-link-visited) !important;
+        background-color: var(--userstyle-bg-image-link-visited) !important;
+        border: 1px solid var(--userstyle-text-link-visited) !important;
     }
 
     p::first-letter,
@@ -148,7 +151,7 @@ url-prefix("file://") {
     div[role="region"],
     div[role="dialog"],
     div[class*="clearfix"] {
-        background-color: var(--bg-page-translucent) !important;
+        background-color: var(--userstyle-bg-page-translucent) !important;
         transition: opacity 0.2s ease;
     }
 
@@ -160,7 +163,7 @@ url-prefix("file://") {
     div[role="navigation"],
     div:has(> [role="search"]),
     div:has(> div > ul[role="list"]):has([role="main"]) {
-        background-color: var(--bg-page) !important;
+        background-color: var(--userstyle-bg-page) !important;
     }
 
     /* Twenty Seventeen pins the top menu band with position: fixed once the
@@ -168,17 +171,17 @@ url-prefix("file://") {
      * see-through, so article text showed through the menu. Paint the band
      * that carries the top nav opaque. */
     header > div:has(nav[aria-label]) {
-        background-color: var(--bg-page) !important;
+        background-color: var(--userstyle-bg-page) !important;
     }
 
     /* YouTube annotations */
     .ytp-time-display {
-        color: var(--text) !important;
-        background-color: var(--bg-surface) !important;
+        color: var(--userstyle-text) !important;
+        background-color: var(--userstyle-bg-surface) !important;
     }
 
     .widget-pane-visible {
-        background-color: var(--bg-page) !important;
+        background-color: var(--userstyle-bg-page) !important;
     }
 
     iframe,
@@ -219,22 +222,22 @@ url-prefix("file://") {
     span:not(:where([role="img"][aria-label*="star" i], [role="img"][aria-label*="star" i] *)):not(:empty):not([class*="icon"]):not([id*="icon"]):not([class*="star"]):not([id*="star"]):not([id*="rating"]):not([class*="rating"]):not([class*="prite"]):not([class*="diff-text-marker"]) {
         background-image: none !important;
         text-indent: 0 !important;
-        background-color: var(--bg-page-translucent) !important;
+        background-color: var(--userstyle-bg-page-translucent) !important;
     }
 
     ::selection {
-        background-color: var(--bg-selection) !important;
-        color: var(--text) !important;
+        background-color: var(--userstyle-bg-selection) !important;
+        color: var(--userstyle-text) !important;
     }
 
     .RES-keyNav-activeElement,
     .RES-keyNav-activeElement .md-container {
         background-color: #dacba4 !important;
-        color: var(--text) !important;
+        color: var(--userstyle-text) !important;
     }
 
     a {
-        color: var(--text-link-base) !important;
+        color: var(--userstyle-text-link-base) !important;
         opacity: 1 !important;
         text-indent: 0 !important;
     }
@@ -247,33 +250,33 @@ url-prefix("file://") {
     a:link *,
     a:link *::before,
     a:link *::after {
-        color: var(--text-link) !important;
+        color: var(--userstyle-text-link) !important;
     }
 
     a:visited,
     a:visited *,
     a:visited *::before,
     a:visited *::after {
-        color: var(--text-link-visited) !important;
+        color: var(--userstyle-text-link-visited) !important;
     }
 
     a:hover,
     a:hover *,
     a:hover *::before,
     a:hover *::after {
-        color: var(--text-link-hover) !important;
+        color: var(--userstyle-text-link-hover) !important;
     }
 
     a:hover,
     a:hover * {
-        background-color: var(--bg-hover-soft) !important;
+        background-color: var(--userstyle-bg-hover-soft) !important;
     }
 
     a:active,
     a:active *,
     a:active *::before,
     a:active *::after {
-        color: var(--text-link-active) !important;
+        color: var(--userstyle-text-link-active) !important;
     }
 
     a div,
@@ -303,7 +306,7 @@ url-prefix("file://") {
     }
 
     body {
-        background: var(--bg-page) !important;
+        background: var(--userstyle-bg-page) !important;
     }
 
     summary,
@@ -315,7 +318,7 @@ url-prefix("file://") {
     time,
     label,
     .date {
-        color: var(--text-label) !important;
+        color: var(--userstyle-text-label) !important;
     }
 
     acronym,
@@ -326,14 +329,14 @@ url-prefix("file://") {
 
     mark {
         color: #fff !important;
-        background-color: var(--bg-mark) !important;
+        background-color: var(--userstyle-bg-mark) !important;
     }
 
     code,
     pre,
     samp,
     blockquote {
-        background-color: var(--bg-code) !important;
+        background-color: var(--userstyle-bg-code) !important;
     }
 
     h1,
@@ -348,12 +351,12 @@ url-prefix("file://") {
     }
 
     table table {
-        background: var(--bg-surface) !important;
+        background: var(--userstyle-bg-surface) !important;
     }
 
     th,
     caption {
-        background: var(--bg-muted) !important;
+        background: var(--userstyle-bg-muted) !important;
     }
 
     textarea,
@@ -361,14 +364,14 @@ url-prefix("file://") {
     select,
     option,
     optgroup {
-        color: var(--text) !important;
+        color: var(--userstyle-text) !important;
         appearance: none !important;
     }
 
     input,
     textarea,
     button {
-        border-color: var(--border-control) !important;
+        border-color: var(--userstyle-border-control) !important;
         border-width: 1px !important;
     }
 
@@ -377,15 +380,15 @@ url-prefix("file://") {
     input[type="submit"],
     input[type="reset"],
     button {
-        border: 1px solid var(--border-button) !important;
+        border: 1px solid var(--userstyle-border-button) !important;
     }
 
     input[type="button"]:hover,
     input[type="submit"]:hover,
     input[type="reset"]:hover,
     button:hover {
-        color: var(--text) !important;
-        background-color: var(--bg-hover) !important;
+        color: var(--userstyle-text) !important;
+        background-color: var(--userstyle-bg-hover) !important;
     }
 
     .captions-text {
@@ -471,13 +474,13 @@ url-prefix("resource:"),
 url-prefix("blob:"),
 url-prefix("moz-extension:") {
     :root {
-        background-color: var(--bg-page) !important;
+        background-color: var(--userstyle-bg-page) !important;
     }
 }
 
 @-moz-document regexp(".*.sh"), regexp(".*.txt") {
     body {
-        background-color: var(--bg-muted) !important;
+        background-color: var(--userstyle-bg-muted) !important;
     }
 }
 
@@ -485,6 +488,6 @@ url-prefix("moz-extension:") {
 url("chrome://browser/content/browser.xul") {
     /* Browser background */
     xul|browser[type="content-primary"] {
-        background-color: var(--bg-muted) !important;
+        background-color: var(--userstyle-bg-muted) !important;
     }
 }
