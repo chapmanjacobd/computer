@@ -15,10 +15,10 @@ function organize.downloads
 
     lb archive extract -y *Subtitle*
 
-    unardel *.zip
-    unardel *.rar
-    unardel *.7z
-    unardel *.xz
+    lb archive extract -v *.zip
+    lb archive extract -v *.rar
+    lb archive extract -v *.7z
+    lb archive extract -v *.xz
 
     fd -d1 --no-ignore -eEPUB -edjvu -x mv "{}" (d dump/text/ebooks/)
     fd -d1 --no-ignore -eHTML -ePDF -x mv "{}" (d dump/text/web/)
