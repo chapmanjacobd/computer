@@ -11,7 +11,7 @@
  * The original hash is put back afterwards.
  *
  * Build the bookmarklet with:
- *   js2bookmarklet userstyle-toggle.js userstyle-toggle.bookmarklet.txt
+ *   js.to.bookmarklet userstyle-toggle.js userstyle-toggle.bookmarklet.txt
  */
 (function () {
   var root = document.documentElement;

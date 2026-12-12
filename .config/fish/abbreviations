@@ -353,7 +353,7 @@ abbr -a -- lb-load lb.load
 abbr -a -- xkcd_password password.xkcd
 abbr -a -- btrfs_temp_device_add btrfs.tempdevice.add
 abbr -a -- blockchannel yt.downloadarchive.add
-abbr -a -- gitcopystaged git-copy-staged
+abbr -a -- gitcopystaged git-ssh-copy-diff-staged
 abbr -a -- psd ps.blocked
 abbr -a -- video.to.keyframes.slow.io video.to.keyframes.slow.named
 abbr -a -- ppaused ps.paused
@@ -1109,7 +1109,7 @@ abbr -a -- cblisten cb.listen
 abbr -a -- check_encoding.sh encoding.check
 abbr -a -- check_shelf.py shelf.check
 abbr -a -- clear_mod_keys.sh mod.keys.clear
-abbr -a -- clippy_json.py clippy.json
+abbr -a -- clippy_json.py cargo.clippy.json
 abbr -a -- cockney text.to.cockney
 abbr -a -- combine-ssh ssh.combine
 abbr -a -- combine.audio audio.combine

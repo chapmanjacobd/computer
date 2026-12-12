@@ -75,7 +75,7 @@ the stylesheet uses to reset its overrides to a neutral light page. Rebuild it
 from `userstyle-toggle.js` with:
 
 ```sh
-js2bookmarklet userstyle-toggle.js userstyle-toggle.bookmarklet.txt
+js.to.bookmarklet userstyle-toggle.js userstyle-toggle.bookmarklet.txt
 ```
 
 Page JavaScript cannot override user-origin `!important` rules, so the
