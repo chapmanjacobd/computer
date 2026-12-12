@@ -179,20 +179,42 @@ browser[type=content-primary],browser[type=content] > html {
   border-color: #474137 !important;
 }
 
-/* Find bar */
+/* Find bar. Nova paints the bar's background from --toolbar-background-color,
+ * and lightweight themes paint that color as a background image as well, so
+ * set the variable and clear the image instead of relying on background-color
+ * alone. */
 #main-window findbar {
+  --toolbar-background-color: #d9c5b2 !important;
+  --toolbar-text-color: #241436 !important;
+  --toolbar-color-scheme: light !important;
+  --toolbar-field-background-color: #cebdab !important;
+  --toolbar-field-background-color-focus: #cebdab !important;
+  --toolbar-field-text-color: #241436 !important;
+  --toolbar-field-text-color-focus: #241436 !important;
+  --toolbarbutton-icon-fill: #241436 !important;
+  --toolbarbutton-background-color-hover: #cebdab !important;
+  --toolbarbutton-background-color-active: #c0ac96 !important;
+  --chrome-content-separator-color: #474137 !important;
+
   background-color: #d9c5b2 !important;
+  background-image: none !important;
   color: #241436 !important;
-  border-color: #474137 !important;
+  border-top-color: #474137 !important;
 }
 
 #main-window findbar .findbar-textbox {
   background-color: #cebdab !important;
+  background-image: none !important;
   color: #241436 !important;
   border-color: #474137 !important;
 }
 
-#main-window findbar .findbar-button {
-  color: #241436 !important;
+#main-window findbar .findbar-textbox::placeholder {
+  color: #5c4b36 !important;
+}
+
+#main-window findbar :is(.findbar-find-previous, .findbar-find-next, .close-icon.findbar-closebutton) {
+  -moz-context-properties: fill, fill-opacity !important;
   fill: #241436 !important;
+  color: #241436 !important;
 }

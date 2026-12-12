@@ -55,6 +55,16 @@ copies cookies into its temporary Selenium profile. For CSS bugs, use
 time, extend the harness to copy `cookies.sqlite`, `key4.db`, `cert9.db`,
 `logins.json`, and `permissions.sqlite` from the real profile before launch.
 
+## Browser chrome (`userChrome.css`)
+
+`userChrome.css` styles the Firefox window, not the page. To test it, use a
+temporary profile with `chrome/userChrome.css` and
+`toolkit.legacyUserProfileCustomizations.stylesheets=true`, then launch
+Firefox non-headless under Xvfb and capture the window with `scrot` or
+`import`. Selenium's `save_screenshot` captures page content only, so it
+cannot verify chrome. The real profile already symlinks its `chrome/`
+directory to this repository.
+
 ## Disabling the style on one page
 
 `userstyle-toggle.bookmarklet.txt` toggles `html[data-userstyle-off]`, which
@@ -122,9 +132,15 @@ colors.
   `--panel-background-color`, `--panel-text-color`, `--panel-border-color`,
   and the hover/active button tokens. Menu hover/active system colors are
   overridden directly. The urlbar panel uses `#urlbar .urlbarView-background`
-  and the `--urlbarview-*` tokens; the find bar is painted directly. This is
-  scoped to `#main-window` so DevTools and other chrome documents keep their
-  own themes.
+  and the `--urlbarview-*` tokens. This is scoped to `#main-window` so
+  DevTools and other chrome documents keep their own themes.
+- The find bar is painted beige in `userChrome.css` by setting
+  `--toolbar-background-color` on `findbar` and clearing `background-image`.
+  Nova can draw that token as a background image under lightweight themes, so
+  `background-color` alone is not enough. The current
+  `.findbar-find-previous`, `.findbar-find-next`, and
+  `.close-icon.findbar-closebutton` selectors replace the stale
+  `.findbar-button` class.
 - The app panes are opaque:
   `div[role=main]`, `div[role=feed]`, `div[role=search]`,
   `div[role=navigation]`, `div:has(> [role=search])`, and the common Maps left
