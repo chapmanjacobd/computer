@@ -145,6 +145,12 @@ colors.
   `div[role=main]`, `div[role=feed]`, `div[role=search]`,
   `div[role=navigation]`, `div:has(> [role=search])`, and the common Maps left
   column `div:has(> div > ul[role="list"]):has([role="main"])`.
+- Full-screen overlays added directly to `body` must stay transparent. A
+  blanket `body > div { background-color: inherit }` rule is not safe: the OCI
+  Console adds `position: fixed` viewstack and tour-spotlight divs directly to
+  `body`, and inheriting the body color made them opaque beige over the
+  Console. Transparent top-level shells already show the body canvas, so the
+  shell paint was removed.
 - A sticky top menu band is painted opaque with
   `header > div:has(nav[aria-label])`. Twenty Seventeen pins
   `.navigation-top` with `position: fixed` once the page scrolls, and the

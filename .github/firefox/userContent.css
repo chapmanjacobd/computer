@@ -274,10 +274,11 @@ url-prefix("file://") {
         color: unset !important;
     }
 
-    /* Top-level page shell */
-    body > div {
-        background-color: inherit !important;
-    }
+    /* Do not paint every direct body div with the page color. App shells that
+     * need a background are already transparent and show the body canvas, but
+     * full-screen utility overlays (the OCI Console viewstack and tour
+     * spotlight are direct body divs) become opaque beige and cover the
+     * content. */
 
     /* Paint the canvas on body, not :root. Firefox 162 Nova composites a
      * painted :root background behind chrome images, which covered urlbar
