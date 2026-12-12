@@ -2,7 +2,7 @@ function 22
     set dest "$argv[1]"
     set ref "refs/copy/"(path basename -- "$dest")
     set base (git rev-parse --verify --quiet "$ref")
-    set policies --add=ask --rename=ask --copy=ask --modify=ask
+    set policies --add=ask
 
     if test -n "$base"
         git copy $policies "$base"..HEAD "$argv"
