@@ -1,0 +1,12 @@
+[Unit]
+Description=Weekly pull backup from fcos1
+ConditionPathExists=%h/.config/unli/backup-fcos1.env
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=30m
+Unit=unli-backup-fcos1.service
+
+[Install]
+WantedBy=timers.target

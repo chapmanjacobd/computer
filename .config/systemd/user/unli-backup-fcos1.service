@@ -1,0 +1,13 @@
+[Unit]
+Description=Pull fcos1 databases, data and configuration into the local restic repository
+ConditionPathExists=%h/.config/unli/backup-fcos1.env
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/unli/backup-fcos1.env
+ExecStart=%h/github/xk/unli.xyz/control/scripts/backup-server.sh fcos1
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
