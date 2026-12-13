@@ -3,8 +3,6 @@ function weekly
 
     trash ~/sync/.stversions/*
 
-    unli.visas.update
-
     music.mv.random
     #mrvideo
     porn.mv.random
