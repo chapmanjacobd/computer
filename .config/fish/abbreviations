@@ -99,6 +99,7 @@ abbr -a -- random-eval file.eval.random
 abbr -a -- er file.eval.random
 abbr -a -- refreshLibrary lb.refresh
 abbr -a -- abspath lsd
+abbr -a -- args.verbose enumerate
 abbr -a -- mv-ln mvln
 abbr -a -- mod_up clear_mod_keys.sh
 abbr -a -- tmpdir tmp
