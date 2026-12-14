@@ -29,10 +29,8 @@ Read docs/static-site.md first.
 The full legacy static tree is not in git; it lives at
 /var/lib/unli/sites/unli.xyz on fcos2 (staging) and fcos1 (production).
 Versioned text belongs in site/unli.xyz/.
-Edit that tree, then run make site-publish to publish to staging, verify, and
+Edit that tree, then run `make site-publish` to publish to staging, verify, and
 promote to production.
-Caddy serves static files only. Do not add PHP pages; a directory needs an
-index.html entry point.
 Ask before making a broad rewrite when the intended scope is unclear."
 
     if test -n "$url"
