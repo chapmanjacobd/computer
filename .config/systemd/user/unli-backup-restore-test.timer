@@ -3,9 +3,9 @@ Description=Monthly fcos1 backup restore drill
 ConditionPathExists=%h/.config/unli/backup-fcos1.env
 
 [Timer]
-OnCalendar=Sun *-*-01..07 06:45:00
+OnCalendar=Wed *-*-01..07 09:30:00
 Persistent=true
-RandomizedDelaySec=1h
+RandomizedDelaySec=15m
 Unit=unli-backup-restore-test.service
 
 [Install]
