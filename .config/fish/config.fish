@@ -54,6 +54,21 @@ if test -z "$SSH_TTY"; and test -z "$TMUX"
 end
 
 bind ctrl-backspace backward-kill-word
+# fish asks terminals for xterm's modifyOtherKeys mode 1. In that mode
+# ctrl+backspace has no distinct encoding, and tmux passes it through as
+# ctrl-h (^H). autopair rebinds ^H to its backspace wrapper whenever
+# fish_key_bindings is set, which happens after this file runs, so rebind it
+# from the same event to run last. kitty sends DEL for the Backspace key, so
+# Backspace is unaffected. tmux/tmux#5615
+if set -q TMUX
+    function tmux_ctrl_h_word_kill --on-variable fish_key_bindings
+        set --query fish_key_bindings[1] || return
+        bind ctrl-h backward-kill-word
+        bind --mode insert ctrl-h backward-kill-word
+    end
+    tmux_ctrl_h_word_kill
+end
+
 bind ctrl-left backward-word
 bind ctrl-right forward-word
 bind ctrl-delete kill-word
