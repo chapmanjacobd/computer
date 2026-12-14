@@ -174,6 +174,13 @@ url-prefix("file://") {
         background-color: var(--userstyle-bg-page) !important;
     }
 
+    /* Title bars often paint a dark gradient with the background shorthand.
+     * The universal reset clears only background-color, leaving the gradient
+     * behind dark text. Replace the whole background with a light surface. */
+    [class*="title-bar" i] {
+        background: var(--userstyle-bg-surface) !important;
+    }
+
     /* YouTube annotations */
     .ytp-time-display {
         color: var(--userstyle-text) !important;
