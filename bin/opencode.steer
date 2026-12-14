@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# Run one interactive OpenCode session for a prompt, allow steering, and exit
+# automatically once the session goes idle.
+#
+# Usage: opencode.steer <prompt> -- <opencode command...>
+#
+# The command must be an interactive OpenCode invocation such as
+# `opencode mini` or `opencode`. This script runs it under a private tmux
+# server so the user can steer the session while it works, watches the
+# session through the OpenCode API, and sends Ctrl+C twice once the session
+# becomes idle. That lets run.each and run.plans move on to the next item or
+# plan without manual input.
+
+set -euo pipefail
+
+usage() {
+    cat >&2 <<EOF
+Usage: ${0##*/} <prompt> -- <opencode command...>
+
+Runs an interactive OpenCode command in a private tmux session, passes the
+prompt with --prompt, and exits automatically when the session becomes idle.
+EOF
+}
+
+die() {
+    echo "${0##*/}: $*" >&2
+    exit 1
+}
+
+if [ $# -lt 3 ]; then
+    usage
+    exit 1
+fi
+
+prompt=$1
+shift
+if [ "$1" != "--" ]; then
+    usage
+    exit 1
+fi
+shift
+
+if [ $# -eq 0 ]; then
+    usage
+    exit 1
+fi
+
+agent_cmd=("$@")
+opencode_bin=${agent_cmd[0]}
+
+command -v "${opencode_bin}" >/dev/null 2>&1 ||
+    die "agent command not found: ${opencode_bin}"
+command -v tmux >/dev/null 2>&1 ||
+    die "tmux is required for interactive OpenCode sessions"
+command -v jq >/dev/null 2>&1 ||
+    die "jq is required for interactive OpenCode sessions"
+
+# Reuse a caller-supplied session ID when present; otherwise let OpenCode
+# create one with a fresh ID that we can watch.
+session_id=
+has_session_flag=0
+for ((i = 1; i < ${#agent_cmd[@]}; i++)); do
+    arg=${agent_cmd[$i]}
+    case "$arg" in
+        --session)
+            has_session_flag=1
+            if [ $((i + 1)) -lt ${#agent_cmd[@]} ]; then
+                session_id=${agent_cmd[$((i + 1))]}
+                i=$((i + 1))
+            fi
+            ;;
+        --session=*)
+            has_session_flag=1
+            session_id=${arg#--session=}
+            ;;
+        -s)
+            has_session_flag=1
+            if [ $((i + 1)) -lt ${#agent_cmd[@]} ]; then
+                session_id=${agent_cmd[$((i + 1))]}
+                i=$((i + 1))
+            fi
+            ;;
+        -s?*)
+            has_session_flag=1
+            session_id=${arg#-s}
+            ;;
+    esac
+done
+
+if [ "$has_session_flag" -eq 1 ] && [ -z "$session_id" ]; then
+    die "missing value for --session"
+fi
+
+if [ -z "$session_id" ]; then
+    session_id="ses_$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+fi
+
+cmd=("${agent_cmd[@]}")
+if [ "$has_session_flag" -eq 0 ]; then
+    cmd+=(--session "$session_id")
+fi
+cmd+=(--prompt "$prompt")
+
+# Remember an existing session's state so reusing a session ID does not look
+# like a completed run before the new prompt even starts.
+baseline_idle=
+baseline_outcome=
+if [ "$has_session_flag" -eq 1 ]; then
+    if initial=$("$opencode_bin" api get "/api/session/$session_id" 2>/dev/null); then
+        baseline_idle=$(printf '%s' "$initial" | jq -r '.data.time.idle // empty')
+        baseline_outcome=$(printf '%s' "$initial" | jq -r '.data.outcome // empty')
+    fi
+fi
+
+dir=$(mktemp -d)
+sock=$dir/socket
+statusfile=$dir/status
+marker=$dir/done
+watch_pid=
+
+cleanup() {
+    if [ -n "$watch_pid" ]; then
+        kill "$watch_pid" 2>/dev/null || true
+        wait "$watch_pid" 2>/dev/null || true
+        watch_pid=
+    fi
+    tmux -S "$sock" kill-server 2>/dev/null || true
+    rm -rf -- "$dir"
+}
+trap cleanup EXIT
+
+watch_session() {
+    local session_id=$1 sock=$2 marker=$3 bin=$4 baseline_idle=$5 baseline_outcome=$6
+    local info idle_at outcome
+
+    while :; do
+        if ! tmux -S "$sock" has-session -t steer 2>/dev/null; then
+            return
+        fi
+
+        if info=$("$bin" api get "/api/session/$session_id" 2>/dev/null); then
+            idle_at=$(printf '%s' "$info" | jq -r '.data.time.idle // empty')
+            outcome=$(printf '%s' "$info" | jq -r '.data.outcome // empty')
+
+            if [ "$idle_at" != "$baseline_idle" ] ||
+                { [ -n "$outcome" ] && [ "$outcome" != "$baseline_outcome" ]; }; then
+                touch "$marker"
+                # Give the TUI a moment to finish rendering the final response
+                # before asking it to leave.
+                sleep 0.3
+                tmux -S "$sock" send-keys -t steer C-c 2>/dev/null || true
+                sleep 0.2
+                tmux -S "$sock" send-keys -t steer C-c 2>/dev/null || true
+                return
+            fi
+        fi
+
+        sleep 0.2
+    done
+}
+
+tmux -S "$sock" new-session -d -s steer -c "$PWD" \
+    bash -c 'status=$1; shift; "$@"; printf "%s\n" "$?" > "$status"' _ \
+    "$statusfile" "${cmd[@]}"
+tmux -S "$sock" set-option -g status off 2>/dev/null || true
+
+watch_session "$session_id" "$sock" "$marker" "$opencode_bin" \
+    "$baseline_idle" "$baseline_outcome" &
+watch_pid=$!
+
+attach_status=0
+tmux -S "$sock" attach-session -t steer || attach_status=$?
+
+if [ -f "$marker" ]; then
+    exit 0
+fi
+
+if [ -f "$statusfile" ]; then
+    agent_status=$(cat "$statusfile")
+    if [ "$agent_status" -ne 0 ]; then
+        exit "$agent_status"
+    fi
+    echo "${0##*/}: session ended before it became idle" >&2
+    exit 1
+fi
+
+if [ "$attach_status" -ne 0 ]; then
+    exit "$attach_status"
+fi
+echo "${0##*/}: session ended before it became idle" >&2
+exit 1

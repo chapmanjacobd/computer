@@ -22,7 +22,11 @@ to commit, and commits each successful plan's changes with the plan filename as
 the commit message.
 
 The script supplies the prompt: it appends it to the agent command, using
-\`-p <prompt>\` when the command is copilot.
+\`-p <prompt>\` when the command is copilot. Interactive OpenCode commands
+(\`opencode mini\` or \`opencode\` with no subcommand) are run through
+opencode.steer: the prompt is passed with \`--prompt\`, the session stays
+interactive so you can steer it, and it exits automatically when the session
+goes idle so the next plan starts.
 
 Options:
   --commit       Commit after each successful plan using its filename as the
@@ -33,7 +37,7 @@ Options:
 Examples:
   ${0##*/} -- copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
   ${0##*/} --keep-going -- opencode run --auto
-  ${0##*/} --commit -- opencode run --auto
+  ${0##*/} --commit -- opencode mini
 EOF
 }
 
@@ -75,6 +79,19 @@ agent_name=$(basename "${agent_cmd[0]}")
 
 command -v "${agent_cmd[0]}" >/dev/null 2>&1 ||
     die "agent command not found: ${agent_cmd[0]}"
+
+opencode_interactive=0
+if [ "$agent_name" = opencode ]; then
+    if [ ${#agent_cmd[@]} -eq 1 ] || [ "${agent_cmd[1]}" = mini ]; then
+        opencode_interactive=1
+    elif [[ "${agent_cmd[1]}" == -* ]]; then
+        opencode_interactive=1
+    fi
+fi
+if [ "$opencode_interactive" -eq 1 ]; then
+    command -v opencode.steer >/dev/null 2>&1 ||
+        die "opencode.steer is required for interactive OpenCode sessions"
+fi
 
 [ -d "$PWD/plans" ] || die "no plans directory: $PWD/plans"
 
@@ -156,6 +173,8 @@ Do not run git commit or git push; the calling script handles commits."
     agent_status=0
     if [ "$agent_name" = copilot ]; then
         "${agent_cmd[@]}" -p "$prompt" || agent_status=$?
+    elif [ "$opencode_interactive" -eq 1 ]; then
+        opencode.steer "$prompt" -- "${agent_cmd[@]}" || agent_status=$?
     else
         "${agent_cmd[@]}" "$prompt" || agent_status=$?
     fi

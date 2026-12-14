@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -503,6 +504,84 @@ def test_plan_without_changes_creates_no_commit(
     assert commit_subjects(git_repo) == []
     assert "No changes after noop.md" in result.stdout
     assert status_lines(git_repo) == ["?? plans/noop.md"]
+
+
+def make_fake_opencode(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, Path, Path]:
+    """Create fake opencode and opencode.steer commands and return bin/logs."""
+    directory = tmp_path_factory.mktemp("fake-opencode")
+    (directory / "opencode").write_text(
+        """#!/usr/bin/env bash
+set -u
+printf '%s\\0' "$@" > "$FAKE_OPENCODE_DIRECT_LOG"
+exit "${FAKE_OPENCODE_EXIT:-0}"
+"""
+    )
+    (directory / "opencode.steer").write_text(
+        """#!/usr/bin/env bash
+set -u
+printf '%s\\0' "$@" > "$FAKE_OPENCODE_STEER_LOG"
+exit "${FAKE_OPENCODE_EXIT:-0}"
+"""
+    )
+    (directory / "opencode").chmod(0o755)
+    (directory / "opencode.steer").chmod(0o755)
+    direct_log = directory / "direct.log"
+    steer_log = directory / "steer.log"
+    return directory, direct_log, steer_log
+
+
+def read_nul_args(path: Path) -> list[str]:
+    """Return NUL-delimited arguments recorded by a fake command."""
+    if not path.exists():
+        return []
+    return [item.decode() for item in path.read_bytes().split(b"\0") if item]
+
+
+@pytest.mark.parametrize(
+    ("command", "interactive"),
+    [
+        (["opencode", "mini", "--model", "m"], True),
+        (["opencode", "--model", "m"], True),
+        (["opencode", "run", "--auto"], False),
+    ],
+)
+def test_opencode_interactive_commands_use_steer_wrapper(
+    git_repo: GitRepo,
+    tmp_path_factory: pytest.TempPathFactory,
+    command: list[str],
+    interactive: bool,
+) -> None:
+    make_plans(git_repo, "implement.md")
+    directory, direct_log, steer_log = make_fake_opencode(tmp_path_factory)
+    env = {
+        "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}",
+        "FAKE_OPENCODE_DIRECT_LOG": str(direct_log),
+        "FAKE_OPENCODE_STEER_LOG": str(steer_log),
+    }
+
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--", *command],
+        cwd=git_repo.path,
+        env={**git_repo.env, "PWD": str(git_repo.path), **env},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    if interactive:
+        args = read_nul_args(steer_log)
+        assert args[0].startswith("You are implementing a plan file")
+        assert args[1] == "--"
+        assert args[2:] == command
+        assert read_nul_args(direct_log) == []
+    else:
+        args = read_nul_args(direct_log)
+        assert args[: len(command) - 1] == command[1:]
+        assert args[-1].startswith("You are implementing a plan file")
+        assert read_nul_args(steer_log) == []
 
 
 def test_plans_path_outside_repository_refuses(
