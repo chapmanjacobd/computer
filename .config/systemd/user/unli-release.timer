@@ -1,8 +1,9 @@
 [Unit]
-Description=Weekly upstream release check
+Description=Twice-daily upstream release check
 
 [Timer]
-OnCalendar=Sun *-*-* 09:17:00 America/Chicago
+OnCalendar=*-*-* 09:17:00 America/Chicago
+OnCalendar=*-*-* 21:17:00 America/Chicago
 Persistent=true
 RandomizedDelaySec=1h
 AccuracySec=1min
