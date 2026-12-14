@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly upstream release check
+
+[Timer]
+OnCalendar=Sun *-*-* 09:17:00 America/Chicago
+Persistent=true
+RandomizedDelaySec=1h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

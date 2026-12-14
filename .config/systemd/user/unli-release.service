@@ -1,0 +1,17 @@
+[Unit]
+Description=Check upstream image tags and release routine updates
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=%h/github/xk/unli.xyz/scripts/update-and-deploy.sh
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/github/xk/unli.xyz
+EnvironmentFile=-%h/.config/unli/release.env
+ExecStart=%h/github/xk/unli.xyz/scripts/update-and-deploy.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h
+
+# Control-machine unit. Adjust the repository path above if the checkout is
+# not ~/github/xk/unli.xyz.
