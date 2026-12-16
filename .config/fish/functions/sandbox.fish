@@ -72,7 +72,9 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
     set -l sandbox_home_repo_root (command git -C "$HOME" rev-parse --show-toplevel 2>/dev/null)
     if test $status -eq 0
         set -l sandbox_home_repo_real (command realpath -e -- "$sandbox_home_repo_root")
-        if test "$sandbox_home_repo_real" = "$sandbox_home_real"
+        # Do not treat HOME itself as a worktree: its ignored files include
+        # application state that must remain writable inside the sandbox.
+        if test "$sandbox_home_repo_real" != "$sandbox_home_real"
             set --append sandbox_repo_sources "$HOME"
             set --append sandbox_repo_targets /home/sandbox
             set --append sandbox_repo_roots "$sandbox_home_repo_root"
@@ -124,7 +126,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         set sandbox_repo_index (math $sandbox_repo_index + 1)
     end
 
-    if test (count $sandbox_repo_sources) -eq 0
+    if not contains -- "$HOME" $sandbox_repo_sources
         if test -d "$HOME/.config"
             set --append sandbox_mounts --bind "$HOME/.config" /home/sandbox/.config
         end
@@ -145,7 +147,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         end
     end
 
-    if test (count $sandbox_repo_sources) -eq 0; and test -n "$sandbox_command"
+    if test -n "$sandbox_command"
         set -l sandbox_state_apps $sandbox_command
         if test "$sandbox_command" = opencode
             # OpenCode's browse MCP server shares relay state with the host browser.
