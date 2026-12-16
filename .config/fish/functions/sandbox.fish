@@ -14,6 +14,14 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         return 1
     end
 
+    set -l sandbox_workdir_repo_root (command git -C "$workdir" rev-parse --show-toplevel 2>/dev/null)
+    if test $status -eq 0
+        set sandbox_workdir_repo_root (command realpath -e -- "$sandbox_workdir_repo_root")
+        if test $status -ne 0
+            set sandbox_workdir_repo_root
+        end
+    end
+
     set -l sandbox_command
     if set -q argv[1]; and test -n "$argv[1]"; and not string match -q -- '-*' "$argv[1]"
         set sandbox_command (command basename -- "$argv[1]")
@@ -103,7 +111,8 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
                 return 1
             end
             set sandbox_home_worktree_source "$sandbox_home_worktree_parent/worktree"
-            set sandbox_home_worktree_target "$sandbox_home/"(string replace -- "$sandbox_home_real/" '' "$sandbox_home_worktree_source")
+            # Keep stable absolute paths while Git uses the temporary worktree.
+            set sandbox_home_worktree_target "$sandbox_home"
             set sandbox_home_worktree_branch "sandbox/"(command basename -- "$sandbox_home_worktree_parent")
             command git -C "$sandbox_home_real" worktree add -b "$sandbox_home_worktree_branch" "$sandbox_home_worktree_source" HEAD >/dev/null
             if test $status -ne 0
@@ -217,6 +226,25 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         end
         set sandbox_repo_index (math $sandbox_repo_index + 1)
     end
+
+    # An independent repository nested under HOME is absent from HOME's
+    # temporary worktree and may be masked by its ignored-path mounts.
+    if test "$sandbox_home_worktree_active" = true
+        if test -n "$sandbox_workdir_repo_root"
+            and test "$sandbox_workdir_repo_root" != "$sandbox_home_real"
+            and string match -q -- "$sandbox_home_real/"'*' "$sandbox_workdir_repo_root"
+            set -l sandbox_current_repo_relative (string replace -- "$sandbox_home_real/" '' "$sandbox_workdir_repo_root")
+            set -l sandbox_current_repo_target "$sandbox_home_worktree_target"
+            for sandbox_current_repo_component in (string split / -- "$sandbox_current_repo_relative")
+                set sandbox_current_repo_target "$sandbox_current_repo_target/$sandbox_current_repo_component"
+                set --append sandbox_mounts --dir "$sandbox_current_repo_target"
+            end
+            set --append sandbox_mounts --bind \
+                "$sandbox_workdir_repo_root" \
+                "$sandbox_current_repo_target"
+        end
+    end
+
     if test "$sandbox_home_worktree_active" = true
         set --append sandbox_mounts --bind \
             "$sandbox_home_worktree_git_file" \
