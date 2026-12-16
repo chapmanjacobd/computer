@@ -70,18 +70,86 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
     set -l sandbox_repo_targets
     set -l sandbox_repo_roots
     set -l sandbox_home_real (command realpath -e -- "$HOME")
+    set -l sandbox_home_worktree_active false
+    set -l sandbox_home_worktree_source
+    set -l sandbox_home_worktree_target
+    set -l sandbox_home_worktree_parent
+    set -l sandbox_home_worktree_branch
+    set -l sandbox_home_worktree_git_file
+    set -l sandbox_home_git_common_dir
+    set -l sandbox_home_git_common_target
     set -l sandbox_home_repo_root (command git -C "$HOME" rev-parse --show-toplevel 2>/dev/null)
     if test $status -eq 0
         set -l sandbox_home_repo_real (command realpath -e -- "$sandbox_home_repo_root")
-        # Do not treat HOME itself as a worktree: its ignored files include
-        # application state that must remain writable inside the sandbox.
-        if test "$sandbox_home_repo_real" != "$sandbox_home_real"
+        if test "$sandbox_home_repo_real" = "$sandbox_home_real"
+            set sandbox_home_git_common_dir (command git -C "$sandbox_home_real" rev-parse --git-common-dir 2>/dev/null)
+            if test $status -ne 0
+                printf 'sandbox: could not locate the Git metadata directory\n' >&2
+                return 1
+            end
+            if not string match -q -- '/*' "$sandbox_home_git_common_dir"
+                set sandbox_home_git_common_dir "$sandbox_home_real/$sandbox_home_git_common_dir"
+            end
+            set sandbox_home_git_common_dir (command realpath -e -- "$sandbox_home_git_common_dir")
+            if test $status -ne 0; or not string match -q -- "$sandbox_home_real/"'*' "$sandbox_home_git_common_dir"
+                printf 'sandbox: Git metadata directory must be inside HOME: %s\n' "$sandbox_home_git_common_dir" >&2
+                return 1
+            end
+            set sandbox_home_git_common_target "$sandbox_home/"(string replace -- "$sandbox_home_real/" '' "$sandbox_home_git_common_dir")
+
+            set sandbox_home_worktree_parent (command mktemp -d "$HOME/.cache/sandbox-worktree.XXXXXX")
+            if test $status -ne 0
+                printf 'sandbox: could not create a temporary worktree directory\n' >&2
+                return 1
+            end
+            set sandbox_home_worktree_source "$sandbox_home_worktree_parent/worktree"
+            set sandbox_home_worktree_target "$sandbox_home/"(string replace -- "$sandbox_home_real/" '' "$sandbox_home_worktree_source")
+            set sandbox_home_worktree_branch "sandbox/"(command basename -- "$sandbox_home_worktree_parent")
+            command git -C "$sandbox_home_real" worktree add -b "$sandbox_home_worktree_branch" "$sandbox_home_worktree_source" HEAD >/dev/null
+            if test $status -ne 0
+                command rmdir "$sandbox_home_worktree_parent"
+                printf 'sandbox: could not create worktree branch %s\n' "$sandbox_home_worktree_branch" >&2
+                return 1
+            end
+            set -l sandbox_home_worktree_git_dir (command git -C "$sandbox_home_worktree_source" rev-parse --git-dir 2>/dev/null)
+            if test $status -ne 0
+                command git -C "$sandbox_home_real" worktree remove --force "$sandbox_home_worktree_source" >/dev/null
+                command rmdir "$sandbox_home_worktree_parent"
+                printf 'sandbox: could not locate temporary worktree metadata\n' >&2
+                return 1
+            end
+            if not string match -q -- '/*' "$sandbox_home_worktree_git_dir"
+                set sandbox_home_worktree_git_dir "$sandbox_home_worktree_source/$sandbox_home_worktree_git_dir"
+            end
+            set sandbox_home_worktree_git_dir (command realpath -e -- "$sandbox_home_worktree_git_dir")
+            if test $status -ne 0; or not string match -q -- "$sandbox_home_git_common_dir/"'*' "$sandbox_home_worktree_git_dir"
+                command git -C "$sandbox_home_real" worktree remove --force "$sandbox_home_worktree_source" >/dev/null
+                command rmdir "$sandbox_home_worktree_parent"
+                printf 'sandbox: temporary worktree metadata is outside the Git metadata directory\n' >&2
+                return 1
+            end
+            set sandbox_home_worktree_git_file (command mktemp "$sandbox_home_worktree_parent/gitfile.XXXXXX")
+            if test $status -ne 0
+                command git -C "$sandbox_home_real" worktree remove --force "$sandbox_home_worktree_source" >/dev/null
+                command rmdir "$sandbox_home_worktree_parent"
+                printf 'sandbox: could not create temporary Git metadata file\n' >&2
+                return 1
+            end
+            printf 'gitdir: %s/%s\n' \
+                "$sandbox_home_git_common_target" \
+                (string replace -- "$sandbox_home_git_common_dir/" '' "$sandbox_home_worktree_git_dir") \
+                > "$sandbox_home_worktree_git_file"
+            set sandbox_home_worktree_active true
+            set --append sandbox_repo_sources "$sandbox_home_worktree_source"
+            set --append sandbox_repo_targets "$sandbox_home_worktree_target"
+            set --append sandbox_repo_roots "$sandbox_home_worktree_source"
+        else
             set --append sandbox_repo_sources "$HOME"
             set --append sandbox_repo_targets "$sandbox_home"
             set --append sandbox_repo_roots "$sandbox_home_repo_root"
         end
     end
-    if test -d "$HOME/j"
+    if test "$sandbox_home_worktree_active" = false; and test -d "$HOME/j"
         set -l sandbox_j_real (command realpath -e -- "$HOME/j")
         set -l sandbox_j_repo_root (command git -C "$HOME/j" rev-parse --show-toplevel 2>/dev/null)
         if test $status -eq 0
@@ -94,14 +162,36 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         end
     end
 
-    # Keep each worktree writable while masking its untracked files ignored by Git.
+    if test "$sandbox_home_worktree_active" = true
+        set -l sandbox_home_worktree_parent_target (path dirname -- "$sandbox_home_worktree_target")
+        set --append sandbox_mounts --dir "$sandbox_home_worktree_parent_target"
+        set --append sandbox_mounts --bind "$sandbox_home_git_common_dir" "$sandbox_home_git_common_target"
+
+        if test -f "$sandbox_home_worktree_source/.gitconfig"
+            set --append sandbox_mounts --ro-bind \
+                "$sandbox_home_worktree_source/.gitconfig" \
+                "$sandbox_home/.gitconfig"
+        end
+        if test -f "$sandbox_home_worktree_source/.config/git/config"
+            set --append sandbox_mounts --dir "$sandbox_home/.config"
+            set --append sandbox_mounts --dir "$sandbox_home/.config/git"
+            set --append sandbox_mounts --ro-bind \
+                "$sandbox_home_worktree_source/.config/git/config" \
+                "$sandbox_home/.config/git/config"
+        end
+        if test -n "$sandbox_command_path"; and string match -q -- "$sandbox_home_real/"'*' "$sandbox_command_path"
+            set -l sandbox_command_target "$sandbox_home/"(string replace -- "$sandbox_home_real/" '' "$sandbox_command_path")
+            set --append sandbox_mounts --dir (path dirname -- "$sandbox_command_target")
+            set --append sandbox_mounts --ro-bind "$sandbox_command_path" "$sandbox_command_target"
+        end
+    end
+
+    # Keep nested worktrees writable while masking their ignored paths.
     set -l sandbox_repo_index 1
     while test $sandbox_repo_index -le (count $sandbox_repo_sources)
         set -l sandbox_repo_source $sandbox_repo_sources[$sandbox_repo_index]
         set -l sandbox_repo_target $sandbox_repo_targets[$sandbox_repo_index]
         set -l sandbox_repo_root $sandbox_repo_roots[$sandbox_repo_index]
-        set --append sandbox_mounts --bind "$sandbox_repo_source" "$sandbox_repo_target"
-
         set -l sandbox_repo_source_real (command realpath -e -- "$sandbox_repo_source")
         set -l sandbox_repo_root_real (command realpath -e -- "$sandbox_repo_root")
         set -l sandbox_repo_prefix "$sandbox_repo_target"
@@ -109,6 +199,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
             set sandbox_repo_prefix "$sandbox_repo_target/"(string replace -- "$sandbox_repo_source_real/" '' "$sandbox_repo_root_real")
         end
 
+        set --append sandbox_mounts --bind "$sandbox_repo_source" "$sandbox_repo_target"
         for sandbox_ignored_path in (command git -C "$sandbox_repo_root_real" ls-files --others --ignored --exclude-standard --directory)
             set -l sandbox_ignored_relative (string trim --right --chars=/ -- "$sandbox_ignored_path")
             set -l sandbox_ignored_target "$sandbox_repo_prefix/$sandbox_ignored_relative"
@@ -126,8 +217,13 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         end
         set sandbox_repo_index (math $sandbox_repo_index + 1)
     end
+    if test "$sandbox_home_worktree_active" = true
+        set --append sandbox_mounts --bind \
+            "$sandbox_home_worktree_git_file" \
+            "$sandbox_home_worktree_target/.git"
+    end
 
-    if not contains -- "$HOME" $sandbox_repo_sources
+    if test "$sandbox_home_worktree_active" = false; and not contains -- "$HOME" $sandbox_repo_sources
         if test -d "$HOME/.config"
             set --append sandbox_mounts --bind "$HOME/.config" "$sandbox_home/.config"
         end
@@ -183,6 +279,15 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         set --append sandbox_mounts --symlink "$sandbox_home" "$home_dir"
     end
     set -l sandbox_workdir_mapped false
+    if test "$sandbox_home_worktree_active" = true
+        if test "$workdir" = "$sandbox_home_real"
+            set sandbox_cwd "$sandbox_home_worktree_target"
+            set sandbox_workdir_mapped true
+        else if string match -q -- "$sandbox_home_real/"'*' "$workdir"
+            set sandbox_cwd "$sandbox_home_worktree_target/"(string replace -- "$sandbox_home_real/" '' "$workdir")
+            set sandbox_workdir_mapped true
+        end
+    end
     set sandbox_repo_index 1
     while test $sandbox_repo_index -le (count $sandbox_repo_sources)
         set -l sandbox_repo_source_real (command realpath -e -- "$sandbox_repo_sources[$sandbox_repo_index]")
@@ -246,6 +351,14 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         set --append sandbox_env --setenv "$sandbox_env_name" "$sandbox_env_value"
     end
 
+    if test "$sandbox_home_worktree_active" = true
+        if test -f "$sandbox_home_worktree_source/.config/git/config"
+            set --append sandbox_env --setenv GIT_CONFIG_GLOBAL "$sandbox_home_worktree_target/.config/git/config"
+        else if test -f "$sandbox_home_worktree_source/.gitconfig"
+            set --append sandbox_env --setenv GIT_CONFIG_GLOBAL "$sandbox_home_worktree_target/.gitconfig"
+        end
+    end
+
     command env -u LD_PRELOAD bwrap \
         --unshare-all --share-net --new-session --die-with-parent \
         --cap-drop ALL --clearenv \
@@ -279,5 +392,22 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         --chdir "$sandbox_cwd" \
         -- $argv
     set -l sandbox_status $status
+    if test "$sandbox_home_worktree_active" = true
+        command git -C "$sandbox_home_real" worktree remove --force "$sandbox_home_worktree_source" >/dev/null
+        set -l sandbox_worktree_cleanup_status $status
+        command unlink "$sandbox_home_worktree_git_file"
+        if test $sandbox_worktree_cleanup_status -eq 0
+            command rmdir "$sandbox_home_worktree_parent"
+            if test $status -ne 0
+                printf 'sandbox: could not remove temporary worktree directory: %s\n' "$sandbox_home_worktree_parent" >&2
+            end
+            printf 'sandbox: retained branch %s\n' "$sandbox_home_worktree_branch" >&2
+        else
+            printf 'sandbox: could not remove temporary worktree: %s\n' "$sandbox_home_worktree_source" >&2
+            if test $sandbox_status -eq 0
+                set sandbox_status $sandbox_worktree_cleanup_status
+            end
+        end
+    end
     return $sandbox_status
 end
