@@ -60,7 +60,7 @@
 [commit]
 	template = ~/.config/git/message
 	verbose = true
-	gpgsign = true
+	gpgsign = false
 [receive "fsck"]
 	zeropaddedfilemode = warn
 [fetch "fsck"]
