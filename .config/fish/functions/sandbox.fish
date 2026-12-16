@@ -21,6 +21,13 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
             set sandbox_command
         end
     end
+    set -l sandbox_command_path
+    if set -q argv[1]; and test -n "$argv[1]"; and not string match -q -- '-*' "$argv[1]"
+        set sandbox_command_path (command realpath -e -- (command -v -- "$argv[1]" 2>/dev/null))
+        if test $status -ne 0
+            set sandbox_command_path
+        end
+    end
     set -l sandbox_is_wine_command false
     if string match -q 'wine*' -- "$sandbox_command"; or test "$sandbox_command" = winetricks
         set sandbox_is_wine_command true
@@ -102,7 +109,10 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         for sandbox_ignored_path in (command git -C "$sandbox_repo_root_real" ls-files --others --ignored --exclude-standard --directory)
             set -l sandbox_ignored_relative (string trim --right --chars=/ -- "$sandbox_ignored_path")
             set -l sandbox_ignored_target "$sandbox_repo_prefix/$sandbox_ignored_relative"
-            if string match -q -- '*/' "$sandbox_ignored_path"
+            # Keep the command being launched available even when Git ignores it.
+            if test -n "$sandbox_command_path"; and test "$sandbox_repo_root_real/$sandbox_ignored_relative" = "$sandbox_command_path"
+                continue
+            else if string match -q -- '*/' "$sandbox_ignored_path"
                 set --append sandbox_mounts --tmpfs "$sandbox_ignored_target"
             else if test -L "$sandbox_repo_root_real/$sandbox_ignored_relative"
                 # Bubblewrap cannot mount over a symlink; mask its ignored target instead.
