@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+if command -v gitleaks >/dev/null 2>&1; then
+    gitleaks_bin=$(command -v gitleaks)
+elif [ -x "$HOME/.local/bin/gitleaks" ]; then
+    gitleaks_bin="$HOME/.local/bin/gitleaks"
+else
+    printf '%s\n' 'gitleaks is required for the global pre-commit hook but was not found' >&2
+    exit 1
+fi
+
+exec "$gitleaks_bin" git --staged --redact --no-banner --no-color --log-level=warn

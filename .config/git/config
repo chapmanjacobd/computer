@@ -17,7 +17,7 @@
 	autocrlf = false
 	logallrefupdates = true
 	attributesfile = /home/xk/.config/git/attributes
-	hookspath = /dev/null
+	hooksPath = /home/xk/.config/git/hooks
 	commitgraph = true
 	multipackindex = true
 [transfer]
