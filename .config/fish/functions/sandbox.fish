@@ -359,8 +359,15 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         end
     end
 
+    # --new-session drops the controlling terminal; skip it when attached to a TTY
+    # so interactive shells keep job control.
+    set -l sandbox_session_args --new-session
+    if test -t 0; or test -t 1; or test -t 2
+        set sandbox_session_args
+    end
+
     command env -u LD_PRELOAD bwrap \
-        --unshare-all --share-net --new-session --die-with-parent \
+        --unshare-all --share-net $sandbox_session_args --die-with-parent \
         --cap-drop ALL --clearenv \
         --ro-bind /usr /usr \
         --ro-bind /bin /bin \
