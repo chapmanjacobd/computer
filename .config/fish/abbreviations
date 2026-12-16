@@ -1288,8 +1288,6 @@ abbr -a -- rebase git rebase -i --autosquash
 abbr -a -- grp git review
 abbr -a -- amend git amend
 abbr -a -- rsync.deploy 'rsync -a --delay-updates --delete-after'
-abbr -a -- co copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
-abbr -a -- coco copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --continue
 abbr -a -- untimestamp human.from.unix_timestamp
 abbr -a -- reboot? 'sudo needs-restarting -r'
 
@@ -1465,4 +1463,6 @@ abbr -a -- video.to.transparent.gif.sh video.to.transparent.gif
 abbr -a -- xcaliber.sh xcaliber
 abbr -a -- yt.channel.playlist.pl yt.channel.playlist
 abbr -a -- restic.restore sudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\ set\ +a\;\ restic\ snapshots\'\nsudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\ set\ +a\;\ restic\ restore\ latest\ --target\ /tmp/restore\ --include\ /etc\'
-abbr -a -- g opencode
+abbr -a -- g sandbox.net.cwd opencode
+abbr -a -- co sandbox.net.cwd copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
+abbr -a -- coco sandbox.net.cwd copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --continue
