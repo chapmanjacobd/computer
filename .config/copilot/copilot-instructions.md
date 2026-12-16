@@ -1,1 +1,1 @@
-../opencode/AGENTS.md
+/home/xk/.config/opencode/AGENTS.md

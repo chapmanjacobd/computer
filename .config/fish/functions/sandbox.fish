@@ -34,6 +34,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
     end
 
     set -l sandbox_mounts
+    set -l sandbox_home /home/xk
     # Keep one host Wine prefix available at the sandbox's normal prefix path.
     set -l wine_prefix_host
     set -l wine_prefix_requested false
@@ -43,7 +44,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
     else if test "$sandbox_is_wine_command" = true; and test -d "$HOME/.wine"
         set wine_prefix_host "$HOME/.wine"
     end
-    set -l wine_prefix_mount /home/sandbox/.wine
+    set -l wine_prefix_mount "$sandbox_home/.wine"
     if test -n "$wine_prefix_host"
         set wine_prefix_host (command realpath -e -- "$wine_prefix_host")
         if test $status -ne 0; or not test -d "$wine_prefix_host"
@@ -76,7 +77,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         # application state that must remain writable inside the sandbox.
         if test "$sandbox_home_repo_real" != "$sandbox_home_real"
             set --append sandbox_repo_sources "$HOME"
-            set --append sandbox_repo_targets /home/sandbox
+            set --append sandbox_repo_targets "$sandbox_home"
             set --append sandbox_repo_roots "$sandbox_home_repo_root"
         end
     end
@@ -87,7 +88,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
             set -l sandbox_j_repo_real (command realpath -e -- "$sandbox_j_repo_root")
             if test "$sandbox_j_repo_real" = "$sandbox_j_real"
                 set --append sandbox_repo_sources "$HOME/j"
-                set --append sandbox_repo_targets /home/sandbox/j
+                set --append sandbox_repo_targets "$sandbox_home/j"
                 set --append sandbox_repo_roots "$sandbox_j_repo_root"
             end
         end
@@ -128,22 +129,25 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
 
     if not contains -- "$HOME" $sandbox_repo_sources
         if test -d "$HOME/.config"
-            set --append sandbox_mounts --bind "$HOME/.config" /home/sandbox/.config
+            set --append sandbox_mounts --bind "$HOME/.config" "$sandbox_home/.config"
         end
         if test -d "$HOME/bin"
-            set --append sandbox_mounts --bind "$HOME/bin" /home/sandbox/bin
+            set --append sandbox_mounts --bind "$HOME/bin" "$sandbox_home/bin"
         end
         if test -d "$HOME/.local/bin"
-            set --append sandbox_mounts --ro-bind "$HOME/.local/bin" /home/sandbox/.local/bin
+            set --append sandbox_mounts --ro-bind "$HOME/.local/bin" "$sandbox_home/.local/bin"
         end
         if test -d "$HOME/.local/share/cargo"
-            set --append sandbox_mounts --ro-bind "$HOME/.local/share/cargo" /home/sandbox/.local/share/cargo
+            set --append sandbox_mounts --ro-bind "$HOME/.local/share/cargo" "$sandbox_home/.local/share/cargo"
+        end
+        if test -d "$HOME/.local/share/uv"
+            set --append sandbox_mounts --ro-bind "$HOME/.local/share/uv" "$sandbox_home/.local/share/uv"
         end
         if test -d "$HOME/.github"
-            set --append sandbox_mounts --bind "$HOME/.github" /home/sandbox/.github
+            set --append sandbox_mounts --bind "$HOME/.github" "$sandbox_home/.github"
         end
         if test -d "$HOME/j"
-            set --append sandbox_mounts --ro-bind "$HOME/j" /home/sandbox/j
+            set --append sandbox_mounts --ro-bind "$HOME/j" "$sandbox_home/j"
         end
     end
 
@@ -158,7 +162,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
                 if test -d "$HOME/$sandbox_xdg_dir/$sandbox_app"
                     set --append sandbox_mounts \
                         --bind "$HOME/$sandbox_xdg_dir/$sandbox_app" \
-                        "/home/sandbox/$sandbox_xdg_dir/$sandbox_app"
+                        "$sandbox_home/$sandbox_xdg_dir/$sandbox_app"
                 end
             end
         end
@@ -175,8 +179,8 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         return 1
     end
     # Keep host absolute paths (e.g. /home/xk in agent configs) working inside.
-    if string match -q '/home/*' -- "$home_dir"; and test "$home_dir" != /home/sandbox
-        set --append sandbox_mounts --symlink /home/sandbox "$home_dir"
+    if string match -q '/home/*' -- "$home_dir"; and test "$home_dir" != "$sandbox_home"
+        set --append sandbox_mounts --symlink "$sandbox_home" "$home_dir"
     end
     set -l sandbox_workdir_mapped false
     set sandbox_repo_index 1
@@ -194,7 +198,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         set sandbox_repo_index (math $sandbox_repo_index + 1)
     end
     if test "$sandbox_workdir_mapped" = false; and test "$workdir" = "$home_dir"
-        set sandbox_cwd /home/sandbox
+        set sandbox_cwd "$sandbox_home"
     else if test "$sandbox_workdir_mapped" = false; and test "$workdir" = /
         set sandbox_cwd /
     else if test "$sandbox_workdir_mapped" = false
@@ -235,9 +239,9 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         end
         set -l sandbox_env_value $sandbox_env_parts[2]
         if test "$sandbox_env_value" = "$HOME"
-            set sandbox_env_value /home/sandbox
+            set sandbox_env_value "$sandbox_home"
         else if string match -q -- "$HOME/"'*' "$sandbox_env_value"
-            set sandbox_env_value /home/sandbox/(string replace -- "$HOME/" '' "$sandbox_env_value")
+            set sandbox_env_value "$sandbox_home/"(string replace -- "$HOME/" '' "$sandbox_env_value")
         end
         set --append sandbox_env --setenv "$sandbox_env_name" "$sandbox_env_value"
     end
@@ -260,16 +264,16 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         --setenv SSL_CERT_FILE /etc/ssl/certs/ca-certificates.crt \
         --setenv CURL_CA_BUNDLE /etc/ssl/certs/ca-certificates.crt \
         --proc /proc --dev /dev --tmpfs /tmp \
-        --dir /home/sandbox \
-        --dir /home/sandbox/.local \
-        --dir /home/sandbox/.local/share \
-        --dir /home/sandbox/.local/state \
-        --dir /home/sandbox/.cache \
-        --setenv HOME /home/sandbox \
+        --dir "$sandbox_home" \
+        --dir "$sandbox_home/.local" \
+        --dir "$sandbox_home/.local/share" \
+        --dir "$sandbox_home/.local/state" \
+        --dir "$sandbox_home/.cache" \
+        --setenv HOME "$sandbox_home" \
         --setenv LD_PRELOAD "" \
         --setenv SHELL "$sandbox_shell" \
         --setenv TERM "$sandbox_term" \
-        --setenv PATH /home/sandbox/bin:/home/sandbox/.local/bin:/usr/local/bin:/usr/bin:/bin \
+        --setenv PATH "$sandbox_home/bin:$sandbox_home/.local/bin:/usr/local/bin:/usr/bin:/bin" \
         $sandbox_env \
         $sandbox_mounts \
         --chdir "$sandbox_cwd" \
