@@ -45,8 +45,6 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
                 return 1
             end
             set wine_prefix_host
-        else
-            set --append sandbox_mounts --bind "$wine_prefix_host" "$wine_prefix_mount"
         end
     end
 
@@ -60,26 +58,84 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         set sandbox_term $TERM[1]
     end
 
-    if test -d "$HOME/.config"
-        set --append sandbox_mounts --bind "$HOME/.config" /home/sandbox/.config
-    end
-    if test -d "$HOME/bin"
-        set --append sandbox_mounts --bind "$HOME/bin" /home/sandbox/bin
-    end
-    if test -d "$HOME/.local/bin"
-        set --append sandbox_mounts --ro-bind "$HOME/.local/bin" /home/sandbox/.local/bin
-    end
-    if test -d "$HOME/.local/share/cargo"
-        set --append sandbox_mounts --ro-bind "$HOME/.local/share/cargo" /home/sandbox/.local/share/cargo
-    end
-    if test -d "$HOME/.github"
-        set --append sandbox_mounts --bind "$HOME/.github" /home/sandbox/.github
+    set -l sandbox_repo_sources
+    set -l sandbox_repo_targets
+    set -l sandbox_repo_roots
+    set -l sandbox_home_real (command realpath -e -- "$HOME")
+    set -l sandbox_home_repo_root (command git -C "$HOME" rev-parse --show-toplevel 2>/dev/null)
+    if test $status -eq 0
+        set -l sandbox_home_repo_real (command realpath -e -- "$sandbox_home_repo_root")
+        if test "$sandbox_home_repo_real" = "$sandbox_home_real"
+            set --append sandbox_repo_sources "$HOME"
+            set --append sandbox_repo_targets /home/sandbox
+            set --append sandbox_repo_roots "$sandbox_home_repo_root"
+        end
     end
     if test -d "$HOME/j"
-        set --append sandbox_mounts --ro-bind "$HOME/j" /home/sandbox/j
+        set -l sandbox_j_real (command realpath -e -- "$HOME/j")
+        set -l sandbox_j_repo_root (command git -C "$HOME/j" rev-parse --show-toplevel 2>/dev/null)
+        if test $status -eq 0
+            set -l sandbox_j_repo_real (command realpath -e -- "$sandbox_j_repo_root")
+            if test "$sandbox_j_repo_real" = "$sandbox_j_real"
+                set --append sandbox_repo_sources "$HOME/j"
+                set --append sandbox_repo_targets /home/sandbox/j
+                set --append sandbox_repo_roots "$sandbox_j_repo_root"
+            end
+        end
     end
 
-    if test -n "$sandbox_command"
+    # Keep each worktree writable while masking its untracked files ignored by Git.
+    set -l sandbox_repo_index 1
+    while test $sandbox_repo_index -le (count $sandbox_repo_sources)
+        set -l sandbox_repo_source $sandbox_repo_sources[$sandbox_repo_index]
+        set -l sandbox_repo_target $sandbox_repo_targets[$sandbox_repo_index]
+        set -l sandbox_repo_root $sandbox_repo_roots[$sandbox_repo_index]
+        set --append sandbox_mounts --bind "$sandbox_repo_source" "$sandbox_repo_target"
+
+        set -l sandbox_repo_source_real (command realpath -e -- "$sandbox_repo_source")
+        set -l sandbox_repo_root_real (command realpath -e -- "$sandbox_repo_root")
+        set -l sandbox_repo_prefix "$sandbox_repo_target"
+        if test "$sandbox_repo_root_real" != "$sandbox_repo_source_real"
+            set sandbox_repo_prefix "$sandbox_repo_target/"(string replace -- "$sandbox_repo_source_real/" '' "$sandbox_repo_root_real")
+        end
+
+        for sandbox_ignored_path in (command git -C "$sandbox_repo_root_real" ls-files --others --ignored --exclude-standard --directory)
+            set -l sandbox_ignored_relative (string trim --right --chars=/ -- "$sandbox_ignored_path")
+            set -l sandbox_ignored_target "$sandbox_repo_prefix/$sandbox_ignored_relative"
+            if string match -q -- '*/' "$sandbox_ignored_path"
+                set --append sandbox_mounts --tmpfs "$sandbox_ignored_target"
+            else if test -L "$sandbox_repo_root_real/$sandbox_ignored_relative"
+                # Bubblewrap cannot mount over a symlink; mask its ignored target instead.
+                continue
+            else
+                set --append sandbox_mounts --ro-bind /dev/null "$sandbox_ignored_target"
+            end
+        end
+        set sandbox_repo_index (math $sandbox_repo_index + 1)
+    end
+
+    if test (count $sandbox_repo_sources) -eq 0
+        if test -d "$HOME/.config"
+            set --append sandbox_mounts --bind "$HOME/.config" /home/sandbox/.config
+        end
+        if test -d "$HOME/bin"
+            set --append sandbox_mounts --bind "$HOME/bin" /home/sandbox/bin
+        end
+        if test -d "$HOME/.local/bin"
+            set --append sandbox_mounts --ro-bind "$HOME/.local/bin" /home/sandbox/.local/bin
+        end
+        if test -d "$HOME/.local/share/cargo"
+            set --append sandbox_mounts --ro-bind "$HOME/.local/share/cargo" /home/sandbox/.local/share/cargo
+        end
+        if test -d "$HOME/.github"
+            set --append sandbox_mounts --bind "$HOME/.github" /home/sandbox/.github
+        end
+        if test -d "$HOME/j"
+            set --append sandbox_mounts --ro-bind "$HOME/j" /home/sandbox/j
+        end
+    end
+
+    if test (count $sandbox_repo_sources) -eq 0; and test -n "$sandbox_command"
         set -l sandbox_state_apps $sandbox_command
         if test "$sandbox_command" = opencode
             # OpenCode's browse MCP server shares relay state with the host browser.
@@ -96,6 +152,10 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         end
     end
 
+    if test -n "$wine_prefix_host"
+        set --append sandbox_mounts --bind "$wine_prefix_host" "$wine_prefix_mount"
+    end
+
     set -l sandbox_cwd /work
     set -l home_dir (command realpath -e -- "$HOME")
     if test $status -ne 0
@@ -106,11 +166,26 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
     if string match -q '/home/*' -- "$home_dir"; and test "$home_dir" != /home/sandbox
         set --append sandbox_mounts --symlink /home/sandbox "$home_dir"
     end
-    if test "$workdir" = "$home_dir"
+    set -l sandbox_workdir_mapped false
+    set sandbox_repo_index 1
+    while test $sandbox_repo_index -le (count $sandbox_repo_sources)
+        set -l sandbox_repo_source_real (command realpath -e -- "$sandbox_repo_sources[$sandbox_repo_index]")
+        if test "$workdir" = "$sandbox_repo_source_real"
+            set sandbox_cwd $sandbox_repo_targets[$sandbox_repo_index]
+            set sandbox_workdir_mapped true
+            break
+        else if string match -q -- "$sandbox_repo_source_real/"'*' "$workdir"
+            set sandbox_cwd "$sandbox_repo_targets[$sandbox_repo_index]/"(string replace -- "$sandbox_repo_source_real/" '' "$workdir")
+            set sandbox_workdir_mapped true
+            break
+        end
+        set sandbox_repo_index (math $sandbox_repo_index + 1)
+    end
+    if test "$sandbox_workdir_mapped" = false; and test "$workdir" = "$home_dir"
         set sandbox_cwd /home/sandbox
-    else if test "$workdir" = /
+    else if test "$sandbox_workdir_mapped" = false; and test "$workdir" = /
         set sandbox_cwd /
-    else
+    else if test "$sandbox_workdir_mapped" = false
         set --append sandbox_mounts --bind "$workdir" /work
     end
 

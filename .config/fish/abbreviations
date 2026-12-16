@@ -1463,6 +1463,6 @@ abbr -a -- video.to.transparent.gif.sh video.to.transparent.gif
 abbr -a -- xcaliber.sh xcaliber
 abbr -a -- yt.channel.playlist.pl yt.channel.playlist
 abbr -a -- restic.restore sudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\ set\ +a\;\ restic\ snapshots\'\nsudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\ set\ +a\;\ restic\ restore\ latest\ --target\ /tmp/restore\ --include\ /etc\'
-abbr -a -- coco sandbox.net copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --continue
-abbr -a -- co sandbox.net copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
-abbr -a -- g sandbox.net opencode
+abbr -a -- coco sandbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --continue
+abbr -a -- co sandbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
+abbr -a -- g sandbox opencode
