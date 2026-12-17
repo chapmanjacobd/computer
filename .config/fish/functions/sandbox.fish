@@ -83,6 +83,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
     set -l sandbox_home_worktree_target
     set -l sandbox_home_worktree_parent
     set -l sandbox_home_worktree_branch
+    set -l sandbox_home_worktree_base
     set -l sandbox_home_worktree_git_file
     set -l sandbox_home_git_common_dir
     set -l sandbox_home_git_common_target
@@ -103,7 +104,6 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
                 printf 'sandbox: Git metadata directory must be inside HOME: %s\n' "$sandbox_home_git_common_dir" >&2
                 return 1
             end
-            set sandbox_home_git_common_target "$sandbox_home/"(string replace -- "$sandbox_home_real/" '' "$sandbox_home_git_common_dir")
 
             set sandbox_home_worktree_parent (command mktemp -d "$HOME/.cache/sandbox-worktree.XXXXXX")
             if test $status -ne 0
@@ -114,9 +114,17 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
             # Keep stable absolute paths while Git uses the temporary worktree.
             set sandbox_home_worktree_target "$sandbox_home"
             set sandbox_home_worktree_branch "sandbox/"(command basename -- "$sandbox_home_worktree_parent")
+            set sandbox_home_git_common_target "/tmp/sandbox-git/"(command basename -- "$sandbox_home_worktree_parent")
+            set sandbox_home_worktree_base (command git -C "$sandbox_home_real" rev-parse HEAD 2>/dev/null)
+            if test $status -ne 0
+                command rmdir "$sandbox_home_worktree_parent"
+                printf 'sandbox: could not determine the temporary worktree base commit\n' >&2
+                return 1
+            end
             command git -C "$sandbox_home_real" worktree add -b "$sandbox_home_worktree_branch" "$sandbox_home_worktree_source" HEAD >/dev/null
             if test $status -ne 0
                 command rmdir "$sandbox_home_worktree_parent"
+                command git -C "$sandbox_home_real" branch -d -- "$sandbox_home_worktree_branch" >/dev/null 2>&1
                 printf 'sandbox: could not create worktree branch %s\n' "$sandbox_home_worktree_branch" >&2
                 return 1
             end
@@ -124,6 +132,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
             if test $status -ne 0
                 command git -C "$sandbox_home_real" worktree remove --force "$sandbox_home_worktree_source" >/dev/null
                 command rmdir "$sandbox_home_worktree_parent"
+                command git -C "$sandbox_home_real" branch -d -- "$sandbox_home_worktree_branch" >/dev/null 2>&1
                 printf 'sandbox: could not locate temporary worktree metadata\n' >&2
                 return 1
             end
@@ -134,6 +143,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
             if test $status -ne 0; or not string match -q -- "$sandbox_home_git_common_dir/"'*' "$sandbox_home_worktree_git_dir"
                 command git -C "$sandbox_home_real" worktree remove --force "$sandbox_home_worktree_source" >/dev/null
                 command rmdir "$sandbox_home_worktree_parent"
+                command git -C "$sandbox_home_real" branch -d -- "$sandbox_home_worktree_branch" >/dev/null 2>&1
                 printf 'sandbox: temporary worktree metadata is outside the Git metadata directory\n' >&2
                 return 1
             end
@@ -141,6 +151,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
             if test $status -ne 0
                 command git -C "$sandbox_home_real" worktree remove --force "$sandbox_home_worktree_source" >/dev/null
                 command rmdir "$sandbox_home_worktree_parent"
+                command git -C "$sandbox_home_real" branch -d -- "$sandbox_home_worktree_branch" >/dev/null 2>&1
                 printf 'sandbox: could not create temporary Git metadata file\n' >&2
                 return 1
             end
@@ -174,6 +185,8 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
     if test "$sandbox_home_worktree_active" = true
         set -l sandbox_home_worktree_parent_target (path dirname -- "$sandbox_home_worktree_target")
         set --append sandbox_mounts --dir "$sandbox_home_worktree_parent_target"
+        set --append sandbox_mounts --dir (path dirname -- "$sandbox_home_git_common_target")
+        set --append sandbox_mounts --dir "$sandbox_home_git_common_target"
         set --append sandbox_mounts --bind "$sandbox_home_git_common_dir" "$sandbox_home_git_common_target"
 
         if test -f "$sandbox_home_worktree_source/.gitconfig"
@@ -433,10 +446,23 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         command unlink "$sandbox_home_worktree_git_file"
         if test $sandbox_worktree_cleanup_status -eq 0
             command rmdir "$sandbox_home_worktree_parent"
-            if test $status -ne 0
+            set -l sandbox_worktree_directory_cleanup_status $status
+            if test $sandbox_worktree_directory_cleanup_status -ne 0
                 printf 'sandbox: could not remove temporary worktree directory: %s\n' "$sandbox_home_worktree_parent" >&2
+                printf 'sandbox: retained branch %s\n' "$sandbox_home_worktree_branch" >&2
+            else
+                set -l sandbox_worktree_branch_tip (command git -C "$sandbox_home_real" rev-parse --verify "$sandbox_home_worktree_branch" 2>/dev/null)
+                if test $status -eq 0; and test "$sandbox_worktree_branch_tip" = "$sandbox_home_worktree_base"
+                    command git -C "$sandbox_home_real" branch -d -- "$sandbox_home_worktree_branch" >/dev/null 2>&1
+                    if test $status -eq 0
+                        printf 'sandbox: removed empty branch %s\n' "$sandbox_home_worktree_branch" >&2
+                    else
+                        printf 'sandbox: could not remove empty branch %s\n' "$sandbox_home_worktree_branch" >&2
+                    end
+                else
+                    printf 'sandbox: retained branch %s\n' "$sandbox_home_worktree_branch" >&2
+                end
             end
-            printf 'sandbox: retained branch %s\n' "$sandbox_home_worktree_branch" >&2
         else
             printf 'sandbox: could not remove temporary worktree: %s\n' "$sandbox_home_worktree_source" >&2
             if test $sandbox_status -eq 0
