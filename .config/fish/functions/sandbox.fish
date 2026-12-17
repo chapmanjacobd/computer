@@ -9,6 +9,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
     end
 
     set -l sandbox_home /home/xk
+    set -l sandbox_path_dirs "$sandbox_home/bin" "$sandbox_home/.local/bin" /usr/local/bin /usr/bin /bin
     set -l sandbox_mounts
     set -l sandbox_env
     set -l sandbox_shell /bin/sh
@@ -146,6 +147,35 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
                     set --append sandbox_exposed_binaries "$browse_real"
                 end
             end
+        end
+    end
+
+    # Always expose gitleaks so git hooks work inside the sandbox even when the
+    # sandboxed command is not gitleaks itself.
+    set -l gitleaks_lookup (command -v -- gitleaks 2>/dev/null)
+    set -l gitleaks_path
+    if test $status -eq 0; and test -n "$gitleaks_lookup"
+        set gitleaks_path (command realpath -e -s -- "$gitleaks_lookup" 2>/dev/null)
+        if test $status -ne 0
+            set gitleaks_path
+        end
+    end
+    if test -z "$gitleaks_path"; and test -x "$home_real/.local/bin/gitleaks"
+        set gitleaks_path "$home_real/.local/bin/gitleaks"
+    end
+    if test -n "$gitleaks_path"
+        set --append sandbox_exposed_binaries "$gitleaks_path"
+        set -l gitleaks_real (command realpath -e -- "$gitleaks_path" 2>/dev/null)
+        if test $status -eq 0; and test "$gitleaks_real" != "$gitleaks_path"
+            set --append sandbox_exposed_binaries "$gitleaks_real"
+        end
+        set -l gitleaks_target "$gitleaks_path"
+        if string match -q -- "$home_real/"'*' "$gitleaks_path"
+            set gitleaks_target "$sandbox_home/"(string replace -- "$home_real/" '' "$gitleaks_path")
+        end
+        set -l gitleaks_dir (command dirname -- "$gitleaks_target")
+        if not contains -- "$gitleaks_dir" $sandbox_path_dirs
+            set --append sandbox_path_dirs "$gitleaks_dir"
         end
     end
 
@@ -322,6 +352,12 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
     set --append sandbox_mounts --bind "$home_real/j" "$sandbox_home/j"
     set --append sandbox_host_dir_targets "$sandbox_home/j"
 
+    # Always expose host ~/.local/bin read-only, after ignored-path masking.
+    if test -d "$home_real/.local/bin"
+        set --append sandbox_mounts --ro-bind "$home_real/.local/bin" "$sandbox_home/.local/bin"
+        set --append sandbox_host_dir_targets "$sandbox_home/.local/bin"
+    end
+
     # When HOME is not backed by a repository worktree, expose the host home
     # pieces needed to run host tools while keeping the rest disposable.
     if test "$sandbox_home_worktree_active" = false; and not contains -- "$home_real" $sandbox_repo_sources
@@ -332,10 +368,6 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         if test -d "$home_real/bin"
             set --append sandbox_mounts --bind "$home_real/bin" "$sandbox_home/bin"
             set --append sandbox_host_dir_targets "$sandbox_home/bin"
-        end
-        if test -d "$home_real/.local/bin"
-            set --append sandbox_mounts --bind "$home_real/.local/bin" "$sandbox_home/.local/bin"
-            set --append sandbox_host_dir_targets "$sandbox_home/.local/bin"
         end
         if test -d "$home_real/.local/share/cargo"
             set --append sandbox_mounts --bind "$home_real/.local/share/cargo" "$sandbox_home/.local/share/cargo"
@@ -570,7 +602,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         --setenv LD_PRELOAD "" \
         --setenv SHELL "$sandbox_shell" \
         --setenv TERM "$sandbox_term" \
-        --setenv PATH "$sandbox_home/bin:$sandbox_home/.local/bin:/usr/local/bin:/usr/bin:/bin" \
+        --setenv PATH (string join : -- $sandbox_path_dirs) \
         $sandbox_env \
         $sandbox_mounts \
         --chdir "$sandbox_workdir_target" \
