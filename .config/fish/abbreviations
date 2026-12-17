@@ -1466,3 +1466,4 @@ abbr -a -- restic.restore sudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\
 abbr -a -- coco sandbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --continue
 abbr -a -- co sandbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
 abbr -a -- g sandbox opencode
+abbr -a -- incremental 'sandbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --interactive=(line 3 ~/j/programming/prompts/README.md)'
