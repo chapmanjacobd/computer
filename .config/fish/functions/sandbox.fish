@@ -317,6 +317,11 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         set sandbox_repo_index (math $sandbox_repo_index + 1)
     end
 
+    # Keep host ~/j available; it is intentionally outside the temporary worktree.
+    set --append sandbox_mounts --dir "$sandbox_home/j"
+    set --append sandbox_mounts --bind "$home_real/j" "$sandbox_home/j"
+    set --append sandbox_host_dir_targets "$sandbox_home/j"
+
     # When HOME is not backed by a repository worktree, expose the host home
     # pieces needed to run host tools while keeping the rest disposable.
     if test "$sandbox_home_worktree_active" = false; and not contains -- "$home_real" $sandbox_repo_sources
@@ -343,10 +348,6 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         if test -d "$home_real/.github"
             set --append sandbox_mounts --bind "$home_real/.github" "$sandbox_home/.github"
             set --append sandbox_host_dir_targets "$sandbox_home/.github"
-        end
-        if test -d "$home_real/j"
-            set --append sandbox_mounts --bind "$home_real/j" "$sandbox_home/j"
-            set --append sandbox_host_dir_targets "$sandbox_home/j"
         end
     end
 
