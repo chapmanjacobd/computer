@@ -329,15 +329,15 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
             set --append sandbox_host_dir_targets "$sandbox_home/bin"
         end
         if test -d "$home_real/.local/bin"
-            set --append sandbox_mounts --ro-bind "$home_real/.local/bin" "$sandbox_home/.local/bin"
+            set --append sandbox_mounts --bind "$home_real/.local/bin" "$sandbox_home/.local/bin"
             set --append sandbox_host_dir_targets "$sandbox_home/.local/bin"
         end
         if test -d "$home_real/.local/share/cargo"
-            set --append sandbox_mounts --ro-bind "$home_real/.local/share/cargo" "$sandbox_home/.local/share/cargo"
+            set --append sandbox_mounts --bind "$home_real/.local/share/cargo" "$sandbox_home/.local/share/cargo"
             set --append sandbox_host_dir_targets "$sandbox_home/.local/share/cargo"
         end
         if test -d "$home_real/.local/share/uv"
-            set --append sandbox_mounts --ro-bind "$home_real/.local/share/uv" "$sandbox_home/.local/share/uv"
+            set --append sandbox_mounts --bind "$home_real/.local/share/uv" "$sandbox_home/.local/share/uv"
             set --append sandbox_host_dir_targets "$sandbox_home/.local/share/uv"
         end
         if test -d "$home_real/.github"
@@ -345,7 +345,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
             set --append sandbox_host_dir_targets "$sandbox_home/.github"
         end
         if test -d "$home_real/j"
-            set --append sandbox_mounts --ro-bind "$home_real/j" "$sandbox_home/j"
+            set --append sandbox_mounts --bind "$home_real/j" "$sandbox_home/j"
             set --append sandbox_host_dir_targets "$sandbox_home/j"
         end
     end
