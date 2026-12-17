@@ -506,7 +506,7 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
                         printf 'sandbox: could not remove empty branch %s\n' "$sandbox_home_worktree_branch" >&2
                     end
                 else
-                    printf 'sandbox: retained branch %s\n' "$sandbox_home_worktree_branch" >&2
+                    git merge-or-rebase "$sandbox_home_worktree_branch"
                 end
             end
         else
