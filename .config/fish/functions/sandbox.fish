@@ -201,11 +201,6 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
                 "$sandbox_home_worktree_source/.config/git/config" \
                 "$sandbox_home/.config/git/config"
         end
-        if test -n "$sandbox_command_path"; and string match -q -- "$sandbox_home_real/"'*' "$sandbox_command_path"
-            set -l sandbox_command_target "$sandbox_home/"(string replace -- "$sandbox_home_real/" '' "$sandbox_command_path")
-            set --append sandbox_mounts --dir (path dirname -- "$sandbox_command_target")
-            set --append sandbox_mounts --ro-bind "$sandbox_command_path" "$sandbox_command_target"
-        end
     end
 
     # Keep nested worktrees writable while masking their ignored paths.
@@ -258,6 +253,36 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         end
     end
 
+    if test -n "$sandbox_command"
+        set -l sandbox_state_apps $sandbox_command
+        if test "$sandbox_command" = opencode
+            # OpenCode's browse MCP server shares relay state with the host browser.
+            set --append sandbox_state_apps browse
+        end
+        for sandbox_app in $sandbox_state_apps
+            for sandbox_xdg_dir in .local/share .local/state .cache
+                if test -d "$HOME/$sandbox_xdg_dir/$sandbox_app"
+                    set --append sandbox_mounts \
+                        --bind "$HOME/$sandbox_xdg_dir/$sandbox_app" \
+                        "$sandbox_home/$sandbox_xdg_dir/$sandbox_app"
+                end
+            end
+        end
+    end
+    if test "$sandbox_command" = copilot; and test -d "$HOME/.config/copilot"
+        set --append sandbox_mounts --dir "$sandbox_home/.config"
+        set --append sandbox_mounts --bind \
+            "$HOME/.config/copilot" \
+            "$sandbox_home/.config/copilot"
+    end
+
+    if test -n "$sandbox_command_path"; and string match -q -- "$sandbox_home_real/"'*' "$sandbox_command_path"
+        # Add this after repository mounts so the worktree cannot hide it.
+        set -l sandbox_command_target "$sandbox_home/"(string replace -- "$sandbox_home_real/" '' "$sandbox_command_path")
+        set --append sandbox_mounts --dir (path dirname -- "$sandbox_command_target")
+        set --append sandbox_mounts --ro-bind "$sandbox_command_path" "$sandbox_command_target"
+    end
+
     if test "$sandbox_home_worktree_active" = true
         set --append sandbox_mounts --bind \
             "$sandbox_home_worktree_git_file" \
@@ -285,23 +310,6 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
         end
         if test -d "$HOME/j"
             set --append sandbox_mounts --ro-bind "$HOME/j" "$sandbox_home/j"
-        end
-    end
-
-    if test -n "$sandbox_command"
-        set -l sandbox_state_apps $sandbox_command
-        if test "$sandbox_command" = opencode
-            # OpenCode's browse MCP server shares relay state with the host browser.
-            set --append sandbox_state_apps browse
-        end
-        for sandbox_app in $sandbox_state_apps
-            for sandbox_xdg_dir in .local/share .local/state .cache
-                if test -d "$HOME/$sandbox_xdg_dir/$sandbox_app"
-                    set --append sandbox_mounts \
-                        --bind "$HOME/$sandbox_xdg_dir/$sandbox_app" \
-                        "$sandbox_home/$sandbox_xdg_dir/$sandbox_app"
-                end
-            end
         end
     end
 
@@ -397,6 +405,14 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
             set --append sandbox_env --setenv GIT_CONFIG_GLOBAL "$sandbox_home_worktree_target/.config/git/config"
         else if test -f "$sandbox_home_worktree_source/.gitconfig"
             set --append sandbox_env --setenv GIT_CONFIG_GLOBAL "$sandbox_home_worktree_target/.gitconfig"
+        end
+    end
+    if test "$sandbox_command" = copilot
+        if not set -q COPILOT_GITHUB_TOKEN[1]; and not set -q GH_TOKEN[1]; and not set -q GITHUB_TOKEN[1]
+            set -l sandbox_copilot_token (command gh auth token 2>/dev/null)
+            if test $status -eq 0; and test -n "$sandbox_copilot_token"
+                set --append sandbox_env --setenv COPILOT_GITHUB_TOKEN "$sandbox_copilot_token"
+            end
         end
     end
 
