@@ -78,6 +78,37 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
     set -l sandbox_repo_targets
     set -l sandbox_repo_roots
     set -l sandbox_home_real (command realpath -e -- "$HOME")
+    set -l sandbox_xdg_config_home "$HOME/.config"
+    set -l sandbox_xdg_data_home "$HOME/.local/share"
+    set -l sandbox_xdg_state_home "$HOME/.local/state"
+    set -l sandbox_xdg_cache_home "$HOME/.cache"
+    if set -q XDG_CONFIG_HOME[1]; and string match -q -- '/*' "$XDG_CONFIG_HOME[1]"
+        set sandbox_xdg_config_home "$XDG_CONFIG_HOME[1]"
+    end
+    if set -q XDG_DATA_HOME[1]; and string match -q -- '/*' "$XDG_DATA_HOME[1]"
+        set sandbox_xdg_data_home "$XDG_DATA_HOME[1]"
+    end
+    if set -q XDG_STATE_HOME[1]; and string match -q -- '/*' "$XDG_STATE_HOME[1]"
+        set sandbox_xdg_state_home "$XDG_STATE_HOME[1]"
+    end
+    if set -q XDG_CACHE_HOME[1]; and string match -q -- '/*' "$XDG_CACHE_HOME[1]"
+        set sandbox_xdg_cache_home "$XDG_CACHE_HOME[1]"
+    end
+    set -l sandbox_xdg_host_dirs \
+        "$sandbox_xdg_config_home" \
+        "$sandbox_xdg_data_home" \
+        "$sandbox_xdg_state_home" \
+        "$sandbox_xdg_cache_home"
+    set -l sandbox_xdg_target_dirs
+    for sandbox_xdg_host_dir in $sandbox_xdg_host_dirs
+        set -l sandbox_xdg_target_dir "$sandbox_xdg_host_dir"
+        if test "$sandbox_xdg_host_dir" = "$sandbox_home_real"
+            set sandbox_xdg_target_dir "$sandbox_home"
+        else if string match -q -- "$sandbox_home_real/"'*' "$sandbox_xdg_host_dir"
+            set sandbox_xdg_target_dir "$sandbox_home/"(string replace -- "$sandbox_home_real/" '' "$sandbox_xdg_host_dir")
+        end
+        set --append sandbox_xdg_target_dirs "$sandbox_xdg_target_dir"
+    end
     set -l sandbox_home_worktree_active false
     set -l sandbox_home_worktree_source
     set -l sandbox_home_worktree_target
@@ -259,21 +290,20 @@ function sandbox --description 'Run a command with network, writable CWD, and a 
             # OpenCode's browse MCP server shares relay state with the host browser.
             set --append sandbox_state_apps browse
         end
-        for sandbox_app in $sandbox_state_apps
-            for sandbox_xdg_dir in .local/share .local/state .cache
-                if test -d "$HOME/$sandbox_xdg_dir/$sandbox_app"
+        set -l sandbox_xdg_index 1
+        while test $sandbox_xdg_index -le (count $sandbox_xdg_host_dirs)
+            for sandbox_app in $sandbox_state_apps
+                set -l sandbox_xdg_source "$sandbox_xdg_host_dirs[$sandbox_xdg_index]/$sandbox_app"
+                if test -d "$sandbox_xdg_source"
+                    set -l sandbox_xdg_target "$sandbox_xdg_target_dirs[$sandbox_xdg_index]/$sandbox_app"
+                    set --append sandbox_mounts --dir (path dirname -- "$sandbox_xdg_target")
                     set --append sandbox_mounts \
-                        --bind "$HOME/$sandbox_xdg_dir/$sandbox_app" \
-                        "$sandbox_home/$sandbox_xdg_dir/$sandbox_app"
+                        --bind "$sandbox_xdg_source" \
+                        "$sandbox_xdg_target"
                 end
             end
+            set sandbox_xdg_index (math $sandbox_xdg_index + 1)
         end
-    end
-    if test "$sandbox_command" = copilot; and test -d "$HOME/.config/copilot"
-        set --append sandbox_mounts --dir "$sandbox_home/.config"
-        set --append sandbox_mounts --bind \
-            "$HOME/.config/copilot" \
-            "$sandbox_home/.config/copilot"
     end
 
     if test -n "$sandbox_command_path"; and string match -q -- "$sandbox_home_real/"'*' "$sandbox_command_path"
