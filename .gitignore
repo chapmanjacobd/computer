@@ -394,3 +394,4 @@
 /.config/copilot/sidebar-sessions-state
 /.config/copilot/logs
 /.config/copilot
+/.config/netlify
