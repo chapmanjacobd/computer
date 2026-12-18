@@ -22,6 +22,17 @@ function mudbox --description 'Run a command with sensitive files hidden'
         return 1
     end
 
+    set -l mudbox_env
+    set -l mudbox_command (command basename -- "$argv[1]")
+    if test "$mudbox_command" = copilot; or test "$mudbox_command" = opencode
+        if not set -q COPILOT_GITHUB_TOKEN[1]; and not set -q GH_TOKEN[1]; and not set -q GITHUB_TOKEN[1]
+            set -l mudbox_copilot_token (command gh auth token 2>/dev/null)
+            if test $status -eq 0; and test -n "$mudbox_copilot_token"
+                set --append mudbox_env --setenv COPILOT_GITHUB_TOKEN "$mudbox_copilot_token"
+            end
+        end
+    end
+
     # Keep this list explicit so new credentials can be added without
     # accidentally hiding unrelated configuration.
     set -l mudbox_blocked_files \
@@ -87,6 +98,8 @@ function mudbox --description 'Run a command with sensitive files hidden'
         --proc /proc \
         --die-with-parent \
         $mudbox_mounts \
+        --dev /dev \
+        $mudbox_env \
         --chdir "$mudbox_workdir" \
         -- $argv
 end
