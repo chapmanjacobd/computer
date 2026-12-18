@@ -72,7 +72,13 @@ function mudbox --description 'Run a command with sensitive files hidden'
     end
     for mudbox_path in $mudbox_blocked_files
         if test -e "$mudbox_path"
-            set --append mudbox_mounts --ro-bind /dev/null "$mudbox_path"
+            # Bubblewrap cannot mount over symlink destinations.
+            set -l mudbox_target (command realpath -e -- "$mudbox_path")
+            if test $status -ne 0
+                printf 'mudbox: could not resolve blocked path: %s\n' "$mudbox_path" >&2
+                return 1
+            end
+            set --append mudbox_mounts --ro-bind /dev/null "$mudbox_target"
         end
     end
 
