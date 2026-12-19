@@ -1,13 +1,17 @@
 function mudbox --description 'Run a command with sensitive files hidden and SSH access'
-    # Do not let a host preload access files before bwrap creates the namespace.
+    # Do not let a host preload access files before unshare creates the namespace.
     set -lx LD_PRELOAD
 
     if test (count $argv) -eq 0
         printf 'mudbox: command required\n' >&2
         return 2
     end
-    if not command -q bwrap
-        printf 'mudbox: bwrap is required\n' >&2
+    if not command -q unshare
+        printf 'mudbox: unshare is required\n' >&2
+        return 1
+    end
+    if not command -q setpriv
+        printf 'mudbox: setpriv is required\n' >&2
         return 1
     end
 
@@ -22,16 +26,19 @@ function mudbox --description 'Run a command with sensitive files hidden and SSH
         return 1
     end
 
-    set -l mudbox_env
     set -l mudbox_command (command basename -- "$argv[1]")
     if test "$mudbox_command" = copilot; or test "$mudbox_command" = opencode
         if not set -q COPILOT_GITHUB_TOKEN[1]; and not set -q GH_TOKEN[1]; and not set -q GITHUB_TOKEN[1]
             set -l mudbox_copilot_token (command gh auth token 2>/dev/null)
             if test $status -eq 0; and test -n "$mudbox_copilot_token"
-                set --append mudbox_env --setenv COPILOT_GITHUB_TOKEN "$mudbox_copilot_token"
+                set -lx COPILOT_GITHUB_TOKEN "$mudbox_copilot_token"
             end
         end
     end
+
+    # The sandbox has its own PID namespace, so systemd cannot manage the
+    # container cgroups. Use cgroupfs for podman inside the sandbox.
+    set -lx CONTAINERS_CONF_OVERRIDE "$mudbox_home/.config/fish/mudbox-containers.conf"
 
     # Keep this list explicit so new credentials can be added without
     # accidentally hiding unrelated configuration.
@@ -62,32 +69,58 @@ function mudbox --description 'Run a command with sensitive files hidden and SSH
         end
     end
 
-    # Bind the host root so this remains a blocklist rather than an allowlist.
-    # A separate PID namespace prevents reaching the host filesystem through
-    # another process's /proc/<pid>/root.
-    set -l mudbox_mounts --bind / /
-    for mudbox_path in $mudbox_blocked_dirs
-        set --append mudbox_mounts --tmpfs "$mudbox_path"
-    end
+    set -l mudbox_blocked_file_targets
     for mudbox_path in $mudbox_blocked_files
         if test -e "$mudbox_path"
-            # Bubblewrap cannot mount over symlink destinations.
+            # Resolve symlinks so the mount masks the real destination.
             set -l mudbox_target (command realpath -e -- "$mudbox_path")
             if test $status -ne 0
                 printf 'mudbox: could not resolve blocked path: %s\n' "$mudbox_path" >&2
                 return 1
             end
-            set --append mudbox_mounts --ro-bind /dev/null "$mudbox_target"
+            set --append mudbox_blocked_file_targets "$mudbox_target"
         end
     end
 
-    command env -u LD_PRELOAD bwrap \
-        --unshare-user --unshare-pid \
-        --proc /proc \
-        --die-with-parent \
-        $mudbox_mounts \
-        --dev /dev \
-        $mudbox_env \
-        --chdir "$mudbox_workdir" \
-        -- $argv
+    # Map the subordinate IDs as well as the current user so rootless podman
+    # can create nested containers. Keep only the capability needed to map
+    # those IDs, so the command cannot unmount the blocked paths.
+    set -l mudbox_setup '
+set -eu
+mudbox_ndirs=$1
+mudbox_nfiles=$2
+shift 2
+mudbox_i=0
+while [ "$mudbox_i" -lt "$mudbox_ndirs" ]; do
+    mount -t tmpfs tmpfs "$1"
+    shift
+    mudbox_i=$((mudbox_i + 1))
+done
+mudbox_i=0
+while [ "$mudbox_i" -lt "$mudbox_nfiles" ]; do
+    mount --bind /dev/null "$1"
+    shift
+    mudbox_i=$((mudbox_i + 1))
+done
+exec setpriv \
+    --bounding-set=-all,+setuid,+setgid \
+    --inh-caps=-all,+setuid,+setgid \
+    --ambient-caps=-all,+setuid,+setgid \
+    --no-new-privs \
+    -- "$@"
+'
+
+    # A separate PID namespace prevents reaching the host filesystem through
+    # another process's /proc/<pid>/root.
+    command env -u LD_PRELOAD unshare \
+        --user --map-current-user --map-subids --keep-caps \
+        --mount --propagation private \
+        --pid --fork --mount-proc=/proc \
+        --kill-child=SIGKILL \
+        -- /bin/sh -c "$mudbox_setup" mudbox \
+        (count $mudbox_blocked_dirs) \
+        (count $mudbox_blocked_file_targets) \
+        $mudbox_blocked_dirs \
+        $mudbox_blocked_file_targets \
+        $argv
 end
