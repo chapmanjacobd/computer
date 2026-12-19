@@ -67,6 +67,7 @@ function mudbox --description 'Run a command with sensitive files hidden'
 
     set -l mudbox_blocked_dirs
     for mudbox_path in \
+        "$mudbox_home/.ssh/control" \
         "$mudbox_home/.gnupg" \
         "$mudbox_home/.password-store"
         if test -d "$mudbox_path"
