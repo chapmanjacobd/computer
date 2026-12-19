@@ -1,5 +1,5 @@
 {
-  "showReasoning": false,
+  "showReasoning": true,
   "scrollbar": false,
   "tabs": {
     "enabled": false
