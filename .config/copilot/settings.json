@@ -18,6 +18,7 @@
   "theme": "default",
   "model": "gpt-5.6-luna",
   "effortLevel": "xhigh",
+  "memory": false,
   "subagents": {
     "agents": {
       "code-review": {
