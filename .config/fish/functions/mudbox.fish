@@ -1,4 +1,4 @@
-function mudbox --description 'Run a command with sensitive files hidden'
+function mudbox --description 'Run a command with sensitive files hidden and SSH access'
     # Do not let a host preload access files before bwrap creates the namespace.
     set -lx LD_PRELOAD
 
@@ -53,21 +53,8 @@ function mudbox --description 'Run a command with sensitive files hidden'
         "$mudbox_home/.config/containers/auth.json" \
         "$mudbox_home/.kube/config"
 
-    for mudbox_path in \
-        "$mudbox_home/.ssh"/id_* \
-        "$mudbox_home/.ssh"/*_key* \
-        "$mudbox_home/.ssh"/known_hosts* \
-        "$mudbox_home/.ssh"/authorized_keys* \
-        "$mudbox_home/.ssh"/*.pem \
-        "$mudbox_home/.ssh"/*.key
-        if test -e "$mudbox_path"
-            set --append mudbox_blocked_files "$mudbox_path"
-        end
-    end
-
     set -l mudbox_blocked_dirs
     for mudbox_path in \
-        "$mudbox_home/.ssh/control" \
         "$mudbox_home/.gnupg" \
         "$mudbox_home/.password-store"
         if test -d "$mudbox_path"
@@ -94,7 +81,7 @@ function mudbox --description 'Run a command with sensitive files hidden'
         end
     end
 
-    command env -u LD_PRELOAD -u SSH_AUTH_SOCK bwrap \
+    command env -u LD_PRELOAD bwrap \
         --unshare-user --unshare-pid \
         --proc /proc \
         --die-with-parent \
