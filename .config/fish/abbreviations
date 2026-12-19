@@ -1463,7 +1463,7 @@ abbr -a -- xcaliber.sh xcaliber
 abbr -a -- yt.channel.playlist.pl yt.channel.playlist
 abbr -a -- restic.restore sudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\ set\ +a\;\ restic\ snapshots\'\nsudo\ sh\ -c\ \'set\ -a\;\ .\ /etc/restic/pakon.env\;\ set\ +a\;\ restic\ restore\ latest\ --target\ /tmp/restore\ --include\ /etc\'
 abbr -a -- coco mudbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --continue
-abbr -a -- co mudbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
 abbr -a -- g mudbox opencode
 abbr -a -- incremental 'mudbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --interactive=(line 3 ~/j/programming/prompts/README.md)'
 abbr -a -- sdu sudo dnf update --refresh
+abbr -a -- co mudbox copilot --max-ai-credits=400 --allow-all --model claude-haiku-5.5 --effort low
