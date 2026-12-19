@@ -330,6 +330,14 @@ url-prefix("file://") {
         color: var(--userstyle-text-label) !important;
     }
 
+    /* Amazon promotion badges are inline-styled labels that toggle a promo
+     * checkbox. Keep the author chip background and text color so "Save 50%"
+     * still reads as an interactive badge instead of plain text. */
+    [data-feature-name="promoPriceBlockMessage"] label {
+        color: var(--aok-sfs-color-retail-promotion-fg, #0f1111) !important;
+        background-color: var(--aok-sfs-color-retail-promotion-bg, #7fda69) !important;
+    }
+
     acronym,
     abbr {
         border-bottom: 1px dotted !important;

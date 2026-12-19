@@ -179,3 +179,8 @@ colors.
   over each card. The Google aria-label surface rule excludes `role="img"` and
   `role="button"`; painting the button overlay opaque covers the card image,
   title, price, and rating in its non-hovered state.
+- Amazon promotion badges (`[data-feature-name="promoPriceBlockMessage"] label`,
+  such as "Save 50%") are inline-styled labels that toggle a promo checkbox.
+  The global transparent reset flattened the green badge into plain text; the
+  rule restores the author chip background and foreground colors from the
+  `--aok-sfs-color-retail-promotion-*` tokens so it still reads as clickable.
