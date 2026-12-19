@@ -90,6 +90,51 @@ set -eu
 mudbox_ndirs=$1
 mudbox_nfiles=$2
 shift 2
+
+# Host root is unmapped in this user namespace, so root-owned SSH config
+# files appear to belong to nobody. Give SSH a namespace-owned copy instead.
+mudbox_ssh_stage=
+mudbox_cleanup() {
+    if [ -n "$mudbox_ssh_stage" ]; then
+        umount /etc/ssh/ssh_config 2>/dev/null || :
+        umount /etc/ssh/ssh_config.d 2>/dev/null || :
+        rm -rf -- "$mudbox_ssh_stage"
+    fi
+}
+trap mudbox_cleanup EXIT
+
+if [ -f /etc/ssh/ssh_config ] && [ -d /etc/ssh/ssh_config.d ]; then
+    mudbox_ssh_stage=$(mktemp -d "${TMPDIR:-/tmp}/mudbox-ssh.XXXXXX")
+    mkdir "$mudbox_ssh_stage/ssh_config.d"
+    cp /etc/ssh/ssh_config "$mudbox_ssh_stage/ssh_config"
+    for mudbox_ssh_fragment in /etc/ssh/ssh_config.d/*.conf; do
+        if [ -f "$mudbox_ssh_fragment" ]; then
+            mudbox_ssh_name=${mudbox_ssh_fragment##*/}
+            cp "$mudbox_ssh_fragment" "$mudbox_ssh_stage/ssh_config.d/$mudbox_ssh_name"
+        fi
+    done
+    if [ -f /etc/crypto-policies/back-ends/openssh.config ]; then
+        cp /etc/crypto-policies/back-ends/openssh.config "$mudbox_ssh_stage/openssh.config"
+        for mudbox_ssh_fragment in "$mudbox_ssh_stage"/ssh_config.d/*.conf; do
+            if [ -f "$mudbox_ssh_fragment" ]; then
+                sed -i "s|Include /etc/crypto-policies/back-ends/openssh.config|Include $mudbox_ssh_stage/openssh.config|" "$mudbox_ssh_fragment"
+            fi
+        done
+    fi
+    chmod 755 "$mudbox_ssh_stage" "$mudbox_ssh_stage/ssh_config.d"
+    chmod 644 "$mudbox_ssh_stage/ssh_config"
+    if [ -f "$mudbox_ssh_stage/openssh.config" ]; then
+        chmod 644 "$mudbox_ssh_stage/openssh.config"
+    fi
+    for mudbox_ssh_fragment in "$mudbox_ssh_stage"/ssh_config.d/*.conf; do
+        if [ -f "$mudbox_ssh_fragment" ]; then
+            chmod 644 "$mudbox_ssh_fragment"
+        fi
+    done
+    mount --bind "$mudbox_ssh_stage/ssh_config" /etc/ssh/ssh_config
+    mount --bind "$mudbox_ssh_stage/ssh_config.d" /etc/ssh/ssh_config.d
+fi
+
 mudbox_i=0
 while [ "$mudbox_i" -lt "$mudbox_ndirs" ]; do
     mount -t tmpfs tmpfs "$1"
