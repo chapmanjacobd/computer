@@ -26,16 +26,6 @@ function mudbox --description 'Run a command with sensitive files hidden and SSH
         return 1
     end
 
-    set -l mudbox_command (command basename -- "$argv[1]")
-    if test "$mudbox_command" = copilot; or test "$mudbox_command" = opencode
-        if not set -q COPILOT_GITHUB_TOKEN[1]; and not set -q GH_TOKEN[1]; and not set -q GITHUB_TOKEN[1]
-            set -l mudbox_copilot_token (command gh auth token 2>/dev/null)
-            if test $status -eq 0; and test -n "$mudbox_copilot_token"
-                set -lx COPILOT_GITHUB_TOKEN "$mudbox_copilot_token"
-            end
-        end
-    end
-
     # The sandbox has its own PID namespace, so systemd cannot manage the
     # container cgroups. Use cgroupfs for podman inside the sandbox.
     set -lx CONTAINERS_CONF_OVERRIDE "$mudbox_home/.config/fish/mudbox-containers.conf"
@@ -52,7 +42,6 @@ function mudbox --description 'Run a command with sensitive files hidden and SSH
         "$mudbox_home/.config/pip/pip.conf" \
         "$mudbox_home/.docker/config.json" \
         "$mudbox_home/.aws/credentials" \
-        "$mudbox_home/.config/gh/hosts.yml" \
         "$mudbox_home/.config/gcloud/application_default_credentials.json" \
         "$mudbox_home/.config/pypoetry/auth.toml" \
         "$mudbox_home/.config/rclone/rclone.conf" \
@@ -157,6 +146,7 @@ exec setpriv \
 
     # A separate PID namespace prevents reaching the host filesystem through
     # another process's /proc/<pid>/root.
+    # All other exported environment variables are inherited by the command.
     command env -u LD_PRELOAD unshare \
         --user --map-current-user --map-subids --keep-caps \
         --mount --propagation private \
