@@ -249,6 +249,7 @@ scrot
 sed
 sg3_utils
 sgdisk
+shellcheck
 siege
 skrooge
 smartmontools
