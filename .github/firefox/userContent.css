@@ -44,9 +44,11 @@
 
 /* Google search layouts use aria-label containers. Change only the background
  * color: the background shorthand would erase icons and image sprites carried
- * by elements that also have role="img". */
+ * by elements that also have role="img". Skip buttons because product cards
+ * place a full-card click overlay with role="button" and aria-label above the
+ * content; painting it opaque hides the non-hovered card. */
 @-moz-document url-prefix("https://www.google.com/search") {
-    div[aria-label]:not([role="img"]) {
+    div[aria-label]:not([role="img"]):not([role="button"]) {
         color: var(--userstyle-text) !important;
         background-color: var(--userstyle-bg-surface) !important;
     }

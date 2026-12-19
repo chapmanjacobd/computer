@@ -174,3 +174,8 @@ colors.
 - The Google gallery photo-viewer backdrop is a canvas, not a DOM sidebar.
   Its left column cannot be painted generically without a layout-dependent
   overlay that would cover photos with different aspect ratios.
+- Google search product cards put a full-card click overlay
+  (`div[role="button"][aria-label]`, absolutely positioned above the content)
+  over each card. The Google aria-label surface rule excludes `role="img"` and
+  `role="button"`; painting the button overlay opaque covers the card image,
+  title, price, and rating in its non-hovered state.
