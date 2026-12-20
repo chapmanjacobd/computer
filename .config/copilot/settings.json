@@ -34,5 +34,6 @@
   },
   "voice": {
     "enabled": false
-  }
+  },
+  "includeCoAuthoredBy": false
 }
