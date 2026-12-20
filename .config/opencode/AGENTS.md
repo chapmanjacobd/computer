@@ -11,8 +11,8 @@
 
 ## Commits
 
-- Make a commit per related change as you go.
 - Stage and commit the files that belong to each change. Keep unrelated edits in separate commits.
+- Make a commit per related change as you go. In other words, use logical commits.
 - If another person helped review or provided ideas add them as a co-author.
 - Keep changes local. Only transmit changes to remotes when explicitly instructed to.
 - Never amend commits unless explicitly instructed. Use git commit --fixup=<hash> only for minor, mechanical corrections to recent unpushed commits; if a change reflects a new requirement or design decision, create a standard commit that explains the decision in its message.
