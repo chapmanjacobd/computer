@@ -8,6 +8,7 @@
 - When task scope is ambiguous between an incremental change and a comprehensive execution, do not guess. Ask the user to clarify the intended scope and depth before taking action.
 - Prefer actual lint fixes or refactors over adding noqa suppressions.
 - Do not call `ask_question` or other structured question tools when presenting a decision table, because structured question UIs suppress table rendering. Instead, output the decision table directly as a standard Markdown table in your response, and ask any necessary follow-up questions in plain text after the table.
+- Before creating or updating any PR title, description, or comment, display an exact preview of the final content (if updating, show a diff) and wait for explicit user confirmation before executing the API/tool call. If the user asks for edits to the previee then preview again.
 
 ## Commits
 
