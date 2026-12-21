@@ -10,9 +10,7 @@ ROOT = Path(__file__).resolve().parent
 FUNCTION = ROOT.parent / ".config" / "fish" / "functions" / "22.fish"
 
 
-def copy_setup(
-    repo, tmp_path: Path
-) -> tuple[Path, Path, dict[str, str]]:
+def copy_setup(repo, tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
     """Return a fish runner that calls ``22``, its destination, and the env."""
     destination = tmp_path.parent / f"{tmp_path.name}-dest"
     destination.mkdir()
@@ -55,9 +53,7 @@ def test_22_copies_only_commits_after_the_cursor(
     repo = git_repo
     repo.commit_file("a.txt", "one\n", "one")
     runner, destination, env = copy_setup(repo, tmp_path)
-    assert (
-        run_fish(str(runner), cwd=repo.path, env=env, input="y\n").returncode == 0
-    )
+    assert run_fish(str(runner), cwd=repo.path, env=env, input="y\n").returncode == 0
     repo.commit_file("a.txt", "two\n", "two")
 
     result = run_fish(str(runner), cwd=repo.path, env=env, input="y\n")
