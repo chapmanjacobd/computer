@@ -344,8 +344,14 @@ url-prefix("file://") {
         cursor: help !important;
     }
 
-    mark {
-        color: #fff !important;
+    /* Highlighted terms (Google wraps them in <mark>) are plain black text
+     * on the mark background, including inside links: the old white mark
+     * color lost to a:link * there, leaving blue text on the red highlight,
+     * and the span surface rule painted beige patches over it. The
+     * impossible :not() outranks the link and span rules above. */
+    mark:not(#userstyle-off-never),
+    mark:not(#userstyle-off-never) * {
+        color: var(--userstyle-text) !important;
         background-color: var(--userstyle-bg-mark) !important;
     }
 

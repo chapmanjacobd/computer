@@ -179,6 +179,12 @@ colors.
   over each card. The Google aria-label surface rule excludes `role="img"` and
   `role="button"`; painting the button overlay opaque covers the card image,
   title, price, and rating in its non-hovered state.
+- Highlighted terms (`mark`, e.g. Google's search-term highlighting) are
+  black text (`--userstyle-text`) on `--userstyle-bg-mark`, including inside
+  links and on descendant spans. The old white `mark` color lost to
+  `a:link *` inside linked results, leaving blue text on the red highlight,
+  and the span surface rule painted beige patches over the inner spans. The
+  `mark:not(#userstyle-off-never)` selector outranks both rules.
 - Amazon promotion badges (`[data-feature-name="promoPriceBlockMessage"] label`,
   such as "Save 50%") are inline-styled labels that toggle a promo checkbox.
   The global transparent reset flattened the green badge into plain text; the
