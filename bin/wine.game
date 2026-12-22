@@ -3,7 +3,10 @@
 
 Usage:
     wine.game [options] <game.exe> [game arguments...]
-    wine.game [options] --run <program.exe> <game.exe> [program arguments...]
+    wine.game list [--sort COLUMN] [PATTERN...]
+    wine.game run [options] <program.exe> <game.exe> [program arguments...]
+    wine.game rm [options] <game.exe>
+    wine.game cleanup [options]
 
 An executable path may be abbreviated to a bare executable name or a substring
 of the game title/store/path (for example "sleeper") as long as exactly one
@@ -22,34 +25,51 @@ The launcher environment is inferred from the executable path:
 
 In every case the program is started under gamemoderun (disable with
 --no-gamemode).  Extra arguments after the executable are passed to the game.
-With --run, <game.exe> only selects the game whose prefix, runner and
+With the run command, <game.exe> only selects the game whose prefix, runner and
 environment are used, and <program.exe> is started instead of the game (for
-example an update installer or an alternative game executable).  --run must
-come before <game.exe>; relative program paths are looked up in the current
-directory, the game directory and the prefix's drive_c.  The launcher's saved
-game arguments are not applied to the program.
-With --rm the matched Heroic or Lutris game is uninstalled and hidden from its
-launcher instead of being started.  The paths to remove are listed and confirmed
-first; --yes skips the prompt.
+example an update installer or an alternative game executable).  Relative
+program paths are looked up in the current directory, the game directory and
+the prefix's drive_c.  The launcher's saved game arguments are not applied to
+the program.
+With the rm command the matched Heroic or Lutris game is uninstalled and hidden
+from its launcher instead of being started.  The paths to remove are listed and
+confirmed first; --yes skips the prompt.
+With the cleanup command, Heroic and Lutris entries whose install directory is
+missing from disk are removed from their launcher's installed list and confirmed
+first.  Unlike rm, cleanup does not hide the games or delete their settings,
+prefixes, shortcuts, or other files.
 
-With no executable and no --rm/--run, the known Heroic/Lutris games are listed.
+With no executable and no subcommand, the known Heroic/Lutris games are listed.
 
-Options:
-    -l, --list [PATTERN] list known Heroic/Lutris games (optionally filtered)
-    -u, --sort COLUMN   sort the list by type, game, runner, size or executable;
-                        prefix COLUMN with - for descending (e.g. --sort=-size)
-        --run PROGRAM   run PROGRAM in the matched game's prefix instead
+Commands:
+    list [PATTERN...]   list known Heroic/Lutris games (optionally filtered)
+    run PROGRAM GAME    run PROGRAM in the matched game's prefix instead
+    rm GAME             uninstall the matched Heroic/Lutris game and hide it
+    cleanup             remove launcher entries whose games are missing on disk
+
+Options for launching and run:
     -n, --dry-run       print the environment and command instead of running
     -q, --quiet         do not print the inferred launcher/prefix
-        --rm            uninstall the matched Heroic/Lutris game and hide it
-        --keep-prefix   with --rm, keep the game's Wine prefix
-        --keep-settings with --rm, keep the game's launcher settings and logs
-    -y, --yes           with --rm, do not ask before deleting files
         --no-gamemode   do not wrap the command in gamemoderun
         --no-umu        use Proton's wine binary instead of umu-run for Lutris games
         --prefix PATH   force WINEPREFIX / STEAM_COMPAT_DATA_PATH
         --wine PATH     use this wine binary instead of the inferred runner
         --proton PATH   use this proton script instead of the inferred runner
+
+Options for list:
+    -u, --sort COLUMN   sort the list by type, game, runner, size or executable;
+                        prefix COLUMN with - for descending (e.g. --sort=-size)
+
+Options for rm:
+    -n, --dry-run       print what would be removed instead of removing it
+        --keep-prefix   keep the game's Wine prefix
+        --keep-settings keep the game's launcher settings and logs
+    -y, --yes           do not ask before deleting files
+
+Options for cleanup:
+    -n, --dry-run       print what would be removed instead of removing it
+    -y, --yes           do not ask before updating launcher configs
+
     -h, --help          show this help
 """
 
@@ -1309,6 +1329,121 @@ def remove_lutris_game(launch: Launch, launches: list[Launch], options) -> int:
     return 0
 
 
+def still_installed_on_disk(launch: Launch) -> bool:
+    """Return True when the game's install directory or executable exists."""
+    if launch.install_dir:
+        return os.path.isdir(launch.install_dir)
+    if launch.game_exe:
+        return os.path.isfile(launch.game_exe)
+    return True
+
+
+def clear_lutris_installed(game_id: int) -> bool:
+    """Mark a Lutris game as uninstalled without hiding it."""
+    database = LUTRIS_DATA / "pga.db"
+    with sqlite3.connect(database, timeout=5) as connection:
+        cursor = connection.execute(
+            "update games set installed=0, runner='' where id=?",
+            (game_id,),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
+
+
+def cleanup_games(launches: list[Launch], options) -> int:
+    """Remove launcher entries for games whose files are missing on disk."""
+    stale = [
+        launch
+        for launch in launches
+        if launch.source in ("heroic", "lutris") and not still_installed_on_disk(launch)
+    ]
+    if not stale:
+        print("wine.game: no missing entries to clean up", file=sys.stderr)
+        return 0
+
+    action = "would clean up" if options.dry_run else "clean up"
+    for launch in stale:
+        missing = launch.install_dir or launch.game_exe or ""
+        print(
+            f'wine.game: {action} {launch.store} "{launch.title}" (missing {missing})',
+            file=sys.stderr,
+        )
+        if launch.source == "heroic":
+            store = heroic_store_name(launch)
+            path = HEROIC_STORE_INSTALLED.get(store or "")
+            if path:
+                print(f"  update installed {path}", file=sys.stderr)
+        elif launch.source == "lutris":
+            print(f"  update database {LUTRIS_DATA / 'pga.db'}", file=sys.stderr)
+
+    if (
+        heroic_running()
+        and any(launch.source == "heroic" for launch in stale)
+        and not options.dry_run
+    ):
+        print(
+            "wine.game: Heroic is running; restart it to see the library changes",
+            file=sys.stderr,
+        )
+    if (
+        lutris_running()
+        and any(launch.source == "lutris" for launch in stale)
+        and not options.dry_run
+    ):
+        print(
+            "wine.game: Lutris is running; restart it to see the library changes",
+            file=sys.stderr,
+        )
+
+    if options.dry_run:
+        print("wine.game: dry run; nothing removed", file=sys.stderr)
+        return 0
+    if not confirm_removal(options):
+        return 1
+
+    failures: list[str] = []
+    for launch in stale:
+        if launch.source == "heroic":
+            store = heroic_store_name(launch)
+            app_name = launch.app_name
+            if store is None or not app_name:
+                failures.append(
+                    f'{launch.store} "{launch.title}": cannot determine app name'
+                )
+                continue
+            try:
+                removed = remove_heroic_installed(store, app_name)
+            except OSError as error:
+                failures.append(f"{HEROIC_STORE_INSTALLED[store]}: {error}")
+                continue
+            if not removed:
+                print(
+                    f"wine.game: no installed entry for {app_name} in "
+                    f"{HEROIC_STORE_INSTALLED[store]}",
+                    file=sys.stderr,
+                )
+        else:
+            if launch.lutris_id is None:
+                failures.append(f'Lutris "{launch.title}": cannot determine game id')
+                continue
+            try:
+                updated = clear_lutris_installed(launch.lutris_id)
+            except sqlite3.Error as error:
+                failures.append(f"{LUTRIS_DATA / 'pga.db'}: {error}")
+                continue
+            if not updated:
+                print(
+                    f"wine.game: no Lutris entry for game id {launch.lutris_id}",
+                    file=sys.stderr,
+                )
+
+    if failures:
+        for failure in failures:
+            print(f"wine.game: could not clean up {failure}", file=sys.stderr)
+        return 1
+    return 0
+
+
 # --------------------------------------------------------------------------
 # Lutris
 # --------------------------------------------------------------------------
@@ -1763,29 +1898,47 @@ def use_umu(launch: Launch) -> None:
         launch.notes.append(f"umu uses {os.path.join(launch.prefix, 'pfx')} as the Wine prefix")
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="wine.game",
-        description="Run a Windows game with its Heroic/Lutris Wine or Proton environment.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=(
-            "Examples:\n"
-            "  wine.game ~/Games/Heroic/CitizenSleeperXbYLR/'Citizen Sleeper.exe'\n"
-            "  wine.game --dry-run 'Citizen Sleeper.exe'\n"
-            "  wine.game --list\n"
-            "  wine.game --list sleeper\n"
-            "  wine.game --sort=-size\n"
-            "  wine.game sleeper\n"
-            "  wine.game --rm sleeper\n"
-            "  wine.game --rm --dry-run sleeper\n"
-            "  wine.game --rm --keep-prefix --keep-settings sleeper\n"
-            "  wine.game --rm --yes sleeper\n"
-            "  wine.game --no-gamemode /games/foo/game.exe --windowed\n"
-            "  wine.game --run ~/Downloads/update.exe sleeper\n"
-            "  wine.game --run 'Binaries/Win64/AltGame.exe' sleeper -windowed\n"
-        ),
+def add_launch_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="print the environment and command instead of running",
     )
-    parser.add_argument("-l", "--list", action="store_true", help="list known Heroic/Lutris games")
+    parser.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="do not print the inferred launcher/prefix",
+    )
+    parser.add_argument(
+        "--no-gamemode",
+        action="store_true",
+        help="do not wrap the command in gamemoderun",
+    )
+    parser.add_argument(
+        "--no-umu",
+        action="store_true",
+        help="use Proton's wine binary instead of umu-run for Lutris games",
+    )
+    parser.add_argument(
+        "--prefix",
+        metavar="PATH",
+        help="force WINEPREFIX / STEAM_COMPAT_DATA_PATH",
+    )
+    parser.add_argument(
+        "--wine",
+        metavar="PATH",
+        help="use this wine binary instead of the inferred runner",
+    )
+    parser.add_argument(
+        "--proton",
+        metavar="PATH",
+        help="use this proton script instead of the inferred runner",
+    )
+
+
+def add_sort_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-u",
         "--sort",
@@ -1793,75 +1946,179 @@ def main(argv: list[str] | None = None) -> int:
         help="sort listed games by type, game, runner, size or executable; "
         "prefix COLUMN with - for descending (e.g. --sort=-size)",
     )
-    parser.add_argument(
-        "--run",
-        metavar="PROGRAM",
-        help="run PROGRAM in the matched game's prefix instead of the game",
-    )
-    parser.add_argument("-n", "--dry-run", action="store_true", help="print command instead of running")
-    parser.add_argument("-q", "--quiet", action="store_true", help="suppress detection output")
-    parser.add_argument("--rm", action="store_true", help="uninstall the matched Heroic/Lutris game and hide it")
-    parser.add_argument("--keep-prefix", action="store_true", help="with --rm, keep the game's Wine prefix")
-    parser.add_argument("--keep-settings", action="store_true", help="with --rm, keep the game's launcher settings and logs")
-    parser.add_argument("-y", "--yes", action="store_true", help="with --rm, do not ask before deleting files")
-    parser.add_argument("--no-gamemode", action="store_true", help="do not use gamemoderun")
-    parser.add_argument("--no-umu", action="store_true", help="use Proton's wine binary instead of umu-run for Lutris games")
-    parser.add_argument("--prefix", metavar="PATH", help="force the Wine prefix")
-    parser.add_argument("--wine", metavar="PATH", help="force a Wine binary")
-    parser.add_argument("--proton", metavar="PATH", help="force a Proton script")
-    parser.add_argument("exe", nargs="?", help="game executable or unique name/title substring (or a filter with --list)")
-    parser.add_argument("game_args", nargs=argparse.REMAINDER, help="arguments passed to the game")
-    options = parser.parse_args(argv)
 
-    if (options.keep_prefix or options.keep_settings) and not options.rm:
-        parser.error("--keep-prefix and --keep-settings require --rm")
-    if options.yes and not options.rm:
-        parser.error("--yes requires --rm")
-    if options.rm and options.list:
-        parser.error("--rm cannot be combined with --list")
-    if options.rm and options.run:
-        parser.error("--rm cannot be combined with --run")
-    if options.rm and any((options.prefix, options.wine, options.proton, options.no_umu)):
-        parser.error("--rm does not use --prefix, --wine, --proton, or --no-umu")
-    if options.run and options.list:
-        parser.error("--run cannot be combined with --list")
-    if options.sort and options.exe and not options.list:
-        parser.error("--sort only applies when listing games")
-    if options.run is None:
-        raw_args = list(sys.argv[1:] if argv is None else argv)
-        separator = raw_args.index("--") if "--" in raw_args else len(raw_args)
-        if any(
-            token == "--run" or token.startswith("--run=")
-            for token in raw_args[:separator]
-        ):
+
+def build_parser(command: str | None = None) -> argparse.ArgumentParser:
+    if command == "list":
+        parser = argparse.ArgumentParser(
+            prog="wine.game list",
+            description="List known Heroic/Lutris games.",
+        )
+        add_sort_option(parser)
+        parser.add_argument(
+            "pattern",
+            nargs="*",
+            metavar="PATTERN",
+            help="optionally filter by store, title or executable substring",
+        )
+        return parser
+
+    if command == "run":
+        parser = argparse.ArgumentParser(
+            prog="wine.game run",
+            description="Run a program in the matched game's prefix and environment.",
+        )
+        add_launch_options(parser)
+        parser.add_argument(
+            "program",
+            help="program to run instead of the game; relative paths are looked "
+            "up in the current directory, game directory and drive_c",
+        )
+        parser.add_argument(
+            "exe",
+            nargs="?",
+            help="game executable or unique name/title substring",
+        )
+        parser.add_argument(
+            "game_args",
+            nargs=argparse.REMAINDER,
+            help="arguments passed to the program",
+        )
+        return parser
+
+    if command == "rm":
+        parser = argparse.ArgumentParser(
+            prog="wine.game rm",
+            description="Uninstall the matched Heroic/Lutris game and hide it.",
+        )
+        parser.add_argument(
+            "-n",
+            "--dry-run",
+            action="store_true",
+            help="print what would be removed instead of removing it",
+        )
+        parser.add_argument(
+            "--keep-prefix",
+            action="store_true",
+            help="keep the game's Wine prefix",
+        )
+        parser.add_argument(
+            "--keep-settings",
+            action="store_true",
+            help="keep the game's launcher settings and logs",
+        )
+        parser.add_argument(
+            "-y",
+            "--yes",
+            action="store_true",
+            help="do not ask before deleting files",
+        )
+        parser.add_argument(
+            "exe",
+            help="game executable or unique name/title substring",
+        )
+        return parser
+
+    if command == "cleanup":
+        parser = argparse.ArgumentParser(
+            prog="wine.game cleanup",
+            description="Remove launcher entries whose games are missing from disk.",
+        )
+        parser.add_argument(
+            "-n",
+            "--dry-run",
+            action="store_true",
+            help="print what would be removed instead of removing it",
+        )
+        parser.add_argument(
+            "-y",
+            "--yes",
+            action="store_true",
+            help="do not ask before updating launcher configs",
+        )
+        return parser
+
+    parser = argparse.ArgumentParser(
+        prog="wine.game",
+        description="Run a Windows game with its Heroic/Lutris Wine or Proton environment.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Commands:\n"
+            "  list [PATTERN...]   list known Heroic/Lutris games\n"
+            "  run PROGRAM GAME    run PROGRAM in the matched game's prefix\n"
+            "  rm GAME             uninstall and hide a Heroic/Lutris game\n"
+            "  cleanup             remove launcher entries for missing games\n"
+            "\n"
+            "Examples:\n"
+            "  wine.game ~/Games/Heroic/CitizenSleeperXbYLR/'Citizen Sleeper.exe'\n"
+            "  wine.game --dry-run 'Citizen Sleeper.exe'\n"
+            "  wine.game list\n"
+            "  wine.game list sleeper\n"
+            "  wine.game list --sort=-size\n"
+            "  wine.game sleeper\n"
+            "  wine.game rm sleeper\n"
+            "  wine.game rm --dry-run sleeper\n"
+            "  wine.game rm --keep-prefix --keep-settings sleeper\n"
+            "  wine.game rm --yes sleeper\n"
+            "  wine.game cleanup\n"
+            "  wine.game cleanup --dry-run\n"
+            "  wine.game --no-gamemode /games/foo/game.exe --windowed\n"
+            "  wine.game run ~/Downloads/update.exe sleeper\n"
+            "  wine.game run 'Binaries/Win64/AltGame.exe' sleeper -windowed\n"
+        ),
+    )
+    add_launch_options(parser)
+    add_sort_option(parser)
+    parser.add_argument(
+        "exe",
+        nargs="?",
+        help="game executable or unique name/title substring",
+    )
+    parser.add_argument(
+        "game_args",
+        nargs=argparse.REMAINDER,
+        help="arguments passed to the game",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    commands = {"list", "run", "rm", "cleanup"}
+    command = raw_args[0] if raw_args and raw_args[0] in commands else None
+    parser = build_parser(command)
+    options = parser.parse_args(raw_args[1:] if command else raw_args)
+
+    if command == "cleanup":
+        return cleanup_games(collect_launches(), options)
+
+    if command == "list":
+        pattern = " ".join(options.pattern) if options.pattern else None
+        return list_games(collect_launches(), pattern, options.sort)
+
+    if command == "run":
+        if not options.exe:
             parser.error(
-                "--run must come before the game executable: wine.game --run PROGRAM GAME"
+                "run needs a game executable or title: wine.game run PROGRAM GAME"
             )
+        options.run = options.program
+    else:
+        options.run = None
+        if command is None and options.sort and options.exe:
+            parser.error("--sort only applies when listing games")
+        if command is None and not options.exe:
+            return list_games(collect_launches(), sort=options.sort)
 
     launches = collect_launches()
-
-    if options.list:
-        pattern = " ".join([options.exe, *options.game_args]) if options.exe else None
-        return list_games(launches, pattern, options.sort)
-
-    if not options.exe:
-        if options.run:
-            parser.error(
-                "--run needs a game executable or title: wine.game --run PROGRAM GAME"
-            )
-        if options.rm:
-            parser.error("an executable is required (or use --list)")
-        return list_games(launches, sort=options.sort)
-
     exe = resolve_executable(options.exe, launches)
     launch = find_launch(launches, exe)
 
-    if options.rm:
+    if command == "rm":
         if launch.source == "heroic":
             return remove_heroic_game(launch, launches, options)
         if launch.source == "lutris":
             return remove_lutris_game(launch, launches, options)
-        die("--rm only supports Heroic and Lutris games")
+        die("rm only supports Heroic and Lutris games")
 
     if options.prefix:
         launch.prefix = str(Path(expand(options.prefix)).expanduser())
@@ -1879,7 +2136,9 @@ def main(argv: list[str] | None = None) -> int:
         env_set(
             launch.env,
             "STEAM_COMPAT_CLIENT_INSTALL_PATH",
-            env_get(launch.env, "STEAM_COMPAT_CLIENT_INSTALL_PATH", steam_install_path()),
+            env_get(
+                launch.env, "STEAM_COMPAT_CLIENT_INSTALL_PATH", steam_install_path()
+            ),
         )
         env_set(launch.env, "PROTONPATH", str(Path(launch.runner).parent))
         env_set(launch.env, "STEAM_COMPAT_DATA_PATH", proton_data_path(launch.prefix))
@@ -1909,7 +2168,7 @@ def main(argv: list[str] | None = None) -> int:
     program = exe
     if options.run:
         if launch.kind == "native":
-            die(f"{launch.title} is a native game; --run needs a Wine or Proton game")
+            die(f"{launch.title} is a native game; run needs a Wine or Proton game")
         if not launch.prefix:
             die(f"no Wine prefix is configured for {launch.title}; use --prefix PATH")
         program = resolve_run_program(options.run, launch)
@@ -1920,10 +2179,12 @@ def main(argv: list[str] | None = None) -> int:
 
     use_gamemode = not options.no_gamemode
     if use_gamemode and not GAMEMODERUN:
-        print("wine.game: gamemoderun not found; continuing without it", file=sys.stderr)
+        print(
+            "wine.game: gamemoderun not found; continuing without it", file=sys.stderr
+        )
         use_gamemode = False
 
-    command = launch.command(
+    command_line = launch.command(
         program, game_args, use_gamemode, include_args=not options.run
     )
     env = launch.full_env()
@@ -1940,14 +2201,12 @@ def main(argv: list[str] | None = None) -> int:
     if options.dry_run:
         print("wine.game: dry run", file=sys.stderr)
         changed = {
-            key: value
-            for key, value in env.items()
-            if os.environ.get(key) != value
+            key: value for key, value in env.items() if os.environ.get(key) != value
         }
         for key in sorted(changed):
             print(f"  env {key}={shlex.quote(changed[key])}")
         print(f"  cd {shlex.quote(launch.workdir)}")
-        print("  " + " ".join(shlex.quote(part) for part in command))
+        print("  " + " ".join(shlex.quote(part) for part in command_line))
         return 0
 
     try:
@@ -1956,9 +2215,9 @@ def main(argv: list[str] | None = None) -> int:
         die(f"cannot enter working directory {launch.workdir}: {error}")
 
     try:
-        os.execvpe(command[0], command, env)
+        os.execvpe(command_line[0], command_line, env)
     except OSError as error:
-        die(f"failed to run {command[0]}: {error}")
+        die(f"failed to run {command_line[0]}: {error}")
     return 1  # unreachable
 
 

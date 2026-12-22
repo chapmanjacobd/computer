@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import sqlite3
 import sys
 from importlib.machinery import SourceFileLoader
@@ -239,10 +240,10 @@ def test_main_run_uses_matched_game_environment(tmp_path, monkeypatch, capsys):
 
     code = wg.main(
         [
+            "run",
             "--dry-run",
             "--no-gamemode",
             "--quiet",
-            "--run",
             str(program),
             launch.game_exe,
             "-explicit",
@@ -261,16 +262,16 @@ def test_main_run_requires_a_game_selector(tmp_path, monkeypatch):
     monkeypatch.setattr(wg, "collect_launches", list)
 
     with pytest.raises(SystemExit):
-        wg.main(["--run", str(program)])
+        wg.main(["run", str(program)])
 
 
-def test_main_rejects_run_after_game_selector(tmp_path, monkeypatch):
+def test_main_rejects_the_old_run_flag(tmp_path, monkeypatch):
     launch = make_launch(tmp_path)
     program = write_file(tmp_path / "Downloads" / "update.exe")
     monkeypatch.setattr(wg, "collect_launches", lambda: [launch])
 
     with pytest.raises(SystemExit):
-        wg.main([launch.game_exe, "--run", str(program)])
+        wg.main(["--run", str(program), launch.game_exe])
 
 
 def test_main_passes_run_game_argument_after_separator(tmp_path, monkeypatch, capsys):
@@ -1939,6 +1940,114 @@ def test_remove_lutris_game_warns_when_lutris_is_running(
     assert "Lutris is running" in capsys.readouterr().err
 
 
+def test_cleanup_games_removes_missing_heroic_entry_without_hiding(
+    fake_home, monkeypatch, capsys
+):
+    launch, install, prefix, settings_paths = make_heroic_removal_game(fake_home)
+    shutil.rmtree(install)
+    monkeypatch.setattr(wg, "heroic_running", lambda: False)
+
+    assert wg.cleanup_games([launch], removal_options()) == 0
+
+    assert 'clean up heroic/epic "Demo"' in capsys.readouterr().err
+    installed = json.loads(
+        wg.HEROIC_STORE_INSTALLED["epic"].read_text(encoding="utf-8")
+    )
+    assert installed == {"keep": {"title": "Keep"}}
+    hidden = json.loads(wg.HEROIC_HIDDEN_CONFIG.read_text(encoding="utf-8"))
+    assert hidden["games"]["hidden"] == [{"appName": "keep", "title": "Keep"}]
+    assert prefix.is_dir()
+    assert all(path.exists() for path in settings_paths)
+
+
+def test_cleanup_games_dry_run_changes_nothing(fake_home, monkeypatch, capsys):
+    launch, install, prefix, settings_paths = make_heroic_removal_game(fake_home)
+    shutil.rmtree(install)
+    monkeypatch.setattr(wg, "heroic_running", lambda: False)
+
+    code = wg.cleanup_games([launch], removal_options(dry_run=True, yes=True))
+
+    assert code == 0
+    assert "would clean up heroic/epic" in capsys.readouterr().err
+    installed = json.loads(
+        wg.HEROIC_STORE_INSTALLED["epic"].read_text(encoding="utf-8")
+    )
+    assert set(installed) == {"app1", "keep"}
+    assert prefix.is_dir()
+    assert all(path.exists() for path in settings_paths)
+
+
+def test_cleanup_games_refuses_without_confirmation(fake_home, monkeypatch):
+    launch, install, _, _ = make_heroic_removal_game(fake_home)
+    shutil.rmtree(install)
+    monkeypatch.setattr(wg, "heroic_running", lambda: False)
+    monkeypatch.setattr(wg.sys.stdin, "isatty", lambda: False)
+
+    assert wg.cleanup_games([launch], removal_options(yes=False)) == 1
+
+    installed = json.loads(
+        wg.HEROIC_STORE_INSTALLED["epic"].read_text(encoding="utf-8")
+    )
+    assert set(installed) == {"app1", "keep"}
+
+
+def test_cleanup_games_skips_games_present_on_disk(fake_home, capsys):
+    launch, _, _, _ = make_heroic_removal_game(fake_home)
+
+    assert wg.cleanup_games([launch], removal_options()) == 0
+
+    assert "no missing entries" in capsys.readouterr().err
+    installed = json.loads(
+        wg.HEROIC_STORE_INSTALLED["epic"].read_text(encoding="utf-8")
+    )
+    assert set(installed) == {"app1", "keep"}
+
+
+def test_cleanup_games_keeps_directories_whose_executable_is_missing(
+    fake_home, tmp_path, capsys
+):
+    launch, _, _, _ = make_heroic_removal_game(fake_home)
+    launch.game_exe = str(Path(launch.install_dir) / "Missing.exe")
+
+    assert wg.cleanup_games([launch], removal_options()) == 0
+
+    assert "no missing entries" in capsys.readouterr().err
+
+
+def test_cleanup_games_lutris_marks_uninstalled_without_hiding(
+    fake_home, monkeypatch, capsys
+):
+    launch, install, prefix, settings_path, shortcuts, cache = make_lutris_removal_game(
+        fake_home
+    )
+    shutil.rmtree(install)
+    monkeypatch.setattr(wg, "lutris_running", lambda: False)
+
+    assert wg.cleanup_games([launch], removal_options()) == 0
+
+    assert 'clean up lutris "Lutris Game"' in capsys.readouterr().err
+    assert prefix.is_dir()
+    assert settings_path.is_file()
+    assert all(path.is_file() for path in shortcuts)
+    assert json.loads(cache.read_text(encoding="utf-8")) == {
+        "1": str(install),
+        "2": "/keep/me",
+    }
+    with sqlite3.connect(wg.LUTRIS_DATA / "pga.db") as connection:
+        assert connection.execute(
+            "select installed, runner from games where id=1"
+        ).fetchone() == (0, "")
+        assert connection.execute(
+            "select installed, runner from games where id=2"
+        ).fetchone() == (1, "wine")
+        assert (
+            connection.execute(
+                "select name from sqlite_master where type='table' and name='categories'"
+            ).fetchone()
+            is None
+        )
+
+
 # --------------------------------------------------------------------------
 # Shortcuts, caches, and confirmation
 # --------------------------------------------------------------------------
@@ -2831,7 +2940,7 @@ def test_lutris_candidates_proton_runner(fake_home):
 def test_main_list_without_games(monkeypatch, capsys):
     monkeypatch.setattr(wg, "collect_launches", list)
 
-    assert wg.main(["--list"]) == 0
+    assert wg.main(["list"]) == 0
     assert "no matching games" in capsys.readouterr().err
 
 
@@ -2845,12 +2954,12 @@ def test_main_list_with_fixture_games(tmp_path, monkeypatch, capsys):
     )
     monkeypatch.setattr(wg, "collect_launches", lambda: [second, first])
 
-    assert wg.main(["--list"]) == 0
+    assert wg.main(["list"]) == 0
     out = capsys.readouterr().out
     assert "Hades" in out
     assert "Citizen Sleeper" in out
 
-    assert wg.main(["--list", "sleeper"]) == 0
+    assert wg.main(["list", "sleeper"]) == 0
     out = capsys.readouterr().out
     assert "Citizen Sleeper" in out
     assert "Hades" not in out
@@ -2878,7 +2987,7 @@ def test_main_sorts_the_default_listing(tmp_path, monkeypatch, capsys):
     write_file(Path(large.install_dir) / "data.bin", b"x" * 4096)
     monkeypatch.setattr(wg, "collect_launches", lambda: [small, large])
 
-    for args in (["--sort=-size"], ["-u=-size"]):
+    for args in (["list", "--sort=-size"], ["list", "-u=-size"]):
         assert wg.main(args) == 0
         out = capsys.readouterr().out
         assert out.index("Large") < out.index("Small")
@@ -2888,14 +2997,13 @@ def test_main_requires_a_selector_for_run_and_rm(monkeypatch, capsys):
     monkeypatch.setattr(wg, "collect_launches", list)
 
     with pytest.raises(SystemExit) as error:
-        wg.main(["--rm"])
+        wg.main(["rm"])
     assert error.value.code == 2
-    assert "an executable is required" in capsys.readouterr().err
 
     with pytest.raises(SystemExit) as error:
-        wg.main(["--run", "update.exe"])
+        wg.main(["run", "update.exe"])
     assert error.value.code == 2
-    assert "--run needs a game executable" in capsys.readouterr().err
+    assert "run needs a game executable" in capsys.readouterr().err
 
 
 def test_main_reports_an_ambiguous_selector(tmp_path, monkeypatch, capsys):
@@ -2917,13 +3025,17 @@ def test_main_reports_an_ambiguous_selector(tmp_path, monkeypatch, capsys):
         ["--keep-prefix", "game.exe"],
         ["--keep-settings", "game.exe"],
         ["--yes", "game.exe"],
-        ["--rm", "--list"],
-        ["--rm", "--run", "update.exe", "game.exe"],
-        ["--rm", "--prefix", "/prefix", "game.exe"],
-        ["--rm", "--wine", "/wine", "game.exe"],
-        ["--rm", "--proton", "/proton", "game.exe"],
-        ["--rm", "--no-umu", "game.exe"],
-        ["--run", "update.exe", "--list"],
+        ["--list"],
+        ["--rm", "game.exe"],
+        ["--run", "update.exe", "game.exe"],
+        ["--dry-run", "--list"],
+        ["rm", "--list"],
+        ["rm", "--run", "update.exe", "game.exe"],
+        ["rm", "--prefix", "/prefix", "game.exe"],
+        ["rm", "--wine", "/wine", "game.exe"],
+        ["rm", "--proton", "/proton", "game.exe"],
+        ["rm", "--no-umu", "game.exe"],
+        ["list", "--run", "update.exe"],
         ["--sort=size", "game.exe"],
     ],
 )
@@ -2943,7 +3055,7 @@ def test_main_rm_dry_run_prints_paths_and_changes_nothing(
     monkeypatch.setattr(wg, "collect_launches", lambda: [launch])
     monkeypatch.setattr(wg, "heroic_running", lambda: False)
 
-    assert wg.main(["--rm", "--dry-run", launch.game_exe]) == 0
+    assert wg.main(["rm", "--dry-run", launch.game_exe]) == 0
 
     err = capsys.readouterr().err
     assert "would uninstall heroic/epic" in err
@@ -2958,7 +3070,7 @@ def test_main_rm_yes_removes_a_fake_game(fake_home, monkeypatch):
     monkeypatch.setattr(wg, "collect_launches", lambda: [launch])
     monkeypatch.setattr(wg, "heroic_running", lambda: False)
 
-    assert wg.main(["--rm", "--yes", launch.game_exe]) == 0
+    assert wg.main(["rm", "--yes", launch.game_exe]) == 0
 
     assert not install.exists()
     assert not prefix.exists()
@@ -2973,7 +3085,7 @@ def test_main_rm_keep_prefix_and_settings(fake_home, monkeypatch):
     assert (
         wg.main(
             [
-                "--rm",
+                "rm",
                 "--yes",
                 "--keep-prefix",
                 "--keep-settings",
@@ -2995,7 +3107,7 @@ def test_main_rm_lutris_game(fake_home, monkeypatch):
     monkeypatch.setattr(wg, "collect_launches", lambda: [launch])
     monkeypatch.setattr(wg, "lutris_running", lambda: False)
 
-    assert wg.main(["--rm", "--yes", launch.game_exe]) == 0
+    assert wg.main(["rm", "--yes", launch.game_exe]) == 0
 
     assert not install.exists()
     assert not prefix.exists()
@@ -3004,12 +3116,30 @@ def test_main_rm_lutris_game(fake_home, monkeypatch):
     assert json.loads(cache.read_text(encoding="utf-8")) == {"2": "/keep/me"}
 
 
+def test_main_cleanup_yes_removes_missing_entries(fake_home, monkeypatch):
+    launch, install, prefix, settings_paths = make_heroic_removal_game(fake_home)
+    shutil.rmtree(install)
+    monkeypatch.setattr(wg, "collect_launches", lambda: [launch])
+    monkeypatch.setattr(wg, "heroic_running", lambda: False)
+
+    assert wg.main(["cleanup", "--yes"]) == 0
+
+    installed = json.loads(
+        wg.HEROIC_STORE_INSTALLED["epic"].read_text(encoding="utf-8")
+    )
+    assert installed == {"keep": {"title": "Keep"}}
+    hidden = json.loads(wg.HEROIC_HIDDEN_CONFIG.read_text(encoding="utf-8"))
+    assert hidden["games"]["hidden"] == [{"appName": "keep", "title": "Keep"}]
+    assert prefix.is_dir()
+    assert all(path.exists() for path in settings_paths)
+
+
 def test_main_rm_rejects_launcherless_games(tmp_path, monkeypatch):
     launch = simple_launch(tmp_path, "Game", source="default", store="system")
     monkeypatch.setattr(wg, "collect_launches", lambda: [launch])
 
     with pytest.raises(SystemExit):
-        wg.main(["--rm", launch.game_exe])
+        wg.main(["rm", launch.game_exe])
 
 
 def test_main_dry_run_prints_environment_and_command(tmp_path, monkeypatch, capsys):
@@ -3106,7 +3236,7 @@ def test_main_rejects_run_for_native_games(tmp_path, monkeypatch):
     monkeypatch.setattr(wg, "GAMEMODERUN", None)
 
     with pytest.raises(SystemExit):
-        wg.main(["--dry-run", "--run", str(program), launch.game_exe])
+        wg.main(["run", "--dry-run", str(program), launch.game_exe])
 
 
 def test_main_rejects_run_without_a_prefix(tmp_path, monkeypatch):
@@ -3117,7 +3247,7 @@ def test_main_rejects_run_without_a_prefix(tmp_path, monkeypatch):
     monkeypatch.setattr(wg, "GAMEMODERUN", None)
 
     with pytest.raises(SystemExit):
-        wg.main(["--dry-run", "--run", str(program), launch.game_exe])
+        wg.main(["run", "--dry-run", str(program), launch.game_exe])
 
 
 def test_main_uses_proton_wine_with_no_umu(tmp_path, monkeypatch):
