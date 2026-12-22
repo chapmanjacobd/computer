@@ -34,12 +34,10 @@ function mudbox --description 'Run a command with sensitive files hidden and SSH
     # accidentally hiding unrelated configuration.
     set -l mudbox_blocked_files \
         "$mudbox_home/.pypirc" \
-        "$mudbox_home/.netrc" \
         "$mudbox_home/.git-credentials" \
         "$mudbox_home/.npmrc" \
         "$mudbox_home/.cargo/credentials.toml" \
         "$mudbox_home/.config/git/credentials" \
-        "$mudbox_home/.config/pip/pip.conf" \
         "$mudbox_home/.docker/config.json" \
         "$mudbox_home/.aws/credentials" \
         "$mudbox_home/.config/gcloud/application_default_credentials.json" \
