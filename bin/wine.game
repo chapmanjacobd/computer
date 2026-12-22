@@ -32,8 +32,12 @@ With --rm the matched Heroic or Lutris game is uninstalled and hidden from its
 launcher instead of being started.  The paths to remove are listed and confirmed
 first; --yes skips the prompt.
 
+With no executable and no --rm/--run, the known Heroic/Lutris games are listed.
+
 Options:
     -l, --list [PATTERN] list known Heroic/Lutris games (optionally filtered)
+    -u, --sort COLUMN   sort the list by type, game, runner, size or executable;
+                        prefix COLUMN with - for descending (e.g. --sort=-size)
         --run PROGRAM   run PROGRAM in the matched game's prefix instead
     -n, --dry-run       print the environment and command instead of running
     -q, --quiet         do not print the inferred launcher/prefix
@@ -1600,7 +1604,69 @@ def resolve_run_program(raw: str, launch: Launch) -> str:
     )
 
 
-def list_games(launches: list[Launch], pattern: str | None = None) -> int:
+def path_size(path: str | None) -> int:
+    """Total size of regular files in a directory or of a single file."""
+    if not path:
+        return 0
+    try:
+        if not os.path.isdir(path) or os.path.islink(path):
+            return os.path.getsize(path)
+    except OSError:
+        return 0
+    total = 0
+    for root, _dirs, files in os.walk(path, followlinks=False):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def format_size(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    value = float(size)
+    for unit in ("KiB", "MiB", "GiB", "TiB", "PiB"):
+        value /= 1024
+        if value < 1024 or unit == "PiB":
+            return f"{value:.1f} {unit}"
+    return f"{size} B"
+
+
+SORT_COLUMNS = {
+    "type": lambda launch, size: launch.store.casefold(),
+    "store": lambda launch, size: launch.store.casefold(),
+    "game": lambda launch, size: launch.title.casefold(),
+    "title": lambda launch, size: launch.title.casefold(),
+    "name": lambda launch, size: launch.title.casefold(),
+    "runner": lambda launch, size: (launch.runner_label or launch.kind).casefold(),
+    "size": lambda launch, size: size,
+    "executable": lambda launch, size: (
+        launch.game_exe or (launch.install_dir or "").rstrip("/") + "/"
+    ).casefold(),
+    "exe": lambda launch, size: (
+        launch.game_exe or (launch.install_dir or "").rstrip("/") + "/"
+    ).casefold(),
+}
+
+
+def parse_sort(spec: str) -> tuple[str, bool]:
+    descending = spec.startswith("-")
+    column = spec[1:] if descending else spec
+    key = column.casefold()
+    if key not in SORT_COLUMNS:
+        die(
+            f"unknown sort column {column!r}; choose from: "
+            "type, game, runner, size, executable"
+        )
+    return key, descending
+
+
+def list_games(
+    launches: list[Launch], pattern: str | None = None, sort: str | None = None
+) -> int:
+    sort_spec = parse_sort(sort) if sort else None
     entries = [launch for launch in launches if launch.game_exe or launch.install_dir]
     if pattern:
         needle = pattern.casefold()
@@ -1618,21 +1684,40 @@ def list_games(launches: list[Launch], pattern: str | None = None) -> int:
         print("wine.game: no matching games", file=sys.stderr)
         return 0
 
-    headers = ("TYPE", "GAME", "RUNNER", "EXECUTABLE")
+    sizes = {
+        id(launch): path_size(launch.install_dir or launch.game_exe)
+        for launch in entries
+    }
+    if sort_spec:
+        column, descending = sort_spec
+        key = SORT_COLUMNS[column]
+        entries.sort(
+            key=lambda launch: key(launch, sizes[id(launch)]),
+            reverse=descending,
+        )
+
+    headers = ("TYPE", "GAME", "RUNNER", "SIZE", "EXECUTABLE")
     rows = [
         (
             launch.store,
             launch.title,
             launch.runner_label or launch.kind,
+            format_size(sizes[id(launch)]),
             launch.game_exe or (launch.install_dir or "").rstrip("/") + "/",
         )
         for launch in entries
     ]
-    widths = [max(len(headers[i]), max(len(row[i]) for row in rows)) for i in range(3)]
+    widths = [max(len(headers[i]), max(len(row[i]) for row in rows)) for i in range(4)]
 
-    print(f"{headers[0]:<{widths[0]}}  {headers[1]:<{widths[1]}}  {headers[2]:<{widths[2]}}  {headers[3]}")
+    print(
+        f"{headers[0]:<{widths[0]}}  {headers[1]:<{widths[1]}}  {headers[2]:<{widths[2]}}  "
+        f"{headers[3]:<{widths[3]}}  {headers[4]}"
+    )
     for row in rows:
-        print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}")
+        print(
+            f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  "
+            f"{row[3]:<{widths[3]}}  {row[4]}"
+        )
     return 0
 
 
@@ -1689,6 +1774,7 @@ def main(argv: list[str] | None = None) -> int:
             "  wine.game --dry-run 'Citizen Sleeper.exe'\n"
             "  wine.game --list\n"
             "  wine.game --list sleeper\n"
+            "  wine.game --sort=-size\n"
             "  wine.game sleeper\n"
             "  wine.game --rm sleeper\n"
             "  wine.game --rm --dry-run sleeper\n"
@@ -1700,6 +1786,13 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument("-l", "--list", action="store_true", help="list known Heroic/Lutris games")
+    parser.add_argument(
+        "-u",
+        "--sort",
+        metavar="COLUMN",
+        help="sort listed games by type, game, runner, size or executable; "
+        "prefix COLUMN with - for descending (e.g. --sort=-size)",
+    )
     parser.add_argument(
         "--run",
         metavar="PROGRAM",
@@ -1732,6 +1825,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--rm does not use --prefix, --wine, --proton, or --no-umu")
     if options.run and options.list:
         parser.error("--run cannot be combined with --list")
+    if options.sort and options.exe and not options.list:
+        parser.error("--sort only applies when listing games")
     if options.run is None:
         raw_args = list(sys.argv[1:] if argv is None else argv)
         separator = raw_args.index("--") if "--" in raw_args else len(raw_args)
@@ -1747,14 +1842,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if options.list:
         pattern = " ".join([options.exe, *options.game_args]) if options.exe else None
-        return list_games(launches, pattern)
+        return list_games(launches, pattern, options.sort)
 
     if not options.exe:
         if options.run:
             parser.error(
                 "--run needs a game executable or title: wine.game --run PROGRAM GAME"
             )
-        parser.error("an executable is required (or use --list)")
+        if options.rm:
+            parser.error("an executable is required (or use --list)")
+        return list_games(launches, sort=options.sort)
 
     exe = resolve_executable(options.exe, launches)
     launch = find_launch(launches, exe)

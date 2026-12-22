@@ -2389,6 +2389,57 @@ def test_list_games_shows_install_directories_without_an_executable(tmp_path, ca
     assert str(Path(launch.install_dir)).rstrip("/") + "/" in capsys.readouterr().out
 
 
+def test_list_games_shows_size_column(tmp_path, capsys):
+    launch = simple_launch(tmp_path, "Game")
+    write_file(Path(launch.install_dir) / "data.bin", b"x" * 2048)
+
+    assert wg.list_games([launch]) == 0
+    out = capsys.readouterr().out
+    assert "SIZE" in out
+    assert "2.0 KiB" in out
+
+
+def test_list_games_sorts_by_every_column(tmp_path, capsys):
+    first = simple_launch(
+        tmp_path / "one",
+        "Alpha",
+        title="Zeta",
+        store="heroic/gog",
+        runner_label="Wine",
+    )
+    second = simple_launch(
+        tmp_path / "two",
+        "Beta",
+        title="Alpha",
+        store="heroic/epic",
+        runner_label="Proton",
+    )
+    write_file(Path(first.install_dir) / "data.bin", b"x" * 4096)
+    write_file(Path(second.install_dir) / "data.bin", b"x" * 1024)
+
+    cases = [
+        ("type", [second, first], "heroic/epic", "heroic/gog"),
+        ("game", [second, first], "Alpha", "Zeta"),
+        ("runner", [second, first], "Proton", "Wine"),
+        ("size", [second, first], "Alpha", "Zeta"),
+        ("-size", [first, second], "Zeta", "Alpha"),
+        ("executable", [second, first], "Alpha.exe", "Beta.exe"),
+    ]
+    for sort, launches, before, after in cases:
+        assert wg.list_games(launches, sort=sort) == 0
+        out = capsys.readouterr().out
+        assert out.index(before) < out.index(after), sort
+
+
+def test_list_games_rejects_an_unknown_sort_column(tmp_path, capsys):
+    launch = simple_launch(tmp_path, "Game")
+
+    with pytest.raises(SystemExit):
+        wg.list_games([launch], sort="missing")
+
+    assert "unknown sort column" in capsys.readouterr().err
+
+
 def test_print_detection(tmp_path, capsys):
     launch = simple_launch(
         tmp_path,
@@ -2805,14 +2856,46 @@ def test_main_list_with_fixture_games(tmp_path, monkeypatch, capsys):
     assert "Hades" not in out
 
 
-def test_main_requires_a_selector(monkeypatch, capsys):
+def test_main_without_arguments_lists_games(tmp_path, monkeypatch, capsys):
+    first = simple_launch(tmp_path, "Hades", title="Hades")
+    second = simple_launch(
+        tmp_path,
+        "Sleeper",
+        title="Citizen Sleeper",
+        store="heroic/gog",
+    )
+    monkeypatch.setattr(wg, "collect_launches", lambda: [second, first])
+
+    assert wg.main([]) == 0
+    out = capsys.readouterr().out
+    assert "Hades" in out
+    assert "Citizen Sleeper" in out
+
+
+def test_main_sorts_the_default_listing(tmp_path, monkeypatch, capsys):
+    small = simple_launch(tmp_path / "small", "Small", title="Small")
+    large = simple_launch(tmp_path / "large", "Large", title="Large")
+    write_file(Path(large.install_dir) / "data.bin", b"x" * 4096)
+    monkeypatch.setattr(wg, "collect_launches", lambda: [small, large])
+
+    for args in (["--sort=-size"], ["-u=-size"]):
+        assert wg.main(args) == 0
+        out = capsys.readouterr().out
+        assert out.index("Large") < out.index("Small")
+
+
+def test_main_requires_a_selector_for_run_and_rm(monkeypatch, capsys):
     monkeypatch.setattr(wg, "collect_launches", list)
 
     with pytest.raises(SystemExit) as error:
-        wg.main([])
-
+        wg.main(["--rm"])
     assert error.value.code == 2
     assert "an executable is required" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit) as error:
+        wg.main(["--run", "update.exe"])
+    assert error.value.code == 2
+    assert "--run needs a game executable" in capsys.readouterr().err
 
 
 def test_main_reports_an_ambiguous_selector(tmp_path, monkeypatch, capsys):
@@ -2841,6 +2924,7 @@ def test_main_reports_an_ambiguous_selector(tmp_path, monkeypatch, capsys):
         ["--rm", "--proton", "/proton", "game.exe"],
         ["--rm", "--no-umu", "game.exe"],
         ["--run", "update.exe", "--list"],
+        ["--sort=size", "game.exe"],
     ],
 )
 def test_main_rejects_invalid_combinations(args, monkeypatch):
