@@ -12,6 +12,7 @@
 
 ## Commits
 
+- Make a commit per related change as you go.
 - Keep each logical change in its own commit; don't mix unrelated edits.
 - Stage only the files belonging to each change.
 - Credit anyone who helped review or contributed ideas with a `Co-authored-by:` trailer.
