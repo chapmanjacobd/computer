@@ -1466,4 +1466,4 @@ abbr -a -- coco mudbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-
 abbr -a -- g mudbox opencode
 abbr -a -- incremental 'mudbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --interactive=(line 3 ~/j/programming/prompts/README.md)'
 abbr -a -- sdu sudo dnf update --refresh
-abbr -a -- co mudbox copilot --max-ai-credits=400 --allow-all --model claude-haiku-5.5 --effort low
+abbr -a -- co mudbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
