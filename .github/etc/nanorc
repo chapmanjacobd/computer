@@ -33,9 +33,10 @@ bind ^P findprevious all
 bind ^V paste all
 
 bind ^/ comment main
-bind ^A mark main
+bind ^A home main
 bind ^C copy main
-bind ^E execute main
+bind ^E end main
+bind M-E execute main
 # Keep Tab bound to insert/indent even if a system nanorc rebinds it.
 bind ^I tab main
 bind F5 refresh main
