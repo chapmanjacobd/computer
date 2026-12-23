@@ -15,7 +15,7 @@
 - Make a commit per related change as you go.
 - Keep each logical change in its own commit; don't mix unrelated edits.
 - Stage only the files belonging to each change.
-- Credit anyone who helped review or contributed ideas with a `Co-authored-by:` trailer.
+- Credit anyone who helped review or contributed ideas or code with a `Co-authored-by:` trailer.
 - Keep changes local. Push only when explicitly told to.
 - Don't amend unless explicitly told to. `git commit --fixup=<hash>` is allowed only for minor mechanical fixes to unpushed commits. Changes that reflect a new requirement or design decision get a standard commit whose message explains the decision.
 
