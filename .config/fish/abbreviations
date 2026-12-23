@@ -68,7 +68,6 @@ abbr -a -- relmv lb relmv
 abbr -a -- pi pip.install
 abbr -a -- ci cargo.install
 abbr -a -- gitfetch 'find . -maxdepth 8 -type d -name .git | xargs  -P8 -I{} git -C {}/../ fetch --all'
-abbr -a -- sshh ssh\ pakon\ -t\ tmux\ new-session\ -A\ -s\ phone\ \"\'fish\ -c\ home.clean\;\ exec\ fish\'\"
 abbr -a -- dragondrop dragondrop --on-top --all-compact
 abbr -a -- expand string\ split\ \'\ \'
 abbr -a -- ch home.clean
@@ -1467,3 +1466,4 @@ abbr -a -- g mudbox opencode
 abbr -a -- incremental 'mudbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh --interactive=(line 3 ~/j/programming/prompts/README.md)'
 abbr -a -- sdu sudo dnf update --refresh
 abbr -a -- co mudbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-luna --effort xhigh
+abbr -a -- sshh 'ssh pakon -t tmux new-session -A -D -s phone "\'fish -c clean_home; exec fish\'"'
