@@ -52,6 +52,7 @@ abbr -a -- abbr abbrsave
 abbr -a -- fsadd lb database add filesystem
 abbr -a -- wtep wt -OOO --lower 12 --upper 25
 abbr -a -- gitc git checkout
+abbr -a --command git -- branches branch
 abbr -a -- gitb git checkout -b
 abbr -a -- curl curl -s
 abbr -a -- bootlogs journalctl -r -b -1
