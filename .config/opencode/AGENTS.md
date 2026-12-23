@@ -18,6 +18,10 @@
 - Keep changes local. Push only when explicitly told to.
 - Don't amend unless explicitly told to. `git commit --fixup=<hash>` is allowed only for minor mechanical fixes to unpushed commits. Changes that reflect a new requirement or design decision get a standard commit whose message explains the decision.
 
+## Worktrees
+
+- Branch worktrees live in `~/.git-worktrees`. Make a worktree when switching branches.
+
 ## tmux
 
 - Your shell inherits the user's `$TMUX`. A bare `kill-server/kill-session/kill-window/kill-pane` can destroy the user's real session.
@@ -31,9 +35,15 @@
   ```
 - `TMUX_TMPDIR` does not isolate anything; when `$TMUX` is set, tmux ignores it.
 
+## Shell
+
+- Fish functions live in `~/.config/fish/functions/<dot.name>.fish`.
+- Use `trash` instead of `rm`. Only use `rm` when trash is not available.
+
 ## Filesystem search
 
 - Never run `find /`; it always times out. Search small dirs (e.g. under `~/.config`) or use `locate --existing --literal --ignore-case`.
+- Don't recursive-search from `~` unless you are only searching git tracked files.
 
 ## Naming and docs
 
@@ -57,6 +67,7 @@
 
 ## Python
 
+- Scripts in `~/bin` use `#!/usr/bin/env python3` and import globally installed packages.
 - Tooling: `uv` for envs and deps (`uv run` to execute; `uv add` / `uv add --dev` for deps, never edit `pyproject.toml` by hand).
 - Lint and types: `ruff` and `ty`. Run them after every change.
 - Tests: `pytest`. Re-run failures with `uv run pytest --last-failed`. Use `hypothesis` for complex input spaces and edge cases.
