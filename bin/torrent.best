@@ -1545,7 +1545,7 @@ def validate_downloaded_file(path, url, expect_torrent=False):
         raise HTTPTooManyRequestsError(f"Downloaded an HTML page instead of a file: {url}")
     if expect_torrent and not looks_like_torrent_file(path):
         discard_download(path)
-        raise UnrecoverableError(f"Downloaded file is not a bencoded torrent: {url}")
+        raise HTTPTooManyRequestsError(f"Downloaded file is not a bencoded torrent: {url}")
 
 
 def download_file(args, url, output_name=None):

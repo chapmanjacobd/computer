@@ -2071,7 +2071,7 @@ def test_download_file_rejects_non_torrent_file(monkeypatch, tmp_path):
 
     monkeypatch.setattr(torrent_best.web, "download_url", fake_download)
     args = SimpleNamespace(prefix=str(tmp_path))
-    with pytest.raises(UnrecoverableError):
+    with pytest.raises(HTTPTooManyRequestsError, match="not a bencoded torrent"):
         torrent_best.download_file(
             args,
             "https://host/download/torrent/1.torrent",
