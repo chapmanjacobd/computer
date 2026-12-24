@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -325,6 +326,84 @@ printf 'dbus=%s\\n' "${DBUS_SESSION_BUS_ADDRESS-unset}"
     assert (appdir / "AppRun").stat().st_mode & 0o111
     assert (appdir / "org.example.Test.desktop").is_file()
     assert (appdir / "org.example.Test.png").is_file()
+
+
+def test_main_fetches_missing_app_into_temporary_flatpak_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_root = tmp_path / "installed-app"
+    app_files = app_root / "files"
+    (app_files / "bin").mkdir(parents=True)
+    write_executable(app_files / "bin" / "demo.sh", "#!/bin/sh\necho demo\n")
+    applications = app_files / "share" / "applications"
+    applications.mkdir(parents=True)
+    (applications / "org.example.Demo.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Demo\nExec=demo.sh\n"
+    )
+    icons = app_files / "share" / "icons" / "hicolor" / "64x64" / "apps"
+    icons.mkdir(parents=True)
+    (icons / "org.example.Demo.png").write_bytes(b"png")
+    metadata_file = tmp_path / "metadata.txt"
+    metadata_file.write_text(
+        "[Application]\n"
+        "name=org.example.Demo\n"
+        "runtime=org.freedesktop.Platform/x86_64/24.08\n"
+        "command=demo.sh\n"
+    )
+    log_file = tmp_path / "flatpak.log"
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake_flatpak = fake_bin / "flatpak"
+    fake_flatpak.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> " + shlex.quote(str(log_file)) + "\n"
+        'case "$1" in\n'
+        "remote-add)\n"
+        "    exit 0\n"
+        "    ;;\n"
+        "install)\n"
+        "    printf 'FETCH=%s\\n' \"${FLATPAK_USER_DIR:-}\" >> "
+        + shlex.quote(str(log_file))
+        + "\n"
+        '    touch "$FLATPAK_USER_DIR/installed"\n'
+        "    exit 0\n"
+        "    ;;\n"
+        "info)\n"
+        '    if [ ! -f "${FLATPAK_USER_DIR:-/nonexistent}/installed" ]; then\n'
+        "        echo 'error: not installed' >&2\n"
+        "        exit 1\n"
+        "    fi\n"
+        '    case "$*" in\n'
+        "    *--show-metadata*) cat " + shlex.quote(str(metadata_file)) + " ;;\n"
+        "    *--show-location*) printf '%s\\n' " + shlex.quote(str(app_root)) + " ;;\n"
+        "    *--show-ref*) echo 'app/org.example.Demo/x86_64/stable' ;;\n"
+        "    esac\n"
+        "    ;;\n"
+        "esac\n"
+    )
+    fake_flatpak.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+    monkeypatch.delenv("FLATPAK_USER_DIR", raising=False)
+
+    appdir = tmp_path / "Demo.AppDir"
+    result = f2a.main(["--no-package", "--appdir", str(appdir), "org.example.Demo"])
+
+    assert result == 0
+    log_text = log_file.read_text()
+    assert "remote-add --user --if-not-exists flathub" in log_text
+    assert (
+        "install --user -y --noninteractive --no-deps --no-related "
+        "flathub org.example.Demo"
+    ) in log_text
+    fetch_lines = [
+        line.split("=", 1)[1]
+        for line in log_text.splitlines()
+        if line.startswith("FETCH=")
+    ]
+    assert fetch_lines
+    assert all(not Path(line).exists() for line in fetch_lines)
+    assert (appdir / "AppRun").is_file()
+    assert (appdir / "org.example.Demo.desktop").is_file()
 
 
 def test_bundle_missing_libs_copies_only_runtime_dependencies(
