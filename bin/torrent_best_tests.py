@@ -1298,12 +1298,43 @@ def test_html_looks_blocked():
     assert torrent_best.html_looks_blocked(
         "<html><title>Just a moment...</title></html>"
     )
+    assert torrent_best.html_looks_blocked(
+        """
+        <!DOCTYPE html>
+        <html>
+            <head>
+                <meta charset="UTF-8" />
+                <meta name="robots" content="noindex,nofollow" />
+            </head>
+            <body>
+                <div class="container">
+                    <h1>Whoops, looks like something went wrong.</h1>
+                </div>
+            </body>
+        </html>
+        """
+    )
+    assert torrent_best.html_looks_blocked(
+        "<html><title>Too Many Attempts.</title></html>"
+    )
+    assert torrent_best.html_looks_blocked(
+        "<html><title>Tracker</title><body>You have reached your daily download limit.</body></html>"
+    )
+    assert torrent_best.html_looks_blocked(
+        "<html><title>Sorry, you have been blocked</title></html>"
+    )
+    assert torrent_best.html_looks_blocked(
+        "<html><title>Tracker</title><body>Your download limit has been exceeded.</body></html>"
+    )
     assert not torrent_best.html_looks_blocked(
         "<html><title>Night of the Living Dead 1968</title></html>"
     )
     assert not torrent_best.html_looks_blocked("<html><title>Flight 429</title></html>")
     assert not torrent_best.html_looks_blocked(
         "<html><title>Forbidden Planet</title></html>"
+    )
+    assert not torrent_best.html_looks_blocked(
+        "<html><title>Tracker</title><script>const rateLimit = 3;</script><body>Movies</body></html>"
     )
 
 
@@ -1988,6 +2019,41 @@ def test_download_file_uses_prefix(monkeypatch, tmp_path):
     assert called == [
         ("https://host/download/torrent/1.torrent", str(tmp_path / "1.torrent"))
     ]
+
+
+def test_download_file_rejects_html_block_page(monkeypatch, tmp_path):
+    def fake_download(args, url, path):
+        Path(path).write_text(
+            "<!DOCTYPE html><html><body><h1>Whoops, looks like something went wrong.</h1></body></html>",
+            encoding="utf-8",
+        )
+        return path
+
+    monkeypatch.setattr(torrent_best.web, "download_url", fake_download)
+    args = SimpleNamespace(prefix=str(tmp_path))
+    with pytest.raises(HTTPTooManyRequestsError):
+        torrent_best.download_file(
+            args,
+            "https://host/download/torrent/1.torrent",
+            output_name="1.torrent",
+        )
+    assert not (tmp_path / "1.torrent").exists()
+
+
+def test_download_file_keeps_torrent(monkeypatch, tmp_path):
+    def fake_download(args, url, path):
+        Path(path).write_bytes(b"d8:announce15:https://tracker/a")
+        return path
+
+    monkeypatch.setattr(torrent_best.web, "download_url", fake_download)
+    args = SimpleNamespace(prefix=str(tmp_path))
+    result = torrent_best.download_file(
+        args,
+        "https://host/download/torrent/1.torrent",
+        output_name="1.torrent",
+    )
+    assert result == str(tmp_path / "1.torrent")
+    assert (tmp_path / "1.torrent").read_bytes() == b"d8:announce15:https://tracker/a"
 
 
 def test_download_selected_without_download_url(caplog):

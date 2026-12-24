@@ -107,6 +107,35 @@ ISO_DATE_PATTERN = re.compile(
     r"\b(\d{4})-(\d{2})-(\d{2})(?:[ T]?(\d{2}):(\d{2})(?::(\d{2}))?)?"
 )
 
+# Some trackers run Laravel and answer throttled requests with its generic
+# "Whoops" error page, "Too Many Attempts", or a daily download-limit message
+# instead of an explicit status code. Cloudflare challenges and other
+# trackers' block pages are covered here too.
+BLOCKED_PAGE_PATTERN = re.compile(
+    r"too many requests"
+    r"|too many attempts"
+    r"|rate[- ]?limit(?:ed|ing|s)?\b"
+    r"|access denied"
+    r"|just a moment"
+    r"|attention required"
+    r"|checking your browser"
+    r"|verify (?:that )?you are (?:a )?human"
+    r"|enable javascript and cookies to continue"
+    r"|sorry, you have been blocked"
+    r"|error(?: code)?[:\s]+(?:1015|1020)\b"
+    r"|whoops,?\s*looks like something went wrong"
+    r"|download limit\b.{0,80}\b(?:reached|exceeded)"
+    r"|(?:reached|exceeded)\b.{0,80}\bdownload limit"
+    r"|daily download limit"
+    r"|temporarily down for maintenance"
+    r"|verification required",
+    re.IGNORECASE | re.DOTALL,
+)
+BLOCKED_STATUS_LINE_PATTERN = re.compile(
+    r"^\s*(?:(?:http(?:\s+error)?|error|status)\s*[:#-]?\s*)?(?:403|429)\b",
+    re.IGNORECASE,
+)
+
 DETAILS_PHP_PATTERN = re.compile(r"(?:^|/)(?:torrents?[-_])?details\.php$", re.IGNORECASE)
 DOWNLOAD_PHP_PATTERN = re.compile(r"(?:^|/)(?:torrents?[-_])?download\.php(?:/|$)", re.IGNORECASE)
 
@@ -1275,22 +1304,29 @@ def is_stop_error(excinfo):
     if getattr(response, "status_code", None) in BLOCKED_STATUSES:
         return True
 
-    return bool(re.search(r"\bHTTP(?:403|429)\b", str(excinfo)))
+    message = str(excinfo)
+    if re.search(r"\bHTTP\s*(?:403|429)\b", message, re.IGNORECASE):
+        return True
+
+    return html_looks_blocked(message)
+
+
+def html_page_text(html):
+    soup = BeautifulSoup(html, "html.parser")
+    for element in soup(["script", "style", "noscript"]):
+        element.decompose()
+    title = soup.title.get_text(" ", strip=True) if soup.title is not None else ""
+    body = (soup.body or soup).get_text(" ", strip=True)
+    return f"{title} {body}".strip()
 
 
 def html_looks_blocked(html):
     if not html:
         return False
-    match = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
-    text = (match.group(1) if match else html[:2000]).strip()
-    return bool(
-        re.search(
-            r"too many requests|rate limit|access denied|just a moment|attention required|checking your browser",
-            text,
-            re.IGNORECASE,
-        )
-        or re.match(r"^\s*(?:403|429)\b", text)
-    )
+    text = html_page_text(html)
+    if BLOCKED_STATUS_LINE_PATTERN.match(text):
+        return True
+    return bool(BLOCKED_PAGE_PATTERN.search(text))
 
 
 def add_remaining(state, torrent_url):
@@ -1465,15 +1501,33 @@ def filename_from_url(url):
     return path_utils.clean_path(filename.encode(), max_name_len=255)
 
 
+def downloaded_file_looks_blocked(path):
+    try:
+        with open(path, "rb") as file:
+            head = file.read(256 * 1024)
+    except OSError:
+        return False
+    if not head:
+        return False
+    text = head.decode("utf-8", errors="replace").lstrip("\ufeff \t\r\n")
+    if not text.startswith(("<", "{")):
+        return False
+    return html_looks_blocked(text)
+
+
 def download_file(args, url, output_name=None):
     destination = Path(args.prefix).expanduser()
     destination.mkdir(parents=True, exist_ok=True)
     output_path = destination / (output_name or filename_from_url(url))
     pace_links(args)
     try:
-        return web.download_url(args, url, str(output_path))
+        path = web.download_url(args, url, str(output_path))
     finally:
         mark_link_finished(args)
+    if path and downloaded_file_looks_blocked(path):
+        Path(path).unlink(missing_ok=True)
+        raise HTTPTooManyRequestsError(f"HTTP 429/403 block page: {url}")
+    return path
 
 
 def download_selected(args, torrent_url, details, state, output_name=None, has_subtitle_info=True):
