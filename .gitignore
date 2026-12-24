@@ -395,3 +395,4 @@
 /.config/copilot/logs
 /.config/copilot
 /.config/netlify
+/.github/firefox/userscripts
