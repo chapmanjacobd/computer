@@ -1,0 +1,919 @@
+#!/usr/bin/env python3
+# 0BSD (BSD Zero Clause)
+
+"""Convert an installed Flatpak application into a lightweight AppImage.
+
+The default conversion keeps the application in its ``/app`` layout, runs it
+against the host's own libraries and drivers, and uses bubblewrap to provide a
+small read-only view of the host with the usual credential files hidden.  The
+Flatpak runtime is not copied unless ``--bundle-missing-libs`` is requested.
+"""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import logging
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+log = logging.getLogger("flatpak2appimage")
+
+BLOCKED_FILES = (
+    ".pypirc",
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".cargo/credentials.toml",
+    ".config/git/credentials",
+    ".config/pip/pip.conf",
+    ".docker/config.json",
+    ".aws/credentials",
+    ".config/gh/hosts.yml",
+    ".config/gcloud/application_default_credentials.json",
+    ".config/pypoetry/auth.toml",
+    ".config/rclone/rclone.conf",
+    ".terraform.d/credentials.tfrc.json",
+    ".config/containers/auth.json",
+    ".kube/config",
+)
+
+BLOCKED_DIRS = (
+    ".gnupg",
+    ".password-store",
+    ".ssh/control",
+)
+
+BLOCKED_SSH_PATTERNS = (
+    ".ssh/id_*",
+    ".ssh/*_key*",
+    ".ssh/known_hosts*",
+    ".ssh/authorized_keys*",
+    ".ssh/*.pem",
+    ".ssh/*.key",
+)
+
+APPIMAGETOOL_URL = (
+    "https://github.com/AppImage/appimagetool/releases/download/continuous"
+)
+
+
+@dataclass(frozen=True)
+class FlatpakMetadata:
+    app_id: str
+    runtime: str
+    command: str
+    shared: tuple[str, ...]
+    sockets: tuple[str, ...]
+    devices: tuple[str, ...]
+    persistent: tuple[str, ...]
+    filesystems: tuple[str, ...]
+    environment: dict[str, str]
+    session_bus: dict[str, str]
+    system_bus: dict[str, str]
+
+
+@dataclass(frozen=True)
+class BuildOptions:
+    bundle_missing_libs: bool = False
+    home_rw: bool = False
+    allow_session_bus: bool = False
+    allow_system_bus: bool = False
+    verbose: int = 0
+
+
+def split_context_list(value: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in value.split(";") if part.strip())
+
+
+class _PreservingConfigParser(configparser.ConfigParser):
+    def optionxform(self, optionstr: str) -> str:
+        return optionstr
+
+
+def parse_metadata(text: str) -> FlatpakMetadata:
+    parser = _PreservingConfigParser(interpolation=None, strict=False)
+    parser.read_string(text)
+
+    if not parser.has_section("Application"):
+        raise ValueError("Flatpak metadata has no [Application] section")
+    app = parser["Application"]
+    app_id = app.get("name", "").strip()
+    runtime = app.get("runtime", "").strip()
+    command = app.get("command", "").strip()
+    if not app_id:
+        raise ValueError("Flatpak metadata has no application name")
+    if not command:
+        raise ValueError(f"Flatpak metadata for {app_id} has no command")
+
+    context = parser["Context"] if parser.has_section("Context") else {}
+    environment = (
+        dict(parser.items("Environment")) if parser.has_section("Environment") else {}
+    )
+    session_bus = (
+        dict(parser.items("Session Bus Policy"))
+        if parser.has_section("Session Bus Policy")
+        else {}
+    )
+    system_bus = (
+        dict(parser.items("System Bus Policy"))
+        if parser.has_section("System Bus Policy")
+        else {}
+    )
+
+    return FlatpakMetadata(
+        app_id=app_id,
+        runtime=runtime,
+        command=command,
+        shared=split_context_list(context.get("shared", "")),
+        sockets=split_context_list(context.get("sockets", "")),
+        devices=split_context_list(context.get("devices", "")),
+        persistent=split_context_list(context.get("persistent", "")),
+        filesystems=split_context_list(context.get("filesystems", "")),
+        environment=environment,
+        session_bus=session_bus,
+        system_bus=system_bus,
+    )
+
+
+def validate_persistent_path(value: str) -> str:
+    if not value or value.startswith("/"):
+        raise ValueError(f"invalid persistent path: {value!r}")
+    parts = PurePosixPath(value).parts
+    if not parts or ".." in parts:
+        raise ValueError(f"invalid persistent path: {value!r}")
+    return value
+
+
+def resolve_command(command: str, app_files: Path) -> tuple[str, tuple[str, ...]]:
+    tokens = shlex.split(command)
+    if not tokens:
+        raise ValueError("empty Flatpak command")
+    executable = tokens[0]
+    if not executable.startswith("/"):
+        candidate = app_files / "bin" / executable
+        if candidate.is_file():
+            executable = f"/app/bin/{executable}"
+    # A command without an /app/bin entry is left for PATH lookup.
+    return executable, tuple(tokens[1:])
+
+
+def rewrite_desktop(text: str, app_id: str) -> str:
+    lines = text.splitlines()
+    output: list[str] = []
+    saw_icon = False
+    for line in lines:
+        if line.startswith("TryExec="):
+            continue
+        if line.startswith("Exec="):
+            value = line[len("Exec=") :]
+            match = re.match(r'^(\s*)("[^"]*"|\'(?:[^\']*)\'|\S+)(.*)$', value)
+            if match:
+                value = f"{match.group(1)}AppRun{match.group(3)}"
+            else:
+                value = "AppRun"
+            output.append(f"Exec={value}")
+            continue
+        if line.startswith("Icon="):
+            saw_icon = True
+        output.append(line)
+    if not saw_icon:
+        output.append(f"Icon={app_id}")
+    return "\n".join(output) + "\n"
+
+
+def desktop_icon_name(text: str, app_id: str) -> str:
+    for line in text.splitlines():
+        if line.startswith("Icon="):
+            value = line[len("Icon=") :].strip()
+            if value:
+                return value.rsplit("/", 1)[-1]
+    return app_id
+
+
+def find_icon(app_files: Path, icon_name: str, app_id: str) -> Path | None:
+    names = [icon_name]
+    if app_id not in names:
+        names.append(app_id)
+    candidates: dict[str, list[tuple[int, Path]]] = {
+        ".png": [],
+        ".svg": [],
+        ".xpm": [],
+    }
+    for name in names:
+        base = app_files / "share" / "icons" / "hicolor"
+        if base.is_dir():
+            for size_dir in base.iterdir():
+                if not size_dir.is_dir():
+                    continue
+                size_text = size_dir.name.split("x", 1)[0]
+                if not size_text.isdigit():
+                    continue
+                size = int(size_text)
+                for suffix, bucket in candidates.items():
+                    path = size_dir / "apps" / f"{name}{suffix}"
+                    if path.is_file():
+                        bucket.append((size, path))
+            for suffix, bucket in candidates.items():
+                path = base / "scalable" / "apps" / f"{name}{suffix}"
+                if path.is_file():
+                    bucket.append((4096, path))
+        app_info = app_files / "share" / "app-info" / "icons" / "flatpak"
+        if app_info.is_dir():
+            for path in sorted(app_info.glob(f"*/{name}.png")):
+                size_text = path.parent.name.split("x", 1)[0]
+                size = int(size_text) if size_text.isdigit() else 0
+                candidates[".png"].append((size, path))
+    for suffix in (".png", ".svg", ".xpm"):
+        if candidates[suffix]:
+            return max(candidates[suffix], key=lambda item: (item[0], str(item[1])))[1]
+    return None
+
+
+def app_library_dirs(app_files: Path) -> tuple[str, ...]:
+    dirs: list[str] = []
+    for rel in ("lib", "lib64", "lib32"):
+        path = app_files / rel
+        if path.is_dir():
+            dirs.append(rel)
+    for parent in ("lib", "lib64"):
+        base = app_files / parent
+        if not base.is_dir():
+            continue
+        for child in sorted(base.iterdir()):
+            if child.is_dir() and "linux-gnu" in child.name:
+                dirs.append(f"{parent}/{child.name}")
+    return tuple(dirs)
+
+
+def _quote_array(values: tuple[str, ...] | list[str]) -> str:
+    return " ".join(shlex.quote(value) for value in values)
+
+
+APPRUN_TEMPLATE = r"""#!/bin/bash
+# Generated by flatpak2appimage.
+set -euo pipefail
+
+APPDIR=${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
+APP_ID=@@APP_ID@@
+APP_COMMAND=( @@APP_COMMAND@@ )
+APP_SOCKETS=( @@APP_SOCKETS@@ )
+APP_DEVICES=( @@APP_DEVICES@@ )
+APP_FILESYSTEMS=( @@APP_FILESYSTEMS@@ )
+APP_PERSISTENT=( @@APP_PERSISTENT@@ )
+APP_BLOCKED_FILES=( @@APP_BLOCKED_FILES@@ )
+APP_BLOCKED_DIRS=( @@APP_BLOCKED_DIRS@@ )
+APP_BLOCKED_SSH_PATTERNS=( @@APP_BLOCKED_SSH_PATTERNS@@ )
+APP_LIB_DIRS=( @@APP_LIB_DIRS@@ )
+app_args=("$@")
+
+has_item() {
+    local needle=$1
+    shift || true
+    local item
+    for item in "$@"; do
+        if [[ "$item" == "$needle" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+: "${HOME:?HOME is not set}"
+unset LD_PRELOAD
+
+APP_DATA_ROOT="$HOME/.var/app/$APP_ID"
+mkdir -p \
+    "$APP_DATA_ROOT/config" \
+    "$APP_DATA_ROOT/cache" \
+    "$APP_DATA_ROOT/data" \
+    "$APP_DATA_ROOT/.local/state"
+for rel in "${APP_PERSISTENT[@]}"; do
+    mkdir -p "$APP_DATA_ROOT/$rel"
+done
+
+BWRAP=$(command -v bwrap || true)
+if [ -z "$BWRAP" ]; then
+    printf 'AppRun: bubblewrap (bwrap) is required\n' >&2
+    exit 1
+fi
+
+RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+if [ -d "$RUNTIME_DIR" ]; then
+    runtime_private=1
+else
+    RUNTIME_DIR="$APP_DATA_ROOT/runtime"
+    mkdir -p "$RUNTIME_DIR"
+    chmod 700 "$RUNTIME_DIR"
+    export XDG_RUNTIME_DIR="$RUNTIME_DIR"
+    runtime_private=0
+fi
+
+home_rw=@@APP_HOME_RW@@
+for fs in "${APP_FILESYSTEMS[@]}"; do
+    case "$fs" in
+        home|home:rw) home_rw=1 ;;
+    esac
+done
+
+export PATH="/app/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin"
+export XDG_CONFIG_HOME="$APP_DATA_ROOT/config"
+export XDG_CACHE_HOME="$APP_DATA_ROOT/cache"
+export XDG_DATA_HOME="$APP_DATA_ROOT/data"
+export XDG_STATE_HOME="$APP_DATA_ROOT/.local/state"
+export XDG_CONFIG_DIRS="/app/etc/xdg:/etc/xdg"
+export XDG_DATA_DIRS="/app/share:/usr/local/share:/usr/share"
+export TMPDIR=/tmp
+
+lib_path=""
+for d in "${APP_LIB_DIRS[@]}"; do
+    lib_path="${lib_path:+$lib_path:}$d"
+done
+if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+    lib_path="${lib_path:+$lib_path:}$LD_LIBRARY_PATH"
+fi
+export LD_LIBRARY_PATH="$lib_path"
+
+@@APP_ENV_EXPORTS@@
+
+host_wayland_display=${WAYLAND_DISPLAY:-}
+wayland_socket=""
+if { has_item wayland "${APP_SOCKETS[@]}" || has_item inherit-wayland-socket "${APP_SOCKETS[@]}"; } \
+    && [ -n "$host_wayland_display" ] \
+    && [ -S "$RUNTIME_DIR/$host_wayland_display" ]; then
+    wayland_socket="$RUNTIME_DIR/$host_wayland_display"
+else
+    unset WAYLAND_DISPLAY
+fi
+
+x11_allowed=0
+if has_item x11 "${APP_SOCKETS[@]}" || has_item fallback-x11 "${APP_SOCKETS[@]}"; then
+    x11_allowed=1
+else
+    unset DISPLAY
+fi
+
+pulse_dir=""
+if has_item pulseaudio "${APP_SOCKETS[@]}" && [ -d "$RUNTIME_DIR/pulse" ]; then
+    pulse_dir="$RUNTIME_DIR/pulse"
+    export PULSE_SERVER="unix:$RUNTIME_DIR/pulse/native"
+else
+    unset PULSE_SERVER
+fi
+
+session_bus_socket=""
+if [ @@APP_ALLOW_SESSION_BUS@@ -eq 1 ] && [ -S "$RUNTIME_DIR/bus" ]; then
+    session_bus_socket="$RUNTIME_DIR/bus"
+else
+    unset DBUS_SESSION_BUS_ADDRESS
+fi
+
+args=(
+    "$BWRAP"
+    --die-with-parent
+    --unshare-pid
+    --tmpfs /
+    --proc /proc
+    --dir /app
+    --ro-bind "$APPDIR/app" /app
+)
+
+if [ @@APP_SHARE_NETWORK@@ -eq 0 ]; then
+    args+=(--unshare-net)
+fi
+if [ @@APP_SHARE_IPC@@ -eq 0 ]; then
+    args+=(--unshare-ipc)
+fi
+
+for d in usr etc var opt srv sys; do
+    if [ -e "/$d" ]; then
+        args+=(--ro-bind "/$d" "/$d")
+    fi
+done
+for d in bin sbin lib lib32 lib64 libx32; do
+    if [ -L "/$d" ]; then
+        args+=(--symlink "$(readlink "/$d")" "/$d")
+    elif [ -e "/$d" ]; then
+        args+=(--ro-bind "/$d" "/$d")
+    fi
+done
+
+if [ -e /run ]; then
+    args+=(--ro-bind /run /run)
+fi
+if [ -d /run/dbus ]; then
+    if [ @@APP_ALLOW_SYSTEM_BUS@@ -eq 1 ]; then
+        args+=(--bind /run/dbus /run/dbus)
+    else
+        args+=(--tmpfs /run/dbus)
+    fi
+fi
+
+if has_item all "${APP_DEVICES[@]}"; then
+    args+=(--dev-bind /dev /dev)
+else
+    args+=(--dev /dev)
+    if has_item dri "${APP_DEVICES[@]}"; then
+        if [ -e /dev/dri ]; then
+            args+=(--dev-bind /dev/dri /dev/dri)
+        fi
+        for nv in /dev/nvidia* /dev/nvidia-caps; do
+            if [ -e "$nv" ]; then
+                args+=(--dev-bind "$nv" "$nv")
+            fi
+        done
+    fi
+    if has_item kvm "${APP_DEVICES[@]}" && [ -e /dev/kvm ]; then
+        args+=(--dev-bind /dev/kvm /dev/kvm)
+    fi
+fi
+
+args+=(--tmpfs /tmp)
+if [ "$x11_allowed" -eq 1 ] && [ -d /tmp/.X11-unix ]; then
+    args+=(--dir /tmp/.X11-unix --ro-bind /tmp/.X11-unix /tmp/.X11-unix)
+fi
+
+if [ "$home_rw" -eq 1 ]; then
+    args+=(--dir /home --dir "$HOME" --bind "$HOME" "$HOME")
+else
+    args+=(--dir /home --dir "$HOME")
+    for entry in "$HOME"/* "$HOME"/.[!.]* "$HOME"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        if [ -L "$entry" ]; then
+            args+=(--symlink "$(readlink "$entry")" "$entry")
+        else
+            args+=(--ro-bind "$entry" "$entry")
+        fi
+    done
+    args+=(--bind "$APP_DATA_ROOT" "$APP_DATA_ROOT")
+fi
+
+for fs in "${APP_FILESYSTEMS[@]}"; do
+    case "$fs" in
+        home|home:rw|home:ro) continue ;;
+    esac
+    mode=rw
+    case "$fs" in
+        *:ro) mode=ro; fs="${fs%:ro}" ;;
+        *:rw) mode=rw; fs="${fs%:rw}" ;;
+        *:create) mode=rw; fs="${fs%:create}" ;;
+    esac
+    case "$fs" in
+        host|host:*)
+            printf 'AppRun: warning: host filesystem grant is not supported: %s\n' "$fs" >&2
+            continue
+            ;;
+        xdg-*)
+            printf 'AppRun: warning: XDG filesystem grant is not supported: %s\n' "$fs" >&2
+            continue
+            ;;
+    esac
+    if [[ "$fs" == "~/"* ]]; then
+        path="$HOME/${fs#\\~/}"
+    else
+        path="$fs"
+    fi
+    if [[ "$path" != /* ]]; then
+        printf 'AppRun: warning: unsupported filesystem grant: %s\n' "$fs" >&2
+        continue
+    fi
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        if [ "$mode" = ro ]; then
+            args+=(--ro-bind "$path" "$path")
+        else
+            args+=(--bind "$path" "$path")
+        fi
+    else
+        printf 'AppRun: warning: filesystem path does not exist: %s\n' "$path" >&2
+    fi
+done
+
+if [ "$home_rw" -eq 0 ]; then
+    for rel in "${APP_PERSISTENT[@]}"; do
+        args+=(--bind "$APP_DATA_ROOT/$rel" "$HOME/$rel")
+    done
+    args+=(--chmod 0555 /home --chmod 0555 "$HOME")
+fi
+
+for rel in "${APP_BLOCKED_FILES[@]}"; do
+    secret="$HOME/$rel"
+    if [ -e "$secret" ]; then
+        target=$(realpath -e -- "$secret" 2>/dev/null || true)
+        if [ -n "$target" ]; then
+            args+=(--ro-bind /dev/null "$target")
+        fi
+    fi
+done
+for rel in "${APP_BLOCKED_DIRS[@]}"; do
+    secret="$HOME/$rel"
+    if [ -d "$secret" ]; then
+        target=$(realpath -e -- "$secret" 2>/dev/null || true)
+        if [ -n "$target" ]; then
+            args+=(--tmpfs "$target")
+        fi
+    fi
+done
+for rel in "${APP_BLOCKED_SSH_PATTERNS[@]}"; do
+    for secret in "$HOME"/$rel; do
+        if [ -e "$secret" ] || [ -L "$secret" ]; then
+            target=$(realpath -e -- "$secret" 2>/dev/null || true)
+            if [ -n "$target" ]; then
+                args+=(--ro-bind /dev/null "$target")
+            fi
+        fi
+    done
+done
+
+if [ "$runtime_private" -eq 1 ]; then
+    args+=(--tmpfs "$RUNTIME_DIR" --chmod 0700 "$RUNTIME_DIR")
+    if [ -n "$wayland_socket" ]; then
+        args+=(--bind "$wayland_socket" "$wayland_socket")
+    fi
+    if [ -n "$pulse_dir" ]; then
+        args+=(--bind "$pulse_dir" "$pulse_dir")
+    fi
+    if [ -n "$session_bus_socket" ]; then
+        args+=(--bind "$session_bus_socket" "$session_bus_socket")
+    fi
+fi
+
+args+=(-- /bin/sh -c 'exec "$@"' sh "${APP_COMMAND[@]}" "${app_args[@]}")
+
+if command -v setpriv >/dev/null 2>&1; then
+    exec setpriv --ambient-caps=-all --inh-caps=-all -- "${args[@]}"
+else
+    exec "${args[@]}"
+fi
+"""
+
+
+def generate_apprun(
+    meta: FlatpakMetadata,
+    app_files: Path,
+    command: tuple[str, tuple[str, ...]],
+    options: BuildOptions,
+) -> str:
+    executable, command_args = command
+    lib_dirs = tuple(f"/app/{rel}" for rel in app_library_dirs(app_files))
+    lib_dirs = (*lib_dirs, "/app/.f2a-libs")
+
+    env_lines = []
+    for key, value in meta.environment.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise ValueError(f"invalid environment variable name: {key!r}")
+        env_lines.append(f"export {key}={shlex.quote(value)}")
+    env_exports = "\n".join(env_lines)
+
+    allow_session_bus = (
+        options.allow_session_bus
+        or bool(meta.session_bus)
+        or "session-bus" in meta.sockets
+    )
+    allow_system_bus = (
+        options.allow_system_bus
+        or bool(meta.system_bus)
+        or "system-bus" in meta.sockets
+    )
+
+    replacements = {
+        "@@APP_ID@@": shlex.quote(meta.app_id),
+        "@@APP_COMMAND@@": _quote_array((executable, *command_args)),
+        "@@APP_SOCKETS@@": _quote_array(meta.sockets),
+        "@@APP_DEVICES@@": _quote_array(meta.devices),
+        "@@APP_FILESYSTEMS@@": _quote_array(meta.filesystems),
+        "@@APP_PERSISTENT@@": _quote_array(
+            tuple(validate_persistent_path(path) for path in meta.persistent)
+        ),
+        "@@APP_BLOCKED_FILES@@": _quote_array(BLOCKED_FILES),
+        "@@APP_BLOCKED_DIRS@@": _quote_array(BLOCKED_DIRS),
+        "@@APP_BLOCKED_SSH_PATTERNS@@": _quote_array(BLOCKED_SSH_PATTERNS),
+        "@@APP_LIB_DIRS@@": _quote_array(lib_dirs),
+        "@@APP_ENV_EXPORTS@@": env_exports,
+        "@@APP_SHARE_NETWORK@@": "1" if "network" in meta.shared else "0",
+        "@@APP_SHARE_IPC@@": "1" if "ipc" in meta.shared else "0",
+        "@@APP_HOME_RW@@": "1" if options.home_rw else "0",
+        "@@APP_ALLOW_SESSION_BUS@@": "1" if allow_session_bus else "0",
+        "@@APP_ALLOW_SYSTEM_BUS@@": "1" if allow_system_bus else "0",
+    }
+    apprun = APPRUN_TEMPLATE
+    for marker, value in replacements.items():
+        apprun = apprun.replace(marker, value)
+    return apprun
+
+
+def assemble_appdir(
+    meta: FlatpakMetadata,
+    app_files: Path,
+    appdir: Path,
+    arch: str,
+    options: BuildOptions,
+) -> None:
+    del arch  # The arch is used by the packager, not by the AppDir itself.
+    appdir.mkdir(parents=True, exist_ok=True)
+    app_dest = appdir / "app"
+    if app_dest.exists():
+        raise FileExistsError(f"AppDir already contains {app_dest}")
+    shutil.copytree(app_files, app_dest, symlinks=True)
+
+    command = resolve_command(meta.command, app_dest)
+    apprun_path = appdir / "AppRun"
+    apprun_path.write_text(generate_apprun(meta, app_dest, command, options))
+    apprun_path.chmod(0o755)
+
+    desktop_source = app_dest / "share" / "applications" / f"{meta.app_id}.desktop"
+    if not desktop_source.is_file():
+        desktop_candidates = sorted(
+            (app_dest / "share" / "applications").glob("*.desktop")
+        )
+        if not desktop_candidates:
+            raise FileNotFoundError(f"no .desktop file found for {meta.app_id}")
+        desktop_source = desktop_candidates[0]
+    desktop_text = desktop_source.read_text()
+    desktop_rewritten = rewrite_desktop(desktop_text, meta.app_id)
+    (appdir / f"{meta.app_id}.desktop").write_text(desktop_rewritten)
+
+    icon_name = desktop_icon_name(desktop_rewritten, meta.app_id)
+    icon = find_icon(app_dest, icon_name, meta.app_id)
+    if icon is None:
+        raise FileNotFoundError(f"no icon found for {meta.app_id}")
+    shutil.copy2(icon, appdir / f"{icon_name}{icon.suffix}")
+
+    if options.bundle_missing_libs:
+        runtime_files = find_runtime_files(meta)
+        bundle_missing_libs(app_dest, runtime_files, options.verbose)
+
+
+def run_command(
+    args: list[str],
+    *,
+    capture: bool = True,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(
+        args,
+        check=False,
+        text=True,
+        capture_output=capture,
+        env=env,
+    )
+    if check and result.returncode != 0:
+        stderr = result.stderr if capture else ""
+        stdout = result.stdout if capture else ""
+        detail = (stderr or stdout).strip()
+        raise RuntimeError(
+            f"command failed ({result.returncode}): {' '.join(args)}"
+            + (f"\n{detail}" if detail else "")
+        )
+    return result
+
+
+def flatpak_output(*args: str) -> str:
+    return run_command(["flatpak", *args]).stdout.strip()
+
+
+def find_runtime_files(meta: FlatpakMetadata) -> Path:
+    if not meta.runtime:
+        raise ValueError(f"{meta.app_id} metadata has no runtime")
+    location = flatpak_output("info", "--show-location", meta.runtime)
+    return Path(location) / "files"
+
+
+def runtime_library_index(runtime_files: Path) -> dict[str, Path]:
+    index: dict[str, Path] = {}
+    for path in runtime_files.rglob("*.so*"):
+        if path.is_symlink():
+            resolved = path.resolve()
+            if not resolved.is_file():
+                continue
+            index.setdefault(path.name, resolved)
+        elif path.is_file():
+            index[path.name] = path
+    return index
+
+
+def is_elf(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            return handle.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+def bundle_missing_libs(
+    app_files: Path, runtime_files: Path, verbose: int = 0
+) -> tuple[str, ...]:
+    dest = app_files / ".f2a-libs"
+    dest.mkdir(exist_ok=True)
+    lib_dirs = [app_files / rel for rel in app_library_dirs(app_files)]
+    lib_dirs.append(dest)
+    elf_files = [
+        path
+        for path in app_files.rglob("*")
+        if path.is_file() and not path.is_symlink() and is_elf(path)
+    ]
+    copied: list[str] = []
+    runtime_index: dict[str, Path] | None = None
+    missing_re = re.compile(r"^\s*(\S+)\s+=>\s+not found\s*$")
+    for _ in range(32):
+        missing: set[str] = set()
+        env = os.environ.copy()
+        env["LD_LIBRARY_PATH"] = ":".join(str(path) for path in lib_dirs)
+        for elf in elf_files:
+            result = run_command(["ldd", str(elf)], capture=True, check=False, env=env)
+            for line in (result.stdout + "\n" + result.stderr).splitlines():
+                match = missing_re.match(line)
+                if match:
+                    missing.add(match.group(1))
+        for soname in sorted(missing):
+            target = dest / soname
+            if target.exists():
+                continue
+            if runtime_index is None:
+                log.info("Indexing Flatpak runtime libraries")
+                runtime_index = runtime_library_index(runtime_files)
+            source = runtime_index.get(soname)
+            if source is None:
+                log.warning("no Flatpak runtime copy of %s", soname)
+                continue
+            shutil.copy2(source, target)
+            copied.append(soname)
+            if verbose:
+                log.info("bundled missing library %s", soname)
+            if is_elf(target):
+                elf_files.append(target)
+        if not any((dest / name).exists() for name in missing):
+            break
+    return tuple(sorted(copied))
+
+
+def app_arch(app_id: str) -> str:
+    ref = flatpak_output("info", "--show-ref", app_id)
+    parts = ref.split("/")
+    if len(parts) >= 3:
+        return parts[2]
+    machine = os.uname().machine
+    return {"amd64": "x86_64"}.get(machine, machine)
+
+
+def ensure_appimagetool(explicit: Path | None, arch: str) -> Path:
+    if explicit is not None:
+        if not explicit.is_file():
+            raise FileNotFoundError(f"appimagetool not found: {explicit}")
+        return explicit
+    env_tool = os.environ.get("APPIMAGETOOL")
+    if env_tool:
+        path = Path(env_tool)
+        if not path.is_file():
+            raise FileNotFoundError(f"APPIMAGETOOL not found: {path}")
+        return path
+    found = shutil.which("appimagetool")
+    if found:
+        return Path(found)
+    cache_root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    cached = cache_root / "flatpak2appimage" / f"appimagetool-{arch}.AppImage"
+    if cached.is_file():
+        return cached
+    url = f"{APPIMAGETOOL_URL}/appimagetool-{arch}.AppImage"
+    log.info("downloading appimagetool from %s", url)
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    temporary = cached.with_suffix(".download")
+    urllib.request.urlretrieve(url, temporary)
+    temporary.chmod(0o755)
+    temporary.replace(cached)
+    return cached
+
+
+def build_appimage(
+    appdir: Path, output: Path, arch: str, tool: Path, verbose: int
+) -> None:
+    env = os.environ.copy()
+    env["ARCH"] = arch
+    env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+    args = [str(tool), "--no-appstream"]
+    if verbose:
+        args.append("--verbose")
+    args.extend([str(appdir), str(output)])
+    log.info("packaging %s", output)
+    run_command(args, capture=not verbose, check=True, env=env)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Turn an installed Flatpak app into a lightweight AppImage that "
+            "runs against host libraries inside a bubblewrap sandbox."
+        )
+    )
+    parser.add_argument("app_id", help="Flatpak application ID")
+    parser.add_argument("--output", "-o", type=Path, help="output AppImage path")
+    parser.add_argument(
+        "--appdir", type=Path, help="build into this AppDir (must be empty)"
+    )
+    parser.add_argument(
+        "--keep-appdir", action="store_true", help="keep the temporary AppDir"
+    )
+    parser.add_argument(
+        "--no-package",
+        action="store_true",
+        help="assemble the AppDir but do not run appimagetool",
+    )
+    parser.add_argument(
+        "--bundle-missing-libs",
+        action="store_true",
+        help="copy runtime libraries that the host lacks into the AppDir",
+    )
+    parser.add_argument(
+        "--home-rw",
+        action="store_true",
+        help="make the home directory writable (credential masks still apply)",
+    )
+    parser.add_argument(
+        "--session-bus",
+        action="store_true",
+        help="expose the host session D-Bus even if metadata does not request it",
+    )
+    parser.add_argument(
+        "--system-bus",
+        action="store_true",
+        help="expose the host system D-Bus even if metadata does not request it",
+    )
+    parser.add_argument(
+        "--appimagetool",
+        type=Path,
+        help="path to appimagetool (otherwise PATH, cache, or download)",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
+        help="increase logging verbosity",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    level = logging.DEBUG if args.verbose else logging.INFO
+    logging.basicConfig(level=level, format="%(levelname)s: %(message)s")
+
+    meta = parse_metadata(flatpak_output("info", "--show-metadata", args.app_id))
+    location = Path(flatpak_output("info", "--show-location", args.app_id))
+    app_files = location / "files"
+    if not app_files.is_dir():
+        raise FileNotFoundError(f"Flatpak app files not found: {app_files}")
+
+    arch = app_arch(args.app_id)
+    options = BuildOptions(
+        bundle_missing_libs=args.bundle_missing_libs,
+        home_rw=args.home_rw,
+        allow_session_bus=args.session_bus,
+        allow_system_bus=args.system_bus,
+        verbose=args.verbose,
+    )
+
+    temporary_dir: Path | None = None
+    if args.appdir is not None:
+        appdir = args.appdir
+        if appdir.exists() and any(appdir.iterdir()):
+            raise FileExistsError(f"AppDir is not empty: {appdir}")
+        appdir.mkdir(parents=True, exist_ok=True)
+    else:
+        temporary_dir = Path(
+            tempfile.mkdtemp(prefix=f"flatpak2appimage-{args.app_id}-")
+        )
+        temporary_dir.chmod(0o755)
+        appdir = temporary_dir
+
+    try:
+        assemble_appdir(meta, app_files, appdir, arch, options)
+        if args.no_package:
+            log.info("AppDir ready: %s", appdir)
+            if temporary_dir is not None:
+                temporary_dir = None
+            return 0
+        output = args.output
+        if output is None:
+            output = Path.cwd() / f"{args.app_id}-{arch}.AppImage"
+        tool = ensure_appimagetool(args.appimagetool, arch)
+        build_appimage(appdir, output, arch, tool, args.verbose)
+        log.info("wrote %s", output)
+    finally:
+        if temporary_dir is not None and not args.keep_appdir:
+            shutil.rmtree(temporary_dir, ignore_errors=True)
+        elif temporary_dir is not None:
+            log.info("kept AppDir: %s", temporary_dir)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

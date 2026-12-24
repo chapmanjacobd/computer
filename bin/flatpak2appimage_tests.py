@@ -1,0 +1,438 @@
+#!/usr/bin/env pytest
+# 0BSD (BSD Zero Clause)
+
+"""Tests for flatpak2appimage."""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_SCRIPT = Path(__file__).with_name("flatpak2appimage")
+_LOADER = importlib.machinery.SourceFileLoader("flatpak2appimage", str(_SCRIPT))
+_SPEC = importlib.util.spec_from_loader("flatpak2appimage", _LOADER)
+assert _SPEC is not None
+f2a = importlib.util.module_from_spec(_SPEC)
+sys.modules["flatpak2appimage"] = f2a
+_LOADER.exec_module(f2a)
+
+
+SRB2_METADATA = """\
+[Application]
+name=org.srb2.SRB2
+runtime=org.freedesktop.Platform/x86_64/26.08
+sdk=org.freedesktop.Sdk/x86_64/26.08
+command=release.sh
+
+[Context]
+shared=ipc;network;
+sockets=fallback-x11;pulseaudio;wayland;
+devices=all;
+persistent=.srb2;
+
+[Environment]
+SRB2WADDIR=/app/share/games/srb2
+
+[Extension org.srb2.SRB2.Debug]
+directory=lib/debug
+autodelete=true
+no-autodownload=true
+"""
+
+
+def write_executable(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+def test_parse_metadata_reads_srb2_example() -> None:
+    meta = f2a.parse_metadata(SRB2_METADATA)
+
+    assert meta.app_id == "org.srb2.SRB2"
+    assert meta.runtime == "org.freedesktop.Platform/x86_64/26.08"
+    assert meta.command == "release.sh"
+    assert meta.shared == ("ipc", "network")
+    assert meta.sockets == ("fallback-x11", "pulseaudio", "wayland")
+    assert meta.devices == ("all",)
+    assert meta.persistent == (".srb2",)
+    assert meta.filesystems == ()
+    assert meta.environment == {"SRB2WADDIR": "/app/share/games/srb2"}
+
+
+def test_parse_metadata_defaults_missing_context_lists() -> None:
+    meta = f2a.parse_metadata(
+        "[Application]\n"
+        "name=org.example.Bare\n"
+        "runtime=org.freedesktop.Platform/x86_64/24.08\n"
+        "command=bare\n"
+    )
+
+    assert meta.shared == ()
+    assert meta.sockets == ()
+    assert meta.devices == ()
+    assert meta.persistent == ()
+    assert meta.filesystems == ()
+    assert meta.environment == {}
+    assert meta.session_bus == {}
+    assert meta.system_bus == {}
+
+
+def test_parse_metadata_reads_bus_policy_and_filesystems() -> None:
+    meta = f2a.parse_metadata(
+        "[Application]\n"
+        "name=org.example.App\n"
+        "runtime=runtime/x86_64/1\n"
+        "command=app\n"
+        "\n"
+        "[Context]\n"
+        "filesystems=home;xdg-download:ro;/mnt/data;\n"
+        "\n"
+        "[Session Bus Policy]\n"
+        "org.freedesktop.portal.*=talk\n"
+        "org.example.Service=own\n"
+        "\n"
+        "[System Bus Policy]\n"
+        "org.freedesktop.UDisks2=talk\n"
+    )
+
+    assert meta.filesystems == ("home", "xdg-download:ro", "/mnt/data")
+    assert meta.session_bus == {
+        "org.freedesktop.portal.*": "talk",
+        "org.example.Service": "own",
+    }
+    assert meta.system_bus == {"org.freedesktop.UDisks2": "talk"}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (".srb2", ".srb2"),
+        (".config/MyApp", ".config/MyApp"),
+    ],
+)
+def test_validate_persistent_path_accepts_relative_paths(
+    value: str, expected: str
+) -> None:
+    assert f2a.validate_persistent_path(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "/absolute", "..", "a/../b", "../escape", "a/.."],
+)
+def test_validate_persistent_path_rejects_escape_attempts(value: str) -> None:
+    with pytest.raises(ValueError):
+        f2a.validate_persistent_path(value)
+
+
+def test_rewrite_desktop_replaces_exec_and_drops_tryexec() -> None:
+    desktop = (
+        "[Desktop Entry]\n"
+        "Version=1.0\n"
+        "Type=Application\n"
+        "Name=Sonic Robo Blast 2\n"
+        "TryExec=srb2\n"
+        "Exec=release.sh %U\n"
+        "Icon=org.srb2.SRB2\n"
+        "Terminal=false\n"
+    )
+
+    rewritten = f2a.rewrite_desktop(desktop, "org.srb2.SRB2")
+
+    assert "Exec=AppRun %U\n" in rewritten
+    assert "TryExec=" not in rewritten
+    assert "Name=Sonic Robo Blast 2\n" in rewritten
+    assert "Icon=org.srb2.SRB2\n" in rewritten
+
+
+def test_rewrite_desktop_adds_missing_icon() -> None:
+    rewritten = f2a.rewrite_desktop(
+        "[Desktop Entry]\nType=Application\nName=Demo\nExec=demo\n",
+        "org.example.Demo",
+    )
+
+    assert "Icon=org.example.Demo\n" in rewritten
+
+
+def test_find_icon_prefers_largest_png(tmp_path: Path) -> None:
+    icons = tmp_path / "share" / "icons" / "hicolor"
+    for size in (48, 256, 128):
+        path = icons / f"{size}x{size}" / "apps" / "org.example.Demo.png"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"png")
+    svg = icons / "scalable" / "apps" / "org.example.Demo.svg"
+    svg.parent.mkdir(parents=True)
+    svg.write_text("<svg/>")
+
+    found = f2a.find_icon(tmp_path, "org.example.Demo", "org.example.Demo")
+
+    assert found == icons / "256x256" / "apps" / "org.example.Demo.png"
+
+
+def test_resolve_command_uses_app_bin_path(tmp_path: Path) -> None:
+    write_executable(tmp_path / "bin" / "release.sh", "#!/bin/sh\n")
+    write_executable(tmp_path / "bin" / "aid", "#!/bin/sh\n")
+
+    command, args = f2a.resolve_command("release.sh --flag", tmp_path)
+
+    assert command == "/app/bin/release.sh"
+    assert args == ("--flag",)
+
+
+def test_generated_apprun_runs_in_sandbox_and_masks_secrets(
+    tmp_path: Path,
+) -> None:
+    if shutil.which("bwrap") is None:
+        pytest.skip("bwrap is required for sandbox integration test")
+
+    app_files = tmp_path / "source-app"
+    script = """\
+#!/bin/sh
+set -eu
+printf 'arg=%s\\n' "$1"
+cat /app/share/marker
+printf 'public=%s\\n' "$(cat "$HOME/public")"
+if cat "$HOME/.netrc" >/dev/null 2>&1; then
+    echo LEAK_FILE
+else
+    echo SECRET_FILE_HIDDEN
+fi
+if cat "$HOME/.gnupg/secret" >/dev/null 2>&1; then
+    echo LEAK_DIR
+else
+    echo SECRET_DIR_HIDDEN
+fi
+if cat "$HOME/.ssh/id_rsa" >/dev/null 2>&1; then
+    echo LEAK_SSH
+else
+    echo SECRET_SSH_HIDDEN
+fi
+printf 'env=%s\\n' "$GREETING"
+if touch "$HOME/home-write-test" 2>/dev/null; then
+    echo HOME_WRITABLE
+else
+    echo HOME_RO
+fi
+if touch "$XDG_CACHE_HOME/cache-test" 2>/dev/null; then
+    echo CACHE_WRITABLE
+fi
+mkdir -p "$HOME/.myapp"
+printf 'saved\\n' > "$HOME/.myapp/save"
+cat "$HOME/.myapp/save"
+if [ -S "$XDG_RUNTIME_DIR/wayland-test" ]; then
+    echo WAYLAND_VISIBLE
+fi
+printf 'dbus=%s\\n' "${DBUS_SESSION_BUS_ADDRESS-unset}"
+"""
+    write_executable(app_files / "bin" / "hello.sh", script)
+    (app_files / "share").mkdir(parents=True)
+    (app_files / "share" / "marker").write_text("marker-text\n")
+    apps = app_files / "share" / "applications"
+    apps.mkdir(parents=True)
+    (apps / "org.example.Test.desktop").write_text(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Demo\n"
+        "Exec=hello.sh\n"
+        "Icon=org.example.Test\n"
+    )
+    icons = app_files / "share" / "icons" / "hicolor" / "128x128" / "apps"
+    icons.mkdir(parents=True)
+    (icons / "org.example.Test.png").write_bytes(b"png")
+
+    metadata_text = (
+        "[Application]\n"
+        "name=org.example.Test\n"
+        "runtime=org.freedesktop.Platform/x86_64/24.08\n"
+        "command=hello.sh\n"
+        "\n"
+        "[Context]\n"
+        "shared=\n"
+        "sockets=wayland;\n"
+        "devices=all;\n"
+        "persistent=.myapp;\n"
+        "\n"
+        "[Environment]\n"
+        "GREETING=hello world\n"
+    )
+    home = tmp_path / "home"
+    (home / ".gnupg").mkdir(parents=True)
+    (home / ".gnupg" / "secret").write_text("private\n")
+    (home / ".ssh").mkdir()
+    (home / ".ssh" / "id_rsa").write_text("private key\n")
+    (home / ".netrc").write_text("token\n")
+    (home / "public").write_text("public-text\n")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(str(runtime / "wayland-test"))
+    try:
+        appdir = tmp_path / "Demo.AppDir"
+        f2a.assemble_appdir(
+            f2a.parse_metadata(metadata_text),
+            app_files,
+            appdir,
+            "x86_64",
+            f2a.BuildOptions(),
+        )
+        env = os.environ.copy()
+        env.update(
+            {
+                "HOME": str(home),
+                "XDG_RUNTIME_DIR": str(runtime),
+                "WAYLAND_DISPLAY": "wayland-test",
+                "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/9999/bus",
+            }
+        )
+        result = subprocess.run(
+            [str(appdir / "AppRun"), "hello"],
+            cwd=str(home),
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    finally:
+        sock.close()
+
+    assert result.returncode == 0, result.stderr
+    assert "arg=hello" in result.stdout
+    assert "marker-text" in result.stdout
+    assert "public=public-text" in result.stdout
+    assert "SECRET_FILE_HIDDEN" in result.stdout
+    assert "SECRET_DIR_HIDDEN" in result.stdout
+    assert "SECRET_SSH_HIDDEN" in result.stdout
+    assert "LEAK" not in result.stdout
+    assert "env=hello world" in result.stdout
+    assert "HOME_RO" in result.stdout
+    assert "CACHE_WRITABLE" in result.stdout
+    assert "WAYLAND_VISIBLE" in result.stdout
+    assert "dbus=unset" in result.stdout
+    assert not (home / "home-write-test").exists()
+    persisted = home / ".var" / "app" / "org.example.Test" / ".myapp" / "save"
+    assert persisted.read_text() == "saved\n"
+    assert (home / ".var" / "app" / "org.example.Test" / "config").is_dir()
+    assert (appdir / "AppRun").stat().st_mode & 0o111
+    assert (appdir / "org.example.Test.desktop").is_file()
+    assert (appdir / "org.example.Test.png").is_file()
+
+
+def test_bundle_missing_libs_copies_only_runtime_dependencies(
+    tmp_path: Path,
+) -> None:
+    if shutil.which("cc") is None:
+        pytest.skip("cc is required to build a test executable")
+
+    runtime_files = tmp_path / "runtime" / "files"
+    runtime_libdir = runtime_files / "lib" / "x86_64-linux-gnu"
+    runtime_libdir.mkdir(parents=True)
+    library_source = tmp_path / "lib.c"
+    library_source.write_text("int f(void) { return 7; }\n")
+    subprocess.run(
+        [
+            "cc",
+            "-shared",
+            "-fPIC",
+            "-Wl,-soname,libf2atest.so.1",
+            "-o",
+            str(runtime_libdir / "libf2atest.so.1"),
+            str(library_source),
+        ],
+        check=True,
+    )
+    app_files = tmp_path / "app"
+    (app_files / "bin").mkdir(parents=True)
+    subprocess.run(
+        [
+            "cc",
+            "-x",
+            "c",
+            "-",
+            "-o",
+            str(app_files / "bin" / "demo"),
+            "-L",
+            str(runtime_libdir),
+            "-Wl,--no-as-needed",
+            "-l:libf2atest.so.1",
+        ],
+        input="int f(void); int main(void) { return f() == 7 ? 0 : 1; }\n",
+        text=True,
+        check=True,
+    )
+
+    copied = f2a.bundle_missing_libs(app_files, runtime_files)
+
+    assert copied == ("libf2atest.so.1",)
+    assert (app_files / ".f2a-libs" / "libf2atest.so.1").is_file()
+    assert not (app_files / ".f2a-libs" / "libc.so.6").exists()
+    run = subprocess.run(
+        [str(app_files / "bin" / "demo")],
+        env={
+            **os.environ,
+            "LD_LIBRARY_PATH": str(app_files / ".f2a-libs"),
+        },
+        check=False,
+    )
+    assert run.returncode == 0
+
+
+def test_home_rw_option_enables_home_writes(tmp_path: Path) -> None:
+    if shutil.which("bwrap") is None:
+        pytest.skip("bwrap is required for sandbox integration test")
+
+    app_files = tmp_path / "app-src"
+    write_executable(
+        app_files / "bin" / "writehome",
+        "#!/bin/sh\n"
+        'if touch "$HOME/written-by-app"; then echo WRITABLE; else echo DENIED; fi\n',
+    )
+    apps = app_files / "share" / "applications"
+    apps.mkdir(parents=True)
+    (apps / "org.example.Write.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Write\nExec=writehome\n"
+    )
+    icons = app_files / "share" / "icons" / "hicolor" / "128x128" / "apps"
+    icons.mkdir(parents=True)
+    (icons / "org.example.Write.png").write_bytes(b"png")
+    metadata = f2a.parse_metadata(
+        "[Application]\n"
+        "name=org.example.Write\n"
+        "runtime=org.freedesktop.Platform/x86_64/24.08\n"
+        "command=writehome\n"
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    appdir = tmp_path / "Write.AppDir"
+    f2a.assemble_appdir(
+        metadata,
+        app_files,
+        appdir,
+        "x86_64",
+        f2a.BuildOptions(home_rw=True),
+    )
+    env = os.environ.copy()
+    env.update({"HOME": str(home), "XDG_RUNTIME_DIR": str(runtime)})
+    result = subprocess.run(
+        [str(appdir / "AppRun")],
+        cwd=str(home),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "WRITABLE" in result.stdout
+    assert (home / "written-by-app").exists()
