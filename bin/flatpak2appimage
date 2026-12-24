@@ -5,8 +5,12 @@
 
 The default conversion keeps the application in its ``/app`` layout, runs it
 against the host's own libraries and drivers, and uses bubblewrap to provide a
-small read-only view of the host with the usual credential files hidden.  The
-Flatpak runtime is not copied unless ``--bundle-missing-libs`` is requested.
+small read-only view of the host with the usual credential files hidden.  XDG
+user directories use the host's conventional ``~/.config``, ``~/.cache``,
+``~/.local/share``, and ``~/.local/state`` locations; use
+``--xdg-layout=flatpak`` for the Flatpak-style ``~/.var/app/<app-id>``
+layout.  The Flatpak runtime is not copied unless ``--bundle-missing-libs``
+is requested.
 """
 
 from __future__ import annotations
@@ -83,12 +87,16 @@ class FlatpakMetadata:
     system_bus: dict[str, str]
 
 
+XDG_LAYOUTS = ("host-xdg", "flatpak")
+
+
 @dataclass(frozen=True)
 class BuildOptions:
     bundle_missing_libs: bool = False
     home_rw: bool = False
     allow_session_bus: bool = False
     allow_system_bus: bool = False
+    xdg_layout: str = "host-xdg"
     verbose: int = 0
 
 
@@ -292,15 +300,7 @@ has_item() {
 : "${HOME:?HOME is not set}"
 unset LD_PRELOAD
 
-APP_DATA_ROOT="$HOME/.var/app/$APP_ID"
-mkdir -p \
-    "$APP_DATA_ROOT/config" \
-    "$APP_DATA_ROOT/cache" \
-    "$APP_DATA_ROOT/data" \
-    "$APP_DATA_ROOT/.local/state"
-for rel in "${APP_PERSISTENT[@]}"; do
-    mkdir -p "$APP_DATA_ROOT/$rel"
-done
+@@APP_XDG_SETUP@@
 
 BWRAP=$(command -v bwrap || true)
 if [ -z "$BWRAP" ]; then
@@ -312,7 +312,7 @@ RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 if [ -d "$RUNTIME_DIR" ]; then
     runtime_private=1
 else
-    RUNTIME_DIR="$APP_DATA_ROOT/runtime"
+    RUNTIME_DIR="$APP_RUNTIME_FALLBACK"
     mkdir -p "$RUNTIME_DIR"
     chmod 700 "$RUNTIME_DIR"
     export XDG_RUNTIME_DIR="$RUNTIME_DIR"
@@ -327,10 +327,6 @@ for fs in "${APP_FILESYSTEMS[@]}"; do
 done
 
 export PATH="/app/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin"
-export XDG_CONFIG_HOME="$APP_DATA_ROOT/config"
-export XDG_CACHE_HOME="$APP_DATA_ROOT/cache"
-export XDG_DATA_HOME="$APP_DATA_ROOT/data"
-export XDG_STATE_HOME="$APP_DATA_ROOT/.local/state"
 export XDG_CONFIG_DIRS="/app/etc/xdg:/etc/xdg"
 export XDG_DATA_DIRS="/app/share:/usr/local/share:/usr/share"
 export TMPDIR=/tmp
@@ -455,8 +451,10 @@ else
             args+=(--ro-bind "$entry" "$entry")
         fi
     done
-    args+=(--bind "$APP_DATA_ROOT" "$APP_DATA_ROOT")
+    @@APP_HOME_EXTRA_MOUNT@@
 fi
+
+@@APP_XDG_MOUNTS@@
 
 for fs in "${APP_FILESYSTEMS[@]}"; do
     case "$fs" in
@@ -500,7 +498,7 @@ done
 
 if [ "$home_rw" -eq 0 ]; then
     for rel in "${APP_PERSISTENT[@]}"; do
-        args+=(--bind "$APP_DATA_ROOT/$rel" "$HOME/$rel")
+        args+=(--bind "$APP_PERSISTENT_SOURCE_ROOT/$rel" "$HOME/$rel")
     done
     args+=(--chmod 0555 /home --chmod 0555 "$HOME")
 fi
@@ -557,12 +555,54 @@ fi
 """
 
 
+HOST_XDG_SETUP = """\
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+APP_PERSISTENT_SOURCE_ROOT="$HOME"
+for rel in "${APP_PERSISTENT[@]}"; do
+    mkdir -p "$HOME/$rel"
+done
+APP_RUNTIME_FALLBACK="$XDG_STATE_HOME/$APP_ID/runtime"
+"""
+
+
+FLATPAK_XDG_SETUP = """\
+APP_DATA_ROOT="$HOME/.var/app/$APP_ID"
+mkdir -p \
+    "$APP_DATA_ROOT/config" \
+    "$APP_DATA_ROOT/cache" \
+    "$APP_DATA_ROOT/data" \
+    "$APP_DATA_ROOT/.local/state"
+for rel in "${APP_PERSISTENT[@]}"; do
+    mkdir -p "$APP_DATA_ROOT/$rel"
+done
+export XDG_CONFIG_HOME="$APP_DATA_ROOT/config"
+export XDG_CACHE_HOME="$APP_DATA_ROOT/cache"
+export XDG_DATA_HOME="$APP_DATA_ROOT/data"
+export XDG_STATE_HOME="$APP_DATA_ROOT/.local/state"
+APP_PERSISTENT_SOURCE_ROOT="$APP_DATA_ROOT"
+APP_RUNTIME_FALLBACK="$APP_DATA_ROOT/runtime"
+"""
+
+
+HOST_XDG_MOUNTS = """\
+for xdg_dir in "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"; do
+    args+=(--bind "$xdg_dir" "$xdg_dir")
+done
+"""
+
+
 def generate_apprun(
     meta: FlatpakMetadata,
     app_files: Path,
     command: tuple[str, tuple[str, ...]],
     options: BuildOptions,
 ) -> str:
+    if options.xdg_layout not in XDG_LAYOUTS:
+        raise ValueError(f"unsupported xdg layout: {options.xdg_layout!r}")
     executable, command_args = command
     lib_dirs = tuple(f"/app/{rel}" for rel in app_library_dirs(app_files))
     lib_dirs = (*lib_dirs, "/app/.f2a-libs")
@@ -585,8 +625,20 @@ def generate_apprun(
         or "system-bus" in meta.sockets
     )
 
+    if options.xdg_layout == "host-xdg":
+        xdg_setup = HOST_XDG_SETUP.rstrip("\n")
+        xdg_mounts = HOST_XDG_MOUNTS.rstrip("\n")
+        home_extra_mount = ""
+    else:
+        xdg_setup = FLATPAK_XDG_SETUP.rstrip("\n")
+        xdg_mounts = ""
+        home_extra_mount = 'args+=(--bind "$APP_DATA_ROOT" "$APP_DATA_ROOT")'
+
     replacements = {
         "@@APP_ID@@": shlex.quote(meta.app_id),
+        "@@APP_XDG_SETUP@@": xdg_setup,
+        "@@APP_XDG_MOUNTS@@": xdg_mounts,
+        "@@APP_HOME_EXTRA_MOUNT@@": home_extra_mount,
         "@@APP_COMMAND@@": _quote_array((executable, *command_args)),
         "@@APP_SOCKETS@@": _quote_array(meta.sockets),
         "@@APP_DEVICES@@": _quote_array(meta.devices),
@@ -870,6 +922,7 @@ def requested_build_flags(args: argparse.Namespace) -> dict[str, object]:
         "home_rw": args.home_rw,
         "allow_session_bus": args.session_bus,
         "allow_system_bus": args.system_bus,
+        "xdg_layout": args.xdg_layout,
         "no_package": args.no_package,
         "output": (
             None if args.output is None else str(args.output.expanduser().resolve())
@@ -981,6 +1034,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="expose the host system D-Bus even if metadata does not request it",
     )
     parser.add_argument(
+        "--xdg-layout",
+        choices=XDG_LAYOUTS,
+        default="host-xdg",
+        help=(
+            "XDG user directory layout: host-xdg uses the host's "
+            "~/.config, ~/.cache, ~/.local/share and ~/.local/state "
+            "(default); flatpak uses ~/.var/app/<app-id>/..."
+        ),
+    )
+    parser.add_argument(
         "--appimagetool",
         type=Path,
         help="path to appimagetool (otherwise PATH, cache, or download)",
@@ -1057,6 +1120,7 @@ def main(argv: list[str] | None = None) -> int:
                 home_rw=args.home_rw,
                 allow_session_bus=args.session_bus,
                 allow_system_bus=args.system_bus,
+                xdg_layout=args.xdg_layout,
                 verbose=args.verbose,
             )
 

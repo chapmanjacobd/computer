@@ -203,6 +203,10 @@ set -eu
 printf 'arg=%s\\n' "$1"
 cat /app/share/marker
 printf 'public=%s\\n' "$(cat "$HOME/public")"
+printf 'xdg_config=%s\\n' "$XDG_CONFIG_HOME"
+printf 'xdg_cache=%s\\n' "$XDG_CACHE_HOME"
+printf 'xdg_data=%s\\n' "$XDG_DATA_HOME"
+printf 'xdg_state=%s\\n' "$XDG_STATE_HOME"
 if cat "$HOME/.netrc" >/dev/null 2>&1; then
     echo LEAK_FILE
 else
@@ -218,6 +222,11 @@ if cat "$HOME/.ssh/id_rsa" >/dev/null 2>&1; then
 else
     echo SECRET_SSH_HIDDEN
 fi
+if cat "$HOME/.config/gh/hosts.yml" >/dev/null 2>&1; then
+    echo LEAK_CONFIG_SECRET
+else
+    echo SECRET_CONFIG_HIDDEN
+fi
 printf 'env=%s\\n' "$GREETING"
 if touch "$HOME/home-write-test" 2>/dev/null; then
     echo HOME_WRITABLE
@@ -227,6 +236,10 @@ fi
 if touch "$XDG_CACHE_HOME/cache-test" 2>/dev/null; then
     echo CACHE_WRITABLE
 fi
+for d in "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"; do
+    touch "$d/xdg-test"
+done
+printf 'config-written\\n' > "$XDG_CONFIG_HOME/written-by-app"
 mkdir -p "$HOME/.myapp"
 printf 'saved\\n' > "$HOME/.myapp/save"
 cat "$HOME/.myapp/save"
@@ -271,6 +284,8 @@ printf 'dbus=%s\\n' "${DBUS_SESSION_BUS_ADDRESS-unset}"
     (home / ".gnupg" / "secret").write_text("private\n")
     (home / ".ssh").mkdir()
     (home / ".ssh" / "id_rsa").write_text("private key\n")
+    (home / ".config" / "gh").mkdir(parents=True)
+    (home / ".config" / "gh" / "hosts.yml").write_text("token\n")
     (home / ".netrc").write_text("token\n")
     (home / "public").write_text("public-text\n")
     runtime = tmp_path / "runtime"
@@ -287,6 +302,13 @@ printf 'dbus=%s\\n' "${DBUS_SESSION_BUS_ADDRESS-unset}"
             f2a.BuildOptions(),
         )
         env = os.environ.copy()
+        for name in (
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+        ):
+            env.pop(name, None)
         env.update(
             {
                 "HOME": str(home),
@@ -313,19 +335,137 @@ printf 'dbus=%s\\n' "${DBUS_SESSION_BUS_ADDRESS-unset}"
     assert "SECRET_FILE_HIDDEN" in result.stdout
     assert "SECRET_DIR_HIDDEN" in result.stdout
     assert "SECRET_SSH_HIDDEN" in result.stdout
+    assert "SECRET_CONFIG_HIDDEN" in result.stdout
     assert "LEAK" not in result.stdout
+    assert f"xdg_config={home / '.config'}" in result.stdout
+    assert f"xdg_cache={home / '.cache'}" in result.stdout
+    assert f"xdg_data={home / '.local' / 'share'}" in result.stdout
+    assert f"xdg_state={home / '.local' / 'state'}" in result.stdout
     assert "env=hello world" in result.stdout
     assert "HOME_RO" in result.stdout
     assert "CACHE_WRITABLE" in result.stdout
     assert "WAYLAND_VISIBLE" in result.stdout
     assert "dbus=unset" in result.stdout
     assert not (home / "home-write-test").exists()
-    persisted = home / ".var" / "app" / "org.example.Test" / ".myapp" / "save"
+    assert (home / ".cache" / "cache-test").is_file()
+    assert (home / ".config" / "xdg-test").is_file()
+    assert (home / ".local" / "share" / "xdg-test").is_file()
+    assert (home / ".local" / "state" / "xdg-test").is_file()
+    assert (home / ".config" / "written-by-app").read_text() == "config-written\n"
+    persisted = home / ".myapp" / "save"
     assert persisted.read_text() == "saved\n"
-    assert (home / ".var" / "app" / "org.example.Test" / "config").is_dir()
+    assert not (home / ".var").exists()
     assert (appdir / "AppRun").stat().st_mode & 0o111
     assert (appdir / "org.example.Test.desktop").is_file()
     assert (appdir / "org.example.Test.png").is_file()
+
+
+def test_generated_apprun_flatpak_layout_uses_var_app(tmp_path: Path) -> None:
+    if shutil.which("bwrap") is None:
+        pytest.skip("bwrap is required for sandbox integration test")
+
+    app_files = tmp_path / "source-app"
+    script = """\
+#!/bin/sh
+set -eu
+printf 'config=%s\\n' "$XDG_CONFIG_HOME"
+printf 'cache=%s\\n' "$XDG_CACHE_HOME"
+printf 'data=%s\\n' "$XDG_DATA_HOME"
+printf 'state=%s\\n' "$XDG_STATE_HOME"
+touch "$XDG_CACHE_HOME/cache-test"
+mkdir -p "$HOME/.myapp"
+printf 'saved\\n' > "$HOME/.myapp/save"
+if touch "$HOME/home-write-test" 2>/dev/null; then
+    echo HOME_WRITABLE
+else
+    echo HOME_RO
+fi
+"""
+    write_executable(app_files / "bin" / "hello.sh", script)
+    apps = app_files / "share" / "applications"
+    apps.mkdir(parents=True)
+    (apps / "org.example.Flatpak.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Demo\nExec=hello.sh\n"
+    )
+    icons = app_files / "share" / "icons" / "hicolor" / "128x128" / "apps"
+    icons.mkdir(parents=True)
+    (icons / "org.example.Flatpak.png").write_bytes(b"png")
+    metadata = f2a.parse_metadata(
+        "[Application]\n"
+        "name=org.example.Flatpak\n"
+        "runtime=org.freedesktop.Platform/x86_64/24.08\n"
+        "command=hello.sh\n"
+        "\n"
+        "[Context]\n"
+        "persistent=.myapp;\n"
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    appdir = tmp_path / "Flatpak.AppDir"
+    f2a.assemble_appdir(
+        metadata,
+        app_files,
+        appdir,
+        "x86_64",
+        f2a.BuildOptions(xdg_layout="flatpak"),
+    )
+    env = os.environ.copy()
+    for name in (
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+    ):
+        env.pop(name, None)
+    env.update({"HOME": str(home), "XDG_RUNTIME_DIR": str(runtime)})
+    result = subprocess.run(
+        [str(appdir / "AppRun")],
+        cwd=str(home),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    data_root = home / ".var" / "app" / "org.example.Flatpak"
+    assert f"config={data_root / 'config'}" in result.stdout
+    assert f"cache={data_root / 'cache'}" in result.stdout
+    assert f"data={data_root / 'data'}" in result.stdout
+    assert f"state={data_root / '.local' / 'state'}" in result.stdout
+    assert "HOME_RO" in result.stdout
+    assert (data_root / "cache" / "cache-test").is_file()
+    assert (data_root / ".myapp" / "save").read_text() == "saved\n"
+    assert not (home / ".myapp").exists()
+    assert not (home / ".cache").exists()
+
+
+def test_default_xdg_layout_is_host_xdg() -> None:
+    args = f2a.parse_args(["org.example.Demo"])
+
+    assert args.xdg_layout == "host-xdg"
+
+
+def test_build_options_reject_unknown_xdg_layout(tmp_path: Path) -> None:
+    app_files = tmp_path / "app"
+    app_files.mkdir()
+    metadata = f2a.parse_metadata(
+        "[Application]\n"
+        "name=org.example.Test\n"
+        "runtime=org.freedesktop.Platform/x86_64/24.08\n"
+        "command=demo\n"
+    )
+
+    with pytest.raises(ValueError, match="xdg layout"):
+        f2a.assemble_appdir(
+            metadata,
+            app_files,
+            tmp_path / "AppDir",
+            "x86_64",
+            f2a.BuildOptions(xdg_layout="invalid"),
+        )
 
 
 class _ExecCalled(Exception):
@@ -475,6 +615,13 @@ def test_install_reuse_and_reexec_with_matching_flags(
         f2a.main(["--home-rw", "org.example.Demo"])
     assert len(calls) == 2
     assert calls[1] == (str(output), [str(output)])
+    assert flatpak_log.read_text() != flatpak_before
+    assert appimagetool_log.read_text() != build_before
+
+    flatpak_before = flatpak_log.read_text()
+    build_before = appimagetool_log.read_text()
+    assert f2a.main(["--install-only", "--xdg-layout=flatpak", "org.example.Demo"]) == 0
+    assert len(calls) == 2
     assert flatpak_log.read_text() != flatpak_before
     assert appimagetool_log.read_text() != build_before
 
