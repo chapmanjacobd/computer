@@ -328,9 +328,11 @@ printf 'dbus=%s\\n' "${DBUS_SESSION_BUS_ADDRESS-unset}"
     assert (appdir / "org.example.Test.png").is_file()
 
 
-def test_main_fetches_missing_app_into_temporary_flatpak_dir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+class _ExecCalled(Exception):
+    pass
+
+
+def make_fake_flatpak_tools(tmp_path: Path) -> tuple[Path, Path, Path]:
     app_root = tmp_path / "installed-app"
     app_files = app_root / "files"
     (app_files / "bin").mkdir(parents=True)
@@ -350,20 +352,21 @@ def test_main_fetches_missing_app_into_temporary_flatpak_dir(
         "runtime=org.freedesktop.Platform/x86_64/24.08\n"
         "command=demo.sh\n"
     )
-    log_file = tmp_path / "flatpak.log"
+    flatpak_log = tmp_path / "flatpak.log"
+    appimagetool_log = tmp_path / "appimagetool.log"
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
     fake_flatpak = fake_bin / "flatpak"
     fake_flatpak.write_text(
         "#!/bin/sh\n"
-        "printf '%s\\n' \"$*\" >> " + shlex.quote(str(log_file)) + "\n"
+        "printf '%s\\n' \"$*\" >> " + shlex.quote(str(flatpak_log)) + "\n"
         'case "$1" in\n'
         "remote-add)\n"
         "    exit 0\n"
         "    ;;\n"
         "install)\n"
         "    printf 'FETCH=%s\\n' \"${FLATPAK_USER_DIR:-}\" >> "
-        + shlex.quote(str(log_file))
+        + shlex.quote(str(flatpak_log))
         + "\n"
         '    touch "$FLATPAK_USER_DIR/installed"\n'
         "    exit 0\n"
@@ -382,6 +385,26 @@ def test_main_fetches_missing_app_into_temporary_flatpak_dir(
         "esac\n"
     )
     fake_flatpak.chmod(0o755)
+    fake_appimagetool = fake_bin / "appimagetool"
+    fake_appimagetool.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> " + shlex.quote(str(appimagetool_log)) + "\n"
+        "last=\n"
+        'for arg in "$@"; do last=$arg; done\n'
+        "cat > \"$last\" <<'EOF'\n"
+        "#!/bin/sh\n"
+        "printf 'APPIMAGE args:%s\\n' \"$*\"\n"
+        "EOF\n"
+        'chmod +x "$last"\n'
+    )
+    fake_appimagetool.chmod(0o755)
+    return fake_bin, flatpak_log, appimagetool_log
+
+
+def test_main_fetches_missing_app_into_temporary_flatpak_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_bin, log_file, _ = make_fake_flatpak_tools(tmp_path)
     monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
     monkeypatch.delenv("FLATPAK_USER_DIR", raising=False)
 
@@ -404,6 +427,63 @@ def test_main_fetches_missing_app_into_temporary_flatpak_dir(
     assert all(not Path(line).exists() for line in fetch_lines)
     assert (appdir / "AppRun").is_file()
     assert (appdir / "org.example.Demo.desktop").is_file()
+
+
+def test_install_reuse_and_reexec_with_matching_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_bin, flatpak_log, appimagetool_log = make_fake_flatpak_tools(tmp_path)
+    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+    monkeypatch.delenv("FLATPAK_USER_DIR", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    calls: list[tuple[str, list[str]]] = []
+
+    def fake_execv(path: str, argv: list[str]) -> None:
+        calls.append((path, argv))
+        raise _ExecCalled
+
+    monkeypatch.setattr(f2a.os, "execv", fake_execv)
+
+    result = f2a.main(["--install-only", "org.example.Demo"])
+
+    output = home / ".local" / "bin" / "org.example.Demo-x86_64.AppImage"
+    assert result == 0
+    assert output.is_file()
+    assert os.access(output, os.X_OK)
+    assert calls == []
+    assert "install --user -y --noninteractive --no-deps --no-related" in (
+        flatpak_log.read_text()
+    )
+    flatpak_before = flatpak_log.read_text()
+    build_before = appimagetool_log.read_text()
+
+    assert f2a.main(["--no-run", "org.example.Demo"]) == 0
+    assert calls == []
+    assert flatpak_log.read_text() == flatpak_before
+    assert appimagetool_log.read_text() == build_before
+
+    with pytest.raises(_ExecCalled):
+        f2a.main(["org.example.Demo", "--", "-win"])
+    assert calls == [(str(output), [str(output), "-win"])]
+    assert flatpak_log.read_text() == flatpak_before
+    assert appimagetool_log.read_text() == build_before
+
+    with pytest.raises(_ExecCalled):
+        f2a.main(["--home-rw", "org.example.Demo"])
+    assert len(calls) == 2
+    assert calls[1] == (str(output), [str(output)])
+    assert flatpak_log.read_text() != flatpak_before
+    assert appimagetool_log.read_text() != build_before
+
+
+@pytest.mark.parametrize("flag", ["--no-run", "--install-only"])
+def test_no_run_flag_aliases(flag: str) -> None:
+    args = f2a.parse_args([flag, "org.example.Demo"])
+
+    assert args.no_run is True
 
 
 def test_bundle_missing_libs_copies_only_runtime_dependencies(

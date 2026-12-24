@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import json
 import logging
 import os
 import re
@@ -854,19 +855,88 @@ def build_appimage(
     if verbose:
         args.append("--verbose")
     args.extend([str(appdir), str(output)])
-    log.info("packaging %s", output)
     run_command(args, capture=not verbose, check=True, env=env)
+
+
+def state_file(app_id: str) -> Path:
+    cache_root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    safe_id = app_id.replace("/", "_")
+    return cache_root / "flatpak2appimage" / "state" / f"{safe_id}.json"
+
+
+def requested_build_flags(args: argparse.Namespace) -> dict[str, object]:
+    return {
+        "bundle_missing_libs": args.bundle_missing_libs,
+        "home_rw": args.home_rw,
+        "allow_session_bus": args.session_bus,
+        "allow_system_bus": args.system_bus,
+        "no_package": args.no_package,
+        "output": (
+            None if args.output is None else str(args.output.expanduser().resolve())
+        ),
+        "appdir": (
+            None if args.appdir is None else str(args.appdir.expanduser().resolve())
+        ),
+        "appimagetool": (
+            None
+            if args.appimagetool is None
+            else str(args.appimagetool.expanduser().resolve())
+        ),
+    }
+
+
+def read_reusable_appimage(app_id: str, flags: dict[str, object]) -> Path | None:
+    path = state_file(app_id)
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if state.get("app_id") != app_id or state.get("flags") != flags:
+        return None
+    output_text = state.get("output")
+    if not isinstance(output_text, str):
+        return None
+    output = Path(output_text)
+    if not output.is_file() or not os.access(output, os.X_OK):
+        return None
+    return output
+
+
+def write_build_state(app_id: str, flags: dict[str, object], output: Path) -> None:
+    path = state_file(app_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state = {
+        "version": 1,
+        "app_id": app_id,
+        "flags": flags,
+        "output": str(output),
+    }
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+    temporary.replace(path)
+
+
+def run_appimage(output: Path, app_args: list[str]) -> None:
+    log.info("running %s", output)
+    os.execv(str(output), [str(output), *app_args])
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Turn an installed Flatpak app into a lightweight AppImage that "
-            "runs against host libraries inside a bubblewrap sandbox."
+            "runs against host libraries inside a bubblewrap sandbox. The "
+            "AppImage is installed in ~/.local/bin and run unless --no-run is "
+            "given. An existing AppImage is reused when the build flags match."
         )
     )
     parser.add_argument("app_id", help="Flatpak application ID")
-    parser.add_argument("--output", "-o", type=Path, help="output AppImage path")
+    parser.add_argument(
+        "--output",
+        "-o",
+        type=Path,
+        help="output AppImage path (default: ~/.local/bin/<app-id>-<arch>.AppImage)",
+    )
     parser.add_argument(
         "--appdir", type=Path, help="build into this AppDir (must be empty)"
     )
@@ -877,6 +947,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--no-package",
         action="store_true",
         help="assemble the AppDir but do not run appimagetool",
+    )
+    parser.add_argument(
+        "--no-run",
+        "--install-only",
+        dest="no_run",
+        action="store_true",
+        help="install/reuse the AppImage but do not execute it",
+    )
+    parser.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="rebuild even if an AppImage with matching flags exists",
     )
     parser.add_argument(
         "--bundle-missing-libs",
@@ -910,83 +992,120 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=0,
         help="increase logging verbosity",
     )
-    return parser.parse_args(argv)
+    args, app_args = parser.parse_known_args(argv)
+    args.app_args = app_args
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     level = logging.DEBUG if args.verbose else logging.INFO
     logging.basicConfig(level=level, format="%(levelname)s: %(message)s")
-    if shutil.which("flatpak") is None:
-        raise RuntimeError("flatpak is required to fetch or read Flatpak apps")
 
+    flags = requested_build_flags(args)
     env = os.environ.copy()
     fetch_dir: Path | None = None
     temporary_dir: Path | None = None
+    build_output_path: Path | None = None
+    run_output: Path | None = None
     try:
-        if not is_flatpak_ref_installed(args.app_id, env):
-            fetch_dir = make_fetch_dir()
-            env["FLATPAK_USER_DIR"] = str(fetch_dir)
-            fetch_flathub_ref(args.app_id, env, args.verbose)
-
-        meta = parse_metadata(
-            flatpak_output("info", "--show-metadata", args.app_id, env=env)
-        )
-        location = Path(flatpak_output("info", "--show-location", args.app_id, env=env))
-        app_files = location / "files"
-        if not app_files.is_dir():
-            raise FileNotFoundError(f"Flatpak app files not found: {app_files}")
-        arch = app_arch(args.app_id, env=env)
-
         if (
-            args.bundle_missing_libs
-            and meta.runtime
-            and not is_flatpak_ref_installed(meta.runtime, env)
+            not args.rebuild
+            and not args.no_package
+            and args.appdir is None
+            and not args.keep_appdir
         ):
-            if fetch_dir is None:
+            existing = read_reusable_appimage(args.app_id, flags)
+            if existing is not None:
+                log.info("reusing existing AppImage: %s", existing)
+                if args.no_run:
+                    log.info("ready: %s", existing)
+                    return 0
+                run_output = existing
+
+        if run_output is None:
+            if shutil.which("flatpak") is None:
+                raise RuntimeError("flatpak is required to fetch or read Flatpak apps")
+            if not is_flatpak_ref_installed(args.app_id, env):
                 fetch_dir = make_fetch_dir()
                 env["FLATPAK_USER_DIR"] = str(fetch_dir)
-            fetch_flathub_ref(meta.runtime, env, args.verbose)
+                fetch_flathub_ref(args.app_id, env, args.verbose)
 
-        options = BuildOptions(
-            bundle_missing_libs=args.bundle_missing_libs,
-            home_rw=args.home_rw,
-            allow_session_bus=args.session_bus,
-            allow_system_bus=args.system_bus,
-            verbose=args.verbose,
-        )
-
-        if args.appdir is not None:
-            appdir = args.appdir
-            if appdir.exists() and any(appdir.iterdir()):
-                raise FileExistsError(f"AppDir is not empty: {appdir}")
-            appdir.mkdir(parents=True, exist_ok=True)
-        else:
-            temporary_dir = Path(
-                tempfile.mkdtemp(prefix=f"flatpak2appimage-{args.app_id}-")
+            meta = parse_metadata(
+                flatpak_output("info", "--show-metadata", args.app_id, env=env)
             )
-            temporary_dir.chmod(0o755)
-            appdir = temporary_dir
+            location = Path(
+                flatpak_output("info", "--show-location", args.app_id, env=env)
+            )
+            app_files = location / "files"
+            if not app_files.is_dir():
+                raise FileNotFoundError(f"Flatpak app files not found: {app_files}")
+            arch = app_arch(args.app_id, env=env)
 
-        assemble_appdir(
-            meta,
-            app_files,
-            appdir,
-            arch,
-            options,
-            flatpak_env=env,
-        )
-        if args.no_package:
-            log.info("AppDir ready: %s", appdir)
-            if temporary_dir is not None:
-                temporary_dir = None
-            return 0
-        output = args.output
-        if output is None:
-            output = Path.cwd() / f"{args.app_id}-{arch}.AppImage"
-        tool = ensure_appimagetool(args.appimagetool, arch)
-        build_appimage(appdir, output, arch, tool, args.verbose)
-        log.info("wrote %s", output)
+            if (
+                args.bundle_missing_libs
+                and meta.runtime
+                and not is_flatpak_ref_installed(meta.runtime, env)
+            ):
+                if fetch_dir is None:
+                    fetch_dir = make_fetch_dir()
+                    env["FLATPAK_USER_DIR"] = str(fetch_dir)
+                fetch_flathub_ref(meta.runtime, env, args.verbose)
+
+            options = BuildOptions(
+                bundle_missing_libs=args.bundle_missing_libs,
+                home_rw=args.home_rw,
+                allow_session_bus=args.session_bus,
+                allow_system_bus=args.system_bus,
+                verbose=args.verbose,
+            )
+
+            if args.appdir is not None:
+                appdir = args.appdir
+                if appdir.exists() and any(appdir.iterdir()):
+                    raise FileExistsError(f"AppDir is not empty: {appdir}")
+                appdir.mkdir(parents=True, exist_ok=True)
+            else:
+                temporary_dir = Path(
+                    tempfile.mkdtemp(prefix=f"flatpak2appimage-{args.app_id}-")
+                )
+                temporary_dir.chmod(0o755)
+                appdir = temporary_dir
+
+            assemble_appdir(
+                meta,
+                app_files,
+                appdir,
+                arch,
+                options,
+                flatpak_env=env,
+            )
+            if args.no_package:
+                log.info("AppDir ready: %s", appdir)
+                if temporary_dir is not None:
+                    temporary_dir = None
+                return 0
+            if args.output is None:
+                output = (
+                    Path.home() / ".local" / "bin" / f"{args.app_id}-{arch}.AppImage"
+                )
+            else:
+                output = args.output.expanduser().resolve()
+            output.parent.mkdir(parents=True, exist_ok=True)
+            tool = ensure_appimagetool(args.appimagetool, arch)
+            build_output_path = output.with_name(
+                f".{output.name}.partial-{os.getpid()}"
+            )
+            build_output_path.unlink(missing_ok=True)
+            log.info("packaging %s", output)
+            build_appimage(appdir, build_output_path, arch, tool, args.verbose)
+            build_output_path.chmod(0o755)
+            build_output_path.replace(output)
+            write_build_state(args.app_id, flags, output)
+            log.info("wrote %s", output)
+            if args.no_run:
+                return 0
+            run_output = output
     finally:
         if temporary_dir is not None and not args.keep_appdir:
             shutil.rmtree(temporary_dir, ignore_errors=True)
@@ -994,6 +1113,10 @@ def main(argv: list[str] | None = None) -> int:
             log.info("kept AppDir: %s", temporary_dir)
         if fetch_dir is not None:
             shutil.rmtree(fetch_dir, ignore_errors=True)
+        if build_output_path is not None:
+            build_output_path.unlink(missing_ok=True)
+    if run_output is not None:
+        run_appimage(run_output, args.app_args)
     return 0
 
 
