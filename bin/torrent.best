@@ -756,9 +756,18 @@ def is_backup_download_anchor(anchor):
     href = (anchor.get("href") or "").strip()
     if not href or href.startswith(("#", "javascript:", "mailto:")):
         return False
+    # Navigation rows can contain fa-download icons (eg. "Torrent History").
+    if anchor.find_parent(["header", "nav", "footer"]):
+        return False
     if is_download_php_href(href) or is_download_href(href):
         return True
-    return anchor.select_one(BACKUP_DOWNLOAD_ICON_SELECTOR) is not None
+    if urlparse(href).path.casefold().endswith(".torrent"):
+        return True
+    if anchor.select_one(BACKUP_DOWNLOAD_ICON_SELECTOR) is None:
+        return False
+    # Only a bare icon is a download button; labelled links such as
+    # "Torrent History" are navigation even when they use a download icon.
+    return not anchor.get_text(" ", strip=True)
 
 
 def backup_download_url(soup, base_url=None):
@@ -1439,6 +1448,18 @@ def save_remaining_torrents(urls, base_dir=None):
 # ============================================================================
 
 
+# Avoid generic icon selectors such as .fa-download here: navigation links
+# like "Torrent History" use the same icon and would end the wait before an
+# AJAX-loaded torrent table has arrived.
+SELENIUM_CONTENT_SELECTOR = (
+    '.torrent-file, a.torrent-filename, a.torrent-link, .torrent_row, .activity_info,'
+    ' .similar-torrent-row, .td-name,'
+    ' a[href*="action=download"], a[href*="/download/torrent/"],'
+    ' a[href*="/torrents/download/"], a[href*="download.php"],'
+    ' a[href*="details.php"], a[href$="/download"]'
+)
+
+
 def wait_for_selenium_content(args):
     timeout = getattr(args, "wait", 10)
     if timeout <= 0:
@@ -1448,14 +1469,7 @@ def wait_for_selenium_content(args):
         from selenium.webdriver.support.ui import WebDriverWait
 
         WebDriverWait(args.driver, timeout).until(
-            lambda driver: driver.find_elements(
-                By.CSS_SELECTOR,
-                '.torrent-file, a.torrent-filename, a.torrent-link, .torrent_row, .activity_info,'
-                ' .similar-torrent-row, .td-name,'
-                ' a[href*="action=download"], a[href*="/download/torrent/"],'
-                ' a[href*="/torrents/download/"], a[href*="download.php"],'
-                ' a[href*="details.php"], a[href$="/download"], .fa-download',
-            )
+            lambda driver: driver.find_elements(By.CSS_SELECTOR, SELENIUM_CONTENT_SELECTOR)
         )
     except Exception as excinfo:
         log.debug("Torrent content did not appear within %s seconds: %s", timeout, excinfo)

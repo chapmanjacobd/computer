@@ -1936,6 +1936,165 @@ def test_save_remaining_torrents_no_new_links_and_missing_newline(tmp_path):
     )
 
 
+def test_wait_falls_back_to_lone_download_link_node():
+    soup = BeautifulSoup(
+        """
+        <html><body>
+          <a href="/download.php?id=42"><i class="fa-solid fa-download"></i></a>
+        </body></html>
+        """,
+        "html.parser",
+    )
+    assert torrent_best.backup_download_url(
+        soup, "https://example.com/details.php?id=42"
+    ) == "https://example.com/download.php?id=42"
+
+
+def test_backup_download_url_ignores_navigation_download_icon():
+    page = BeautifulSoup(
+        """
+        <nav>
+          <a href="https://example.com/profile/me/history">
+            <i class="fa fa-download"></i> Torrent History
+          </a>
+        </nav>
+        <div class="related-torrents"><i class="fa fa-spinner fa-spin"></i></div>
+        """,
+        "html.parser",
+    )
+    assert torrent_best.backup_download_url(page, "https://example.com/tv/1-show") is None
+
+
+def test_selenium_content_selector_ignores_navigation_icon():
+    page = BeautifulSoup(
+        """
+        <nav>
+          <a href="https://example.com/profile/me/history">
+            <i class="fa fa-download"></i> Torrent History
+          </a>
+        </nav>
+        <div class="related-torrents"></div>
+        """,
+        "html.parser",
+    )
+    assert page.select(torrent_best.SELENIUM_CONTENT_SELECTOR) == []
+
+    populated = BeautifulSoup(
+        '<div class="torrent-file"><a class="torrent-filename" href="/torrent/1">x</a></div>',
+        "html.parser",
+    )
+    assert populated.select(torrent_best.SELENIUM_CONTENT_SELECTOR)
+
+
+@pytest.mark.parametrize("subtitle_extension", ["zip", "rar", "srt"])
+def test_category_page_loads_torrent_page_for_subtitles(
+    monkeypatch, tmp_path, subtitle_extension
+):
+    category_url = "https://example.com/tv/4906-show"
+    category_html = """
+    <div class="related-torrents">
+      <table class="table table-condensed table-striped table-bordered">
+        <thead>
+          <tr>
+            <th class="torrents-icon"></th>
+            <th class="torrents-filename">File</th>
+            <th><i class="fa fa-download"></i></th>
+            <th>Age</th><th>Size</th><th>S</th><th>L</th><th>C</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><i class="fa fa-tv torrent-icon"></i></td>
+            <td><div class="torrent-file">
+              <a class="torrent-filename" href="https://example.com/torrent/111-old">Old 720p</a>
+            </div></td>
+            <td><a class="torrent-download-icon" href="https://example.com/download/torrent/111.old.torrent"></a></td>
+            <td>5 years</td><td>10 GB</td><td>2</td><td>0</td><td>1</td>
+          </tr>
+          <tr>
+            <td><i class="fa fa-tv torrent-icon"></i></td>
+            <td><div class="torrent-file">
+              <a class="torrent-filename" href="https://example.com/torrent/222-best">Best 1080p</a>
+              <i class="fa fa-star text-gold" title="Free Download"></i>
+              <a href="https://example.com/torrents?subtitle[]=45"><i class="fa flag-icon flag-icon-gb"></i></a>
+            </div></td>
+            <td><a class="torrent-download-icon" href="https://example.com/download/torrent/222.best.torrent"></a></td>
+            <td>1 day</td><td>1 GB</td><td>2</td><td>0</td><td>500</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    """
+    detail_url = "https://example.com/torrent/222-best"
+    subtitle_url = (
+        f"https://example.com/download/subtitle/999-best-english.{subtitle_extension}"
+    )
+    detail_html = f"""
+    <table>
+      <tr><td><strong>Title</strong></td><td>Best 1080p</td></tr>
+      <tr><td><strong>Download</strong></td>
+        <td><a href="https://example.com/download/torrent/222.best.torrent">Download</a></td>
+      </tr>
+      <tr><td><strong>Subtitles</strong></td>
+        <td><table>
+          <thead><tr><th>Language</th><th>Download</th><th>Size</th><th>Downloads</th><th>Uploaded</th></tr></thead>
+          <tbody><tr>
+            <td><i class="fa flag-icon flag-icon-gb"></i> English</td>
+            <td><a href="{subtitle_url}">Download</a></td>
+            <td>10 KB</td><td>1</td><td>1 day ago</td>
+          </tr></tbody>
+        </table></td>
+      </tr>
+    </table>
+    """
+    pages = {category_url: category_html, detail_url: detail_html}
+    fetched = []
+    downloads = []
+
+    def fake_fetch(args, url):
+        fetched.append(url)
+        return pages[url]
+
+    def fake_download(args, url, output_name=None):
+        downloads.append((url, output_name))
+        return str(tmp_path / (output_name or torrent_best.filename_from_url(url)))
+
+    monkeypatch.setattr(torrent_best, "fetch_html", fake_fetch)
+    monkeypatch.setattr(torrent_best, "download_file", fake_download)
+
+    state = torrent_best.RunState()
+    args = SimpleNamespace(local_html=False, select_only=False, prefix=str(tmp_path))
+    assert torrent_best.process_url(args, category_url, state)
+
+    assert fetched == [category_url, detail_url]
+    assert downloads == [
+        ("https://example.com/download/torrent/222.best.torrent", None),
+        (subtitle_url, None),
+    ]
+    assert state.torrents_downloaded == 1
+    assert state.remaining_torrent_urls == []
+
+
+def test_download_torrent_link_is_not_direct():
+    soup = BeautifulSoup(
+        """
+        <table>
+          <tbody><tr>
+            <td><div class="torrent-file">
+              <a class="torrent-filename" href="https://example.com/torrent/222-best">Best</a>
+            </div></td>
+            <td><a class="torrent-download-icon" href="https://example.com/download/torrent/222.best.torrent"></a></td>
+            <td>1 day</td><td>1 GB</td><td>2</td><td>0</td><td>1</td><td></td>
+          </tr></tbody>
+        </table>
+        """,
+        "html.parser",
+    )
+    candidate = torrent_best.best_torrent_from_soup(soup)
+    assert candidate.url == "https://example.com/torrent/222-best"
+    assert not torrent_best.candidate_uses_direct_download(candidate)
+
+
 def test_wait_for_selenium_content(monkeypatch):
     torrent_best.wait_for_selenium_content(SimpleNamespace(wait=0, driver=None))
 
