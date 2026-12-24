@@ -2631,6 +2631,20 @@ def test_launch_full_env(tmp_path, monkeypatch):
     assert env["EXTRA"] == "keep"
 
 
+@pytest.mark.parametrize(
+    "exe,expected",
+    [
+        ("/games/Setup.msi", ("msiexec", ["/i", "/games/Setup.msi"])),
+        ("/games/Launch.lnk", ("start", ["/unix", "/games/Launch.lnk"])),
+        ("/games/Game.exe", ("/games/Game.exe", [])),
+    ],
+)
+def test_real_wine_executable(tmp_path, exe, expected):
+    program, args, _workdir = wg.real_wine_executable(exe, str(tmp_path))
+
+    assert (program, args) == expected
+
+
 def test_collect_launches(monkeypatch):
     heroic = object()
     lutris = object()
@@ -2708,6 +2722,37 @@ def test_use_umu_keeps_an_existing_protonpath_and_uses_the_lutris_id(
 
     assert launch.env["PROTONPATH"] == "/custom/proton"
     assert launch.env["GAMEID"] == "gog-123"
+
+
+def test_use_umu_runs_the_latest_ge_proton(tmp_path, monkeypatch):
+    launch = make_launch(tmp_path)
+    launch.ge_proton = True
+    monkeypatch.setattr(wg, "UMU_RUN", "/usr/bin/umu-run")
+
+    wg.use_umu(launch)
+
+    assert launch.kind == "umu"
+    assert launch.runner == "/usr/bin/umu-run"
+    assert launch.runner_label == "Wine via umu"
+    assert launch.env["PROTONPATH"] == "GE-Proton"
+    assert launch.env["GAMEID"] == "umu-default"
+
+
+def test_use_umu_without_umu_run_falls_back_to_system_wine_for_ge_proton(
+    tmp_path, monkeypatch
+):
+    launch = make_launch(tmp_path)
+    launch.ge_proton = True
+    monkeypatch.setattr(wg, "UMU_RUN", None)
+    monkeypatch.setattr(wg, "system_wine", lambda: "/usr/bin/wine")
+
+    wg.use_umu(launch)
+
+    assert launch.kind == "wine"
+    assert launch.runner == "/usr/bin/wine"
+    assert launch.runner_label == "system Wine"
+    assert launch.proton_dir is None
+    assert launch.notes == ["umu-run not found; using system Wine"]
 
 
 # --------------------------------------------------------------------------
@@ -2931,6 +2976,45 @@ def test_lutris_candidates_proton_runner(fake_home):
 
     assert launch.proton_dir == str(runner_root)
     assert launch.kind == "wine"
+
+
+def test_lutris_candidates_default_to_the_latest_ge_proton(fake_home, monkeypatch):
+    install = fake_home.home / "Games" / "Game"
+    exe = write_file(install / "Game.exe")
+    prefix = install / "prefix"
+    prefix.mkdir()
+    write_lutris_database([])
+    database = fake_home.lutris_data / "pga.db"
+    with sqlite3.connect(database) as connection:
+        connection.execute("alter table games add column slug text")
+        connection.execute("alter table games add column directory text")
+        connection.execute("alter table games add column configpath text")
+        connection.execute("alter table games add column executable text")
+        connection.execute("alter table games add column service text")
+        connection.execute("alter table games add column service_id text")
+        connection.execute(
+            "insert into games(id, name, installed, runner, directory, executable)"
+            " values (1, 'Game', 1, 'wine', ?, 'Game.exe')",
+            (str(install),),
+        )
+        connection.commit()
+    write_file(
+        fake_home.lutris_config / "games" / "demo.yml",
+        yaml.safe_dump({"game": {"exe": str(exe), "prefix": str(prefix)}}).encode(),
+    )
+    with sqlite3.connect(database) as connection:
+        connection.execute("update games set configpath='demo' where id=1")
+        connection.commit()
+    monkeypatch.setattr(wg, "UMU_RUN", "/usr/bin/umu-run")
+
+    launch = wg.lutris_candidates()[0]
+
+    assert launch.kind == "wine"
+    assert launch.runner == "/usr/bin/umu-run"
+    assert launch.runner_label == "ge-proton"
+    assert launch.proton_dir is None
+    assert launch.ge_proton is True
+    assert launch.env["WINEPREFIX"] == str(prefix)
 
 
 # --------------------------------------------------------------------------
@@ -3277,6 +3361,57 @@ def test_main_uses_umu_for_a_lutris_proton_game(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "/bin/true waitforexitandrun" in out
     assert "GAMEID=umu-default" in out
+
+
+def test_main_uses_the_latest_ge_proton_for_a_default_lutris_game(
+    tmp_path, monkeypatch, capsys
+):
+    launch = make_launch(tmp_path)
+    launch.source = "lutris"
+    launch.store = "lutris"
+    launch.ge_proton = True
+    monkeypatch.setattr(wg, "collect_launches", lambda: [launch])
+    monkeypatch.setattr(wg, "GAMEMODERUN", None)
+    monkeypatch.setattr(wg, "UMU_RUN", "/bin/true")
+
+    assert wg.main(["--dry-run", "--quiet", launch.game_exe]) == 0
+
+    out = capsys.readouterr().out
+    assert "/bin/true waitforexitandrun" in out
+    assert "PROTONPATH=GE-Proton" in out
+    assert "GAMEID=umu-default" in out
+
+
+def test_main_runs_a_shortcut_through_start_unix(tmp_path, monkeypatch, capsys):
+    launch = make_launch(tmp_path)
+    shortcut = write_file(Path(launch.install_dir) / "Launch Game.lnk")
+    monkeypatch.setattr(wg, "collect_launches", lambda: [launch])
+    monkeypatch.setattr(wg, "GAMEMODERUN", None)
+
+    assert wg.main(["--dry-run", "--quiet", str(shortcut)]) == 0
+
+    out = capsys.readouterr().out
+    assert "/bin/true start /unix" in out
+    assert str(shortcut) in out
+
+
+def test_main_runs_a_ge_proton_shortcut_through_start_unix(
+    tmp_path, monkeypatch, capsys
+):
+    launch = make_launch(tmp_path)
+    launch.source = "lutris"
+    launch.store = "lutris"
+    launch.ge_proton = True
+    shortcut = write_file(Path(launch.install_dir) / "Launch Game.lnk")
+    monkeypatch.setattr(wg, "collect_launches", lambda: [launch])
+    monkeypatch.setattr(wg, "GAMEMODERUN", None)
+    monkeypatch.setattr(wg, "UMU_RUN", "/bin/true")
+
+    assert wg.main(["--dry-run", "--quiet", str(shortcut)]) == 0
+
+    out = capsys.readouterr().out
+    assert "/bin/true waitforexitandrun start /unix" in out
+    assert str(shortcut) in out
 
 
 # ---------------------------------------------------------------------------

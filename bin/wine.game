@@ -130,6 +130,7 @@ LUTRIS_DATA = Path(os.environ.get("LUTRIS_DATA_HOME", HOME / ".local" / "share" 
 GAMEMODERUN = shutil.which("gamemoderun")
 UMU_RUN = shutil.which("umu-run")
 LUTRIS_UMU_GAMES = LUTRIS_DATA / "umu-games" / "umu-games.json"
+LUTRIS_GE_PROTON_VERSION = "ge-proton"
 
 HEROIC_STORE_INSTALLED = {
     "epic": HEROIC_DIR / "legendaryConfig" / "legendary" / "installed.json",
@@ -334,6 +335,7 @@ class Launch:
     game_exe: str | None = None
     install_dir: str | None = None
     proton_dir: str | None = None
+    ge_proton: bool = False
     store_service: str = ""
     service_id: str = ""
     app_name: str = ""
@@ -347,6 +349,7 @@ class Launch:
         passthrough: list[str],
         gamemode: bool,
         include_args: bool = True,
+        program_args: list[str] | None = None,
     ) -> list[str]:
         cmd: list[str] = []
         wrapper_names = {os.path.basename(wrapper[0]) for wrapper in self.wrappers if wrapper}
@@ -360,6 +363,8 @@ class Launch:
             cmd.append(exe)
         else:
             cmd.extend([self.runner, exe])
+        if program_args:
+            cmd.extend(program_args)
         if include_args:
             cmd.extend(self.args)
         cmd.extend(passthrough)
@@ -395,6 +400,21 @@ def wine_prefix_path(prefix: str) -> str:
     path = Path(prefix)
     nested = path / "pfx"
     return str(nested) if nested.is_dir() else str(path)
+
+
+def real_wine_executable(exe: str, workdir: str) -> tuple[str, list[str], str]:
+    """Resolve launcher file types the way Lutris does before starting Wine."""
+    name = exe.casefold()
+    if name.endswith(".msi"):
+        return "msiexec", ["/i", exe], workdir
+    if name.endswith(".bat"):
+        if not workdir or os.path.dirname(exe) == workdir:
+            workdir = os.path.dirname(exe)
+            exe = os.path.basename(exe)
+        return "cmd", ["/C", exe], workdir
+    if name.endswith(".lnk"):
+        return "start", ["/unix", exe], workdir
+    return exe, [], workdir
 
 
 def proton_template_dir(runner: str) -> Path:
@@ -1538,21 +1558,33 @@ def lutris_candidates() -> list[Launch]:
             if key:
                 env_set(env, str(key), expand(value, extra))
 
+        kind = "wine"
+        runner = system_wine() or "wine"
+        runner_label = "system Wine"
+        proton_dir = None
+        ge_proton = False
         if runner_name == "linux":
             kind = "native"
             runner = game_exe or ""
             runner_label = "native"
             prefix = None
-            proton_dir = None
         else:
             kind = "wine"
-            version = wine_cfg.get("version")
-            resolved_runner = runner_bin_from_version(version)
-            proton_dir = lutris_proton_dir(version)
-            runner = resolved_runner or system_wine() or "wine"
-            runner_label = version if resolved_runner else "system Wine"
-            if version and not resolved_runner:
-                notes.append(f"Lutris Wine runner {version} not found; using system Wine")
+            version = wine_cfg.get("version") or LUTRIS_GE_PROTON_VERSION
+            if version == LUTRIS_GE_PROTON_VERSION:
+                # Lutris's default Wine version is its 'ge-proton' sentinel, which
+                # umu resolves to the latest installed or downloadable GE-Proton.
+                proton_dir = None
+                ge_proton = True
+                runner = UMU_RUN or "umu-run"
+                runner_label = version
+            else:
+                resolved_runner = runner_bin_from_version(version)
+                proton_dir = lutris_proton_dir(version)
+                runner = resolved_runner or system_wine() or "wine"
+                runner_label = version if resolved_runner else "system Wine"
+                if not resolved_runner:
+                    notes.append(f"Lutris Wine runner {version} not found; using system Wine")
 
             normalized_prefix = normalized_abs(prefix, directory) if prefix else None
             if normalized_prefix:
@@ -1587,6 +1619,16 @@ def lutris_candidates() -> list[Launch]:
         if wine_cfg.get("version"):
             label += f" [{wine_cfg.get('version')}]"
 
+        working_dir = normalized_abs(game_cfg.get("working_dir"), directory)
+        if not working_dir and game_exe:
+            exe_dir = str(Path(game_exe).parent)
+            if os.path.isdir(exe_dir):
+                working_dir = exe_dir
+        if not working_dir and directory and os.path.isdir(directory):
+            working_dir = directory
+        if not working_dir:
+            working_dir = str(Path(game_exe).parent) if game_exe else str(HOME)
+
         launches.append(
             Launch(
                 source="lutris",
@@ -1594,9 +1636,7 @@ def lutris_candidates() -> list[Launch]:
                 kind=kind,
                 runner=runner,
                 prefix=prefix,
-                workdir=directory if directory and os.path.isdir(directory) else (
-                    str(Path(game_exe).parent) if game_exe else str(HOME)
-                ),
+                workdir=working_dir,
                 env=env,
                 wrappers=wrappers,
                 args=args,
@@ -1607,6 +1647,7 @@ def lutris_candidates() -> list[Launch]:
                 game_exe=game_exe,
                 install_dir=directory or prefix,
                 proton_dir=proton_dir,
+                ge_proton=ge_proton,
                 store_service=str(game.get("service") or ""),
                 service_id=str(game.get("service_id") or ""),
                 lutris_id=game.get("id"),
@@ -1904,10 +1945,16 @@ def print_detection(
 
 def use_umu(launch: Launch) -> None:
     """Run a Lutris Proton game through umu-run instead of Proton's wine binary."""
-    if launch.kind != "wine" or not launch.proton_dir:
+    if launch.kind != "wine" or not (launch.proton_dir or launch.ge_proton):
         return
     if not UMU_RUN:
-        launch.notes.append("umu-run not found; using Proton's wine binary (no protonfixes)")
+        if launch.ge_proton:
+            launch.ge_proton = False
+            launch.runner = system_wine() or "wine"
+            launch.runner_label = "system Wine"
+            launch.notes.append("umu-run not found; using system Wine")
+        else:
+            launch.notes.append("umu-run not found; using Proton's wine binary (no protonfixes)")
         return
     if env_get(launch.env, "WINEARCH") == "win32":
         die("umu/Proton is not compatible with 32-bit prefixes")
@@ -1920,7 +1967,11 @@ def use_umu(launch: Launch) -> None:
     launch.runner = UMU_RUN
     launch.runner_label = f"{launch.runner_label} via umu"
     if not env_get(launch.env, "PROTONPATH"):
-        env_set(launch.env, "PROTONPATH", launch.proton_dir)
+        env_set(
+            launch.env,
+            "PROTONPATH",
+            "GE-Proton" if launch.ge_proton else launch.proton_dir,
+        )
     env_set(launch.env, "GAMEID", game_id)
     if launch.prefix:
         env_set(launch.env, "WINEPREFIX", launch.prefix)
@@ -3738,9 +3789,15 @@ def main(argv: list[str] | None = None) -> int:
         if launch.prefix:
             env_set(launch.env, "WINEPREFIX", wine_prefix_path(launch.prefix))
 
-    if launch.kind == "wine" and launch.proton_dir:
+    if launch.kind == "wine" and (launch.proton_dir or launch.ge_proton):
         if options.no_umu:
-            launch.notes.append("using Proton's wine binary directly (--no-umu)")
+            if launch.ge_proton:
+                launch.ge_proton = False
+                launch.runner = system_wine() or "wine"
+                launch.runner_label = "system Wine"
+                launch.notes.append("--no-umu needs a specific Proton version; using system Wine")
+            else:
+                launch.notes.append("using Proton's wine binary directly (--no-umu)")
         else:
             use_umu(launch)
 
@@ -3759,6 +3816,12 @@ def main(argv: list[str] | None = None) -> int:
         if not launch.prefix:
             die(f"no Wine prefix is configured for {launch.title}; use --prefix PATH")
         program = resolve_run_program(options.run, launch)
+    command_program = program
+    program_args: list[str] = []
+    if launch.kind in ("wine", "proton", "umu"):
+        command_program, program_args, launch.workdir = real_wine_executable(
+            program, launch.workdir
+        )
 
     game_args = list(options.game_args)
     if game_args and game_args[0] == "--":
@@ -3772,7 +3835,11 @@ def main(argv: list[str] | None = None) -> int:
         use_gamemode = False
 
     command_line = launch.command(
-        program, game_args, use_gamemode, include_args=not options.run
+        command_program,
+        game_args,
+        use_gamemode,
+        include_args=not options.run,
+        program_args=program_args,
     )
     env = launch.full_env()
 
