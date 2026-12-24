@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-"""Tests for ``html.sanitize.py``."""
+"""Tests for ``html.sanitize``."""
 
 from __future__ import annotations
 
@@ -11,12 +11,12 @@ from pathlib import Path
 import pytest
 from bs4 import BeautifulSoup
 
-SCRIPT = Path(__file__).with_name("html.sanitize.py")
+SCRIPT = Path(__file__).with_name("html.sanitize")
 
 
 @pytest.fixture
 def sanitizer(load_script):
-    return load_script("html.sanitize.py")
+    return load_script("html.sanitize")
 
 
 def test_redacts_structured_pii_and_labeled_fields(sanitizer):
