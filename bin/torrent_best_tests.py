@@ -2040,9 +2040,51 @@ def test_download_file_rejects_html_block_page(monkeypatch, tmp_path):
     assert not (tmp_path / "1.torrent").exists()
 
 
-def test_download_file_keeps_torrent(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<!DOCTYPE html><html><body>Please log in</body></html>",
+        "<html><body>Generic error page</body></html>",
+        '{"message": "Too Many Attempts."}',
+    ],
+)
+def test_download_file_rejects_non_block_html_or_json(monkeypatch, tmp_path, html):
     def fake_download(args, url, path):
-        Path(path).write_bytes(b"d8:announce15:https://tracker/a")
+        Path(path).write_text(html, encoding="utf-8")
+        return path
+
+    monkeypatch.setattr(torrent_best.web, "download_url", fake_download)
+    args = SimpleNamespace(prefix=str(tmp_path))
+    with pytest.raises(HTTPTooManyRequestsError):
+        torrent_best.download_file(
+            args,
+            "https://host/download/torrent/1.torrent",
+            output_name="1.torrent",
+        )
+    assert not (tmp_path / "1.torrent").exists()
+
+
+def test_download_file_rejects_non_torrent_file(monkeypatch, tmp_path):
+    def fake_download(args, url, path):
+        Path(path).write_bytes(b"not a torrent")
+        return path
+
+    monkeypatch.setattr(torrent_best.web, "download_url", fake_download)
+    args = SimpleNamespace(prefix=str(tmp_path))
+    with pytest.raises(UnrecoverableError):
+        torrent_best.download_file(
+            args,
+            "https://host/download/torrent/1.torrent",
+            output_name="1.torrent",
+        )
+    assert not (tmp_path / "1.torrent").exists()
+
+
+def test_download_file_keeps_torrent(monkeypatch, tmp_path):
+    torrent = b"d4:infod4:name1:xee"
+
+    def fake_download(args, url, path):
+        Path(path).write_bytes(torrent)
         return path
 
     monkeypatch.setattr(torrent_best.web, "download_url", fake_download)
@@ -2053,7 +2095,25 @@ def test_download_file_keeps_torrent(monkeypatch, tmp_path):
         output_name="1.torrent",
     )
     assert result == str(tmp_path / "1.torrent")
-    assert (tmp_path / "1.torrent").read_bytes() == b"d8:announce15:https://tracker/a"
+    assert (tmp_path / "1.torrent").read_bytes() == torrent
+
+
+def test_download_file_keeps_subtitle(monkeypatch, tmp_path):
+    subtitle = b"1\n00:00:01,000 --> 00:00:02,000\nHello\n"
+
+    def fake_download(args, url, path):
+        Path(path).write_bytes(subtitle)
+        return path
+
+    monkeypatch.setattr(torrent_best.web, "download_url", fake_download)
+    args = SimpleNamespace(prefix=str(tmp_path))
+    result = torrent_best.download_file(
+        args,
+        "https://host/download/subtitle/1.srt",
+        output_name="1.srt",
+    )
+    assert result == str(tmp_path / "1.srt")
+    assert (tmp_path / "1.srt").read_bytes() == subtitle
 
 
 def test_download_selected_without_download_url(caplog):

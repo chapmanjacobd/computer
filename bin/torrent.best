@@ -1501,18 +1501,51 @@ def filename_from_url(url):
     return path_utils.clean_path(filename.encode(), max_name_len=255)
 
 
-def downloaded_file_looks_blocked(path):
+def looks_like_html_document(text):
+    return bool(
+        re.match(
+            r"^\s*(?:<!doctype\s+html\b|<html\b|<head\b|<body\b|<\?xml\b|<div\b|<title\b)",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def looks_like_torrent_file(path):
+    path = Path(path)
+    try:
+        size = path.stat().st_size
+        if size < 2:
+            return False
+        with open(path, "rb") as file:
+            if file.read(1) != b"d":
+                return False
+            file.seek(size - 1)
+            return file.read(1) == b"e"
+    except OSError:
+        return False
+
+
+def discard_download(path):
+    Path(path).unlink(missing_ok=True)
+
+
+def validate_downloaded_file(path, url, expect_torrent=False):
     try:
         with open(path, "rb") as file:
             head = file.read(256 * 1024)
     except OSError:
-        return False
-    if not head:
-        return False
+        return
     text = head.decode("utf-8", errors="replace").lstrip("\ufeff \t\r\n")
-    if not text.startswith(("<", "{")):
-        return False
-    return html_looks_blocked(text)
+    if text.startswith(("<", "{")) and html_looks_blocked(text):
+        discard_download(path)
+        raise HTTPTooManyRequestsError(f"HTTP 429/403 block page: {url}")
+    if looks_like_html_document(text):
+        discard_download(path)
+        raise HTTPTooManyRequestsError(f"Downloaded an HTML page instead of a file: {url}")
+    if expect_torrent and not looks_like_torrent_file(path):
+        discard_download(path)
+        raise UnrecoverableError(f"Downloaded file is not a bencoded torrent: {url}")
 
 
 def download_file(args, url, output_name=None):
@@ -1524,9 +1557,12 @@ def download_file(args, url, output_name=None):
         path = web.download_url(args, url, str(output_path))
     finally:
         mark_link_finished(args)
-    if path and downloaded_file_looks_blocked(path):
-        Path(path).unlink(missing_ok=True)
-        raise HTTPTooManyRequestsError(f"HTTP 429/403 block page: {url}")
+    if path:
+        validate_downloaded_file(
+            path,
+            url,
+            expect_torrent=Path(path).suffix.casefold() == ".torrent",
+        )
     return path
 
 
