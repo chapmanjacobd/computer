@@ -3266,6 +3266,38 @@ def test_main_reports_a_missing_gamemoderun(tmp_path, monkeypatch, capsys):
     assert "gamemoderun not found" in capsys.readouterr().err
 
 
+def test_main_uses_the_gamemode_keepalive_helper(tmp_path, monkeypatch, capsys):
+    launch = make_launch(tmp_path)
+    helper = write_file(tmp_path / "gamemode-hold", b"#!/bin/sh\n")
+    helper.chmod(0o755)
+    monkeypatch.setattr(wg, "collect_launches", lambda: [launch])
+    monkeypatch.setattr(wg, "GAMEMODERUN", "/usr/bin/gamemoderun")
+    monkeypatch.setattr(wg, "GAMEMODE_HOLD", helper)
+    monkeypatch.delenv("GAMEMODERUNEXEC", raising=False)
+
+    assert wg.main(["--dry-run", "--quiet", launch.game_exe]) == 0
+
+    out = capsys.readouterr().out
+    assert f"env GAMEMODERUNEXEC={helper}" in out
+    assert "/usr/bin/gamemoderun" in out
+
+
+def test_main_respects_an_existing_gamemode_wrapper(tmp_path, monkeypatch, capsys):
+    launch = make_launch(tmp_path)
+    helper = write_file(tmp_path / "gamemode-hold", b"#!/bin/sh\n")
+    helper.chmod(0o755)
+    monkeypatch.setattr(wg, "collect_launches", lambda: [launch])
+    monkeypatch.setattr(wg, "GAMEMODERUN", "/usr/bin/gamemoderun")
+    monkeypatch.setattr(wg, "GAMEMODE_HOLD", helper)
+    monkeypatch.setenv("GAMEMODERUNEXEC", "/custom/gamemode-wrapper")
+
+    assert wg.main(["--dry-run", "--quiet", launch.game_exe]) == 0
+
+    out = capsys.readouterr().out
+    assert str(helper) not in out
+    assert "env GAMEMODERUNEXEC=" not in out
+
+
 def test_main_reports_a_missing_runner(tmp_path, monkeypatch):
     launch = make_launch(tmp_path)
     launch.runner = "missing-wine"

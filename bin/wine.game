@@ -129,6 +129,7 @@ LUTRIS_CONFIG = Path(os.environ.get("LUTRIS_CONFIG_HOME", HOME / ".config" / "lu
 LUTRIS_DATA = Path(os.environ.get("LUTRIS_DATA_HOME", HOME / ".local" / "share" / "lutris"))
 GAMEMODERUN = shutil.which("gamemoderun")
 UMU_RUN = shutil.which("umu-run")
+GAMEMODE_HOLD = Path(__file__).resolve().with_name("gamemode-hold")
 LUTRIS_UMU_GAMES = LUTRIS_DATA / "umu-games" / "umu-games.json"
 LUTRIS_GE_PROTON_VERSION = "ge-proton"
 
@@ -3842,6 +3843,14 @@ def main(argv: list[str] | None = None) -> int:
         program_args=program_args,
     )
     env = launch.full_env()
+    if (
+        use_gamemode
+        and not env_get(env, "GAMEMODERUNEXEC")
+        and GAMEMODE_HOLD.is_file()
+        and os.access(GAMEMODE_HOLD, os.X_OK)
+    ):
+        # Keep gamemoderun's preload out of pressure-vessel/Wine processes.
+        env_set(env, "GAMEMODERUNEXEC", GAMEMODE_HOLD)
 
     if not options.quiet:
         print_detection(launch, exe, program=program if options.run else None)
