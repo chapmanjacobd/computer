@@ -1,0 +1,1 @@
+/home/xk/.config/cloudflare/completions/cf.fish
