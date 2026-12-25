@@ -61,7 +61,7 @@ def main(argv: list[str]) -> int:
             returncode = child.wait()
             break
         except KeyboardInterrupt:
-            forward(signal.SIGINT)
+            forward(signal.SIGINT, None)
 
     return 128 - returncode if returncode < 0 else returncode
 
