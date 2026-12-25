@@ -5,7 +5,7 @@ function sitdown
 
     # The ultrawide can be plugged into any DisplayPort port (DP-1, DP-2, ...),
     # and enumerates as DisplayPort-N or DP-N depending on the session.
-    _screen.only 'DisplayPort-[0-9]+|DP-[0-9]+' 3440x1440@160
+    _screen.only 'DisplayPort-[0-9]+|DP-[0-9]+' 3440x1440@160 '' 1.25
     or return 1
     screen blank 300
     # screen.ultrawide.monocle.on

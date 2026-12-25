@@ -24,5 +24,7 @@ function system.dpi.big
 
     qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'panels().forEach(function(panel) { if (panel.location === "bottom" && panel.screen >= 0) panel.height = 64; });'
 
-    kwin.restart
+    if not _is_wayland
+        kwin.restart
+    end
 end

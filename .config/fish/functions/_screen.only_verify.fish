@@ -1,6 +1,6 @@
-function _screen.only_verify --argument-names target mode
+function _screen.only_verify --argument-names target mode scale
     set -l state (kscreenctl $target --json 2>/dev/null |
-        jq -r '[.enabled, .mode.resolution.width, .mode.resolution.height] | @tsv' 2>/dev/null)
+        jq -r '[.enabled, .mode.resolution.width, .mode.resolution.height, ((.scale // 0) * 100 | round)] | @tsv' 2>/dev/null)
     test -n "$state"; or return 1
 
     set -l fields (string split \t -- $state)
@@ -11,6 +11,11 @@ function _screen.only_verify --argument-names target mode
         set -l size (string split x -- $resolution)
         test "$fields[2]" = "$size[1]"; or return 1
         test "$fields[3]" = "$size[2]"; or return 1
+    end
+
+    if test -n "$scale"
+        set -l percent (math "round($scale * 100)")
+        test "$fields[4]" = "$percent"; or return 1
     end
 
     # Only the requested output should remain enabled.
