@@ -1,8 +1,65 @@
 #!/usr/bin/python3
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from difflib import SequenceMatcher
+from pathlib import Path, PurePosixPath
+
 import qbittorrentapi
-from library.torrent import torrents_info
-from library.utils import arggroups, argparse_utils, iterables
+from library.torrent import torrent_match_files, torrents_info
+from library.utils import arggroups, argparse_utils, iterables, printing
 from library.utils.log_utils import log
+
+CROSS_SEED_ERRORS = (
+    qbittorrentapi.APIError,
+    OSError,
+    RuntimeError,
+    TimeoutError,
+    ValueError,
+)
+
+
+@dataclass(frozen=True)
+class TorrentFile:
+    index: int
+    name: str
+    size: int
+    progress: float = 1.0
+
+
+@dataclass(frozen=True)
+class TorrentRecord:
+    host: str
+    hash: str
+    name: str
+    total_size: int
+    progress: float
+    added_on: float
+    tracker: str | None
+    save_path: str
+    download_path: str
+    content_path: str
+    tags: str = ""
+    category: str = ""
+    files: tuple[TorrentFile, ...] = ()
+
+    @property
+    def file_sizes(self) -> list[int]:
+        return [f.size for f in self.files]
+
+
+@dataclass(frozen=True)
+class Decision:
+    action: str
+    reason: str
+    original: TorrentRecord
+    duplicate: TorrentRecord
+    similarity: float
+    name_similarity: float
 
 
 def parse_args():
@@ -10,56 +67,670 @@ def parse_args():
     arggroups.qBittorrent(parser)
     arggroups.debug(parser)
 
-    parser.add_argument('hosts', nargs="+")
+    parser.add_argument("hosts", nargs="+", help="qBittorrent WebUI host:port(s)")
+    parser.add_argument(
+        "--min-age-days",
+        type=float,
+        default=60.0,
+        help="Delete duplicate torrents and files when both are at least this old",
+    )
+    parser.add_argument(
+        "--cross-seed",
+        action="store_true",
+        help=(
+            "For duplicates younger than --min-age-days, attempt to cross-seed the duplicate "
+            "on the original's files and remove the duplicate copy"
+        ),
+    )
+    parser.add_argument(
+        "--size-ratio",
+        type=float,
+        default=0.8,
+        help="Minimum total-size ratio for a candidate pair",
+    )
+    parser.add_argument(
+        "--file-similarity",
+        type=float,
+        default=0.8,
+        help="Minimum file-size similarity for a candidate pair",
+    )
+    parser.add_argument(
+        "--name-similarity",
+        type=float,
+        default=0.8,
+        help="Minimum torrent-name similarity for a duplicate pair",
+    )
+
     args = parser.parse_args()
     arggroups.args_post(args, parser)
     return args
 
 
-args = parse_args()
+def name_similarity(first: str, second: str) -> float:
+    first_folded = first.casefold().strip()
+    second_folded = second.casefold().strip()
+    if not first_folded or not second_folded:
+        return 0.0
+    if first_folded == second_folded:
+        return 1.0
+    prefix_pairs = ((first_folded, second_folded), (second_folded, first_folded))
+    for shorter, longer in prefix_pairs:
+        if longer.startswith(shorter) and not longer[len(shorter)].isalnum():
+            return 1.0
+    first_numbers = tuple(sorted(re.findall(r"\d+", first_folded)))
+    second_numbers = tuple(sorted(re.findall(r"\d+", second_folded)))
+    if first_numbers != second_numbers:
+        return 0.0
+    return SequenceMatcher(None, first_folded, second_folded).ratio()
 
-torrents = []
-for host in args.hosts:
-    host, port = host.split(':')
 
-    qbt_client = qbittorrentapi.Client(
-        host=host,
-        port=port,
-        username=args.username,
-        password=args.password,
+def absolute_torrent_files(torrent: TorrentRecord) -> set[str]:
+    paths = set()
+    for file in torrent.files:
+        relative = PurePosixPath(file.name.replace("\\", "/"))
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        paths.add(os.path.normpath(os.path.join(torrent.save_path, *relative.parts)))
+    return paths
+
+
+def shares_files(first: TorrentRecord, second: TorrentRecord) -> bool:
+    first_files = absolute_torrent_files(first)
+    second_files = absolute_torrent_files(second)
+    if first_files and second_files and first_files.intersection(second_files):
+        return True
+    return bool(first.content_path and first.content_path == second.content_path)
+
+
+def torrent_age_days(torrent: TorrentRecord, now: float) -> float | None:
+    if not torrent.added_on or torrent.added_on <= 0:
+        return None
+    return max(0.0, (now - torrent.added_on) / 86400)
+
+
+def is_old_enough(torrent: TorrentRecord, now: float, min_age_days: float) -> bool:
+    age = torrent_age_days(torrent, now)
+    return age is not None and age >= min_age_days
+
+
+def preference_key(torrent: TorrentRecord):
+    added_on = (
+        torrent.added_on if torrent.added_on and torrent.added_on > 0 else float("inf")
+    )
+    return (torrent.progress, -added_on, torrent.hash, torrent.name)
+
+
+def order_pair(
+    first: TorrentRecord, second: TorrentRecord
+) -> tuple[TorrentRecord, TorrentRecord]:
+    if preference_key(first) >= preference_key(second):
+        return first, second
+    return second, first
+
+
+def compare_torrents(
+    first: TorrentRecord,
+    second: TorrentRecord,
+    args,
+    now: float,
+) -> Decision | None:
+    if not first.files or not second.files:
+        return None
+    if first.total_size <= 0 or second.total_size <= 0:
+        return None
+
+    size_ratio = min(first.total_size, second.total_size) / max(
+        first.total_size, second.total_size
+    )
+    if size_ratio < args.size_ratio:
+        return None
+
+    similarity = iterables.similarity(first.file_sizes, second.file_sizes)
+    if similarity <= args.file_similarity:
+        return None
+
+    name_similarity_value = name_similarity(first.name, second.name)
+    if name_similarity_value < args.name_similarity:
+        return Decision(
+            action="skip",
+            reason="names differ",
+            original=first,
+            duplicate=second,
+            similarity=similarity,
+            name_similarity=name_similarity_value,
+        )
+
+    first_complete = first.progress >= 1.0
+    second_complete = second.progress >= 1.0
+    first_zero = first.progress <= 0.0
+    second_zero = second.progress <= 0.0
+
+    if first_complete and second_zero:
+        original, duplicate = first, second
+        return Decision(
+            action="delete_no_progress",
+            reason="names and files match; original is complete and duplicate has 0% progress",
+            original=original,
+            duplicate=duplicate,
+            similarity=similarity,
+            name_similarity=name_similarity_value,
+        )
+    if second_complete and first_zero:
+        original, duplicate = second, first
+        return Decision(
+            action="delete_no_progress",
+            reason="names and files match; original is complete and duplicate has 0% progress",
+            original=original,
+            duplicate=duplicate,
+            similarity=similarity,
+            name_similarity=name_similarity_value,
+        )
+
+    original, duplicate = order_pair(first, second)
+    both_old = is_old_enough(first, now, args.min_age_days) and is_old_enough(
+        second, now, args.min_age_days
     )
 
-    for t in qbt_client.torrents_info():
-        d = {
-            'host': host,
-            'torrent_name': t.name,
-            'total_size': t.total_size,
-            'files_sizes': [f.size for f in torrents_info.torrent_files(t)],
-            'tracker': torrents_info.qbt_get_tracker(qbt_client, t),
+    if both_old:
+        if shares_files(original, duplicate):
+            return Decision(
+                action="delete_duplicate_torrent_only",
+                reason=(
+                    f"both torrents are at least {args.min_age_days:g} days old; "
+                    "files are shared with original so keeping files"
+                ),
+                original=original,
+                duplicate=duplicate,
+                similarity=similarity,
+                name_similarity=name_similarity_value,
+            )
+        return Decision(
+            action="delete_duplicate_with_files",
+            reason=f"both torrents are at least {args.min_age_days:g} days old",
+            original=original,
+            duplicate=duplicate,
+            similarity=similarity,
+            name_similarity=name_similarity_value,
+        )
+
+    if args.cross_seed:
+        if original.host != duplicate.host:
+            reason = "cross-seed requires both torrents on the same qBittorrent host"
+        elif shares_files(original, duplicate):
+            reason = "already cross-seeded; files are shared with original"
+        elif original.progress < 1.0 or duplicate.progress < 1.0:
+            reason = "cross-seed requires both torrents to be complete"
+        else:
+            return Decision(
+                action="cross_seed_dedupe",
+                reason=(
+                    f"younger than {args.min_age_days:g} days; "
+                    "--cross-seed requested immediate cross-seed and file dedupe"
+                ),
+                original=original,
+                duplicate=duplicate,
+                similarity=similarity,
+                name_similarity=name_similarity_value,
+            )
+        return Decision(
+            action="skip",
+            reason=reason,
+            original=original,
+            duplicate=duplicate,
+            similarity=similarity,
+            name_similarity=name_similarity_value,
+        )
+
+    return Decision(
+        action="skip",
+        reason=f"both torrents are not at least {args.min_age_days:g} days old",
+        original=original,
+        duplicate=duplicate,
+        similarity=similarity,
+        name_similarity=name_similarity_value,
+    )
+
+
+def _age_text(torrent: TorrentRecord, now: float) -> str:
+    age = torrent_age_days(torrent, now)
+    return "unknown" if age is None else f"{age:.1f}"
+
+
+ACTION_LABELS = {
+    "skip": "skip",
+    "delete_no_progress": "delete no-progress",
+    "delete_duplicate_with_files": "delete dup+files",
+    "delete_duplicate_torrent_only": "delete dup torrent",
+    "cross_seed_dedupe": "cross-seed+dedupe",
+}
+
+
+def print_decision_table(decisions: list[Decision], now: float, file=None) -> None:
+    if not decisions:
+        return
+    if file is None:
+        file = sys.stderr
+
+    rows = []
+    for decision in decisions:
+        rows.append(
+            {
+                "action": ACTION_LABELS.get(
+                    decision.action, decision.action.replace("_", " ")
+                ),
+                "file_sim": f"{decision.similarity:.2f}",
+                "name_sim": f"{decision.name_similarity:.2f}",
+                "progress": (
+                    f"{decision.original.progress:.0%} -> "
+                    f"{decision.duplicate.progress:.0%}"
+                ),
+                "age_days": (
+                    f"{_age_text(decision.original, now)} -> "
+                    f"{_age_text(decision.duplicate, now)}"
+                ),
+                "original": decision.original.name,
+                "duplicate": decision.duplicate.name,
+                "trackers": (
+                    f"{decision.original.tracker or '-'} -> "
+                    f"{decision.duplicate.tracker or '-'}"
+                ),
+                "reason": decision.reason,
+            }
+        )
+
+    print(f"Simulation: {len(decisions)} decision(s)", file=file)
+    printing.table(
+        rows,
+        file=file,
+        disable_numparse=True,
+        maxcolwidths=[20, 7, 7, 12, 12, 20, 20, 18, 28],
+    )
+
+
+def log_decision(decision: Decision, args, now: float) -> None:
+    action = (
+        f"would_{decision.action}"
+        if decision.action != "skip" and args.simulate
+        else decision.action
+    )
+    log.info(
+        "action=%s reason=%s similarity=%.3f name_similarity=%.3f "
+        "original=%s duplicate=%s original_tracker=%s duplicate_tracker=%s "
+        "original_progress=%.2f duplicate_progress=%.2f "
+        "original_age_days=%s duplicate_age_days=%s "
+        "original_host=%s duplicate_host=%s",
+        action,
+        decision.reason,
+        decision.similarity,
+        decision.name_similarity,
+        decision.original.name,
+        decision.duplicate.name,
+        decision.original.tracker,
+        decision.duplicate.tracker,
+        decision.original.progress,
+        decision.duplicate.progress,
+        _age_text(decision.original, now),
+        _age_text(decision.duplicate, now),
+        decision.original.host,
+        decision.duplicate.host,
+    )
+
+
+def connect_hosts(
+    host_arguments: list[str], args
+) -> tuple[dict[str, qbittorrentapi.Client], list[TorrentRecord]]:
+    clients = {}
+    torrents = []
+    for host_argument in host_arguments:
+        if ":" in host_argument:
+            host, port_text = host_argument.rsplit(":", 1)
+            port = int(port_text)
+        else:
+            host, port = host_argument, args.port
+
+        qbt_client = qbittorrentapi.Client(
+            host=host,
+            port=port,
+            username=args.username,
+            password=args.password,
+        )
+        clients[host_argument] = qbt_client
+
+        for torrent in qbt_client.torrents_info():
+            files = tuple(
+                TorrentFile(
+                    index=int(getattr(file, "index", index)),
+                    name=str(file.name),
+                    size=int(file.size),
+                    progress=float(getattr(file, "progress", 0) or 0),
+                )
+                for index, file in enumerate(torrents_info.torrent_files(torrent))
+            )
+            torrents.append(
+                TorrentRecord(
+                    host=host_argument,
+                    hash=str(torrent.hash),
+                    name=str(torrent.name),
+                    total_size=int(torrent.total_size),
+                    progress=float(torrent.progress or 0),
+                    added_on=float(getattr(torrent, "added_on", 0) or 0),
+                    tracker=torrents_info.qbt_get_tracker(qbt_client, torrent),
+                    save_path=str(torrent.save_path or ""),
+                    download_path=str(getattr(torrent, "download_path", "") or ""),
+                    content_path=str(getattr(torrent, "content_path", "") or ""),
+                    tags=str(getattr(torrent, "tags", "") or ""),
+                    category=str(getattr(torrent, "category", "") or ""),
+                    files=files,
+                )
+            )
+    return clients, torrents
+
+
+def wait_for_torrent(
+    qbt_client, torrent_hash: str, sleep_fn, timeout: float = 30.0
+) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        torrents = qbt_client.torrents_info(torrent_hashes=[torrent_hash])
+        if torrents:
+            return True
+        sleep_fn(0.1)
+    return False
+
+
+def wait_for_recheck(
+    qbt_client, torrent_hash: str, sleep_fn, timeout: float = 300.0
+) -> bool:
+    deadline = time.monotonic() + timeout
+    saw_checking = False
+    polls = 0
+    while time.monotonic() < deadline:
+        torrents = qbt_client.torrents_info(torrent_hashes=[torrent_hash])
+        if not torrents:
+            return False
+        state = str(getattr(torrents[0], "state", "")).casefold()
+        if "checking" in state:
+            saw_checking = True
+        elif saw_checking or polls >= 20:
+            return True
+        polls += 1
+        sleep_fn(0.1)
+    return False
+
+
+def trash_file(args, path: Path) -> None:
+    if not path.exists():
+        return
+    if getattr(args, "simulate", False):
+        log.info("Would trash duplicate file %s", path)
+        return
+    trash_command = (
+        getattr(args, "trash_cmd", None)
+        or getattr(args, "override_trash", None)
+        or "trash"
+    )
+    if shutil.which(trash_command):
+        subprocess.run([trash_command, str(path)], check=False)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def cross_seed_torrent(
+    args,
+    qbt_client,
+    original: TorrentRecord,
+    duplicate: TorrentRecord,
+    sleep_fn=time.sleep,
+) -> tuple[bool, str]:
+    if original.host != duplicate.host:
+        return False, "different qBittorrent hosts"
+    if shares_files(original, duplicate):
+        return False, "already shares files with original"
+    if original.progress < 1.0 or duplicate.progress < 1.0:
+        return False, "not both complete"
+
+    original_files = []
+    for file in original.files:
+        relative = PurePosixPath(file.name.replace("\\", "/"))
+        if relative.is_absolute() or ".." in relative.parts:
+            return False, f"unsafe original torrent path: {file.name}"
+        path = Path(os.path.normpath(os.path.join(original.save_path, *relative.parts)))
+        if path.is_file():
+            original_files.append(
+                torrent_match_files.DiskFile(path=path, size=int(file.size))
+            )
+
+    if len(original_files) != len(original.files):
+        return False, "original files are missing on disk"
+
+    duplicate_torrent_files = [
+        torrent_match_files.TorrentFile(
+            index=file.index, name=file.name, size=file.size
+        )
+        for file in duplicate.files
+    ]
+    match_result = torrent_match_files.match_torrent_files(
+        duplicate_torrent_files,
+        original_files,
+        Path(original.save_path),
+        same_extension=True,
+    )
+    if match_result.unmatched or match_result.ambiguous:
+        return (
+            False,
+            (
+                f"could not match all duplicate files to original files "
+                f"({len(match_result.unmatched)} unmatched, {len(match_result.ambiguous)} ambiguous)"
+            ),
+        )
+
+    duplicate_paths = sorted(absolute_torrent_files(duplicate))
+    try:
+        torrent_data = qbt_client.torrents_export(torrent_hash=duplicate.hash)
+    except CROSS_SEED_ERRORS as exc:
+        return False, f"could not export duplicate torrent: {exc}"
+
+    def add_kwargs(save_path: str, download_path: str) -> dict:
+        properties = {
+            "torrent_files": torrent_data,
+            "save_path": save_path,
+            "download_path": download_path,
+            "is_stopped": True,
+            "is_paused": True,
+            "use_auto_torrent_management": False,
+            "add_to_top_of_queue": False,
         }
-        torrents.append(d)
+        if duplicate.tags:
+            properties["tags"] = [
+                tag.strip() for tag in duplicate.tags.split(",") if tag.strip()
+            ]
+        if duplicate.category:
+            properties["category"] = duplicate.category
+        return properties
+
+    try:
+        qbt_client.torrents_delete(delete_files=False, torrent_hashes=[duplicate.hash])
+        qbt_client.torrents_add(**add_kwargs(original.save_path, original.save_path))
+        if not wait_for_torrent(qbt_client, duplicate.hash, sleep_fn):
+            raise TimeoutError("cross-seed torrent did not load in qBittorrent")
+
+        for rename in match_result.renames:
+            qbt_client.torrents_rename_file(
+                torrent_hash=duplicate.hash,
+                old_path=rename.old_path,
+                new_path=rename.new_path,
+            )
+
+        qbt_client.torrents_recheck(torrent_hashes=[duplicate.hash])
+        if not wait_for_recheck(qbt_client, duplicate.hash, sleep_fn):
+            raise TimeoutError("cross-seed torrent recheck did not finish")
+
+        refreshed = qbt_client.torrents_info(torrent_hashes=[duplicate.hash])
+        if not refreshed or float(getattr(refreshed[0], "progress", 0) or 0) < 1.0:
+            progress = getattr(refreshed[0], "progress", 0) if refreshed else 0
+            raise ValueError(f"cross-seed check incomplete ({progress:.2%})")
+
+        qbt_client.torrents_start(torrent_hashes=[duplicate.hash])
+    except CROSS_SEED_ERRORS as exc:
+        log.warning(
+            "Cross-seed failed for original=%s duplicate=%s: %s; restoring duplicate",
+            original.name,
+            duplicate.name,
+            exc,
+        )
+        try:
+            qbt_client.torrents_delete(
+                delete_files=False, torrent_hashes=[duplicate.hash]
+            )
+            qbt_client.torrents_add(
+                **add_kwargs(
+                    duplicate.save_path, duplicate.download_path or duplicate.save_path
+                )
+            )
+            wait_for_torrent(qbt_client, duplicate.hash, sleep_fn)
+        except CROSS_SEED_ERRORS as restore_exc:
+            log.error(
+                "Failed to restore duplicate torrent %s (%s): %s",
+                duplicate.name,
+                duplicate.hash,
+                restore_exc,
+            )
+        return False, f"cross-seed failed: {exc}"
+
+    removed = 0
+    for path_text in duplicate_paths:
+        path = Path(path_text)
+        if path.exists() or args.simulate:
+            trash_file(args, path)
+            removed += 1
+    return (
+        True,
+        f"cross-seeded on original files and removed {removed} duplicate file(s)",
+    )
 
 
-for i in range(len(torrents)):
-    for j in range(i + 1, len(torrents)):
-        t1 = torrents[i]
-        t2 = torrents[j]
+def execute_decision(
+    decision: Decision,
+    args,
+    clients: dict[str, qbittorrentapi.Client],
+    sleep_fn=time.sleep,
+) -> bool:
+    if decision.action == "skip":
+        return True
 
-        files1 = t1['files_sizes']
-        files2 = t2['files_sizes']
+    if args.simulate:
+        return True
 
-        if len(files1) == 0:
-            # log.warning('Empty torrent %s', t1)
+    duplicate = decision.duplicate
+    qbt_client = clients[duplicate.host]
+
+    if decision.action == "delete_no_progress":
+        qbt_client.torrents_delete(delete_files=False, torrent_hashes=[duplicate.hash])
+        return True
+
+    if decision.action == "delete_duplicate_torrent_only":
+        qbt_client.torrents_delete(delete_files=False, torrent_hashes=[duplicate.hash])
+        return True
+
+    if decision.action == "delete_duplicate_with_files":
+        if shares_files(decision.original, duplicate):
+            log.warning(
+                "Refusing to delete shared files for duplicate=%s original=%s",
+                duplicate.name,
+                decision.original.name,
+            )
+            return False
+        qbt_client.torrents_delete(delete_files=True, torrent_hashes=[duplicate.hash])
+        return True
+
+    if decision.action == "cross_seed_dedupe":
+        ok, message = cross_seed_torrent(
+            args, qbt_client, decision.original, duplicate, sleep_fn=sleep_fn
+        )
+        if ok:
+            log.info(
+                "cross_seed_result=success original=%s duplicate=%s detail=%s",
+                decision.original.name,
+                duplicate.name,
+                message,
+            )
+        else:
+            log.warning(
+                "cross_seed_result=failure original=%s duplicate=%s detail=%s",
+                decision.original.name,
+                duplicate.name,
+                message,
+            )
+        return ok
+
+    log.error("Unknown decision action: %s", decision.action)
+    return False
+
+
+def iter_decisions(
+    torrents: list[TorrentRecord],
+    args,
+    now: float | None = None,
+    handled: set[tuple[str, str]] | None = None,
+):
+    if now is None:
+        now = time.time()
+    if handled is None:
+        handled = set()
+
+    active = sorted(
+        (torrent for torrent in torrents if torrent.files and torrent.total_size > 0),
+        key=lambda torrent: (torrent.total_size, torrent.host, torrent.hash),
+    )
+
+    for index, first in enumerate(active):
+        first_key = (first.host, first.hash)
+        if first_key in handled:
             continue
-        if len(files2) == 0:
-            # log.warning('Empty torrent %s', t2)
-            continue
+        if args.size_ratio > 0:
+            max_second_size = first.total_size / args.size_ratio
+        else:
+            max_second_size = float("inf")
 
-        size_ratio = min(t1['total_size'], t2['total_size']) / max(t1['total_size'], t2['total_size'])
-        if size_ratio >= 0.8:
-            similarity = iterables.similarity(files1, files2)
-            if similarity > 0.8:
-                print(similarity)
-                print(t1['host'], t1['torrent_name'], t1['tracker'], sep='\t')
-                print(t2['host'], t2['torrent_name'], t2['tracker'], sep='\t')
-                print()
+        for second in active[index + 1 :]:
+            if second.total_size > max_second_size:
+                break
+            second_key = (second.host, second.hash)
+            if second_key in handled:
+                continue
+
+            decision = compare_torrents(first, second, args, now)
+            if decision is None:
+                continue
+            yield decision
+            if first_key in handled:
+                break
+
+
+def main() -> None:
+    args = parse_args()
+    clients, torrents = connect_hosts(args.hosts, args)
+    now = time.time()
+    handled: set[tuple[str, str]] = set()
+    simulated_decisions: list[Decision] = []
+
+    for decision in iter_decisions(torrents, args, now, handled):
+        if args.simulate:
+            simulated_decisions.append(decision)
+        else:
+            log_decision(decision, args, now)
+        ok = execute_decision(decision, args, clients)
+        if ok and decision.action in (
+            "delete_no_progress",
+            "delete_duplicate_torrent_only",
+            "delete_duplicate_with_files",
+            "cross_seed_dedupe",
+        ):
+            handled.add((decision.duplicate.host, decision.duplicate.hash))
+
+    if args.simulate:
+        print_decision_table(simulated_decisions, now)
+
+
+if __name__ == "__main__":
+    main()

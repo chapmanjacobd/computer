@@ -59,6 +59,7 @@
 - Don't restate the implementation. `assert out.scale == in.scale` mirrors the code; `assert out.scale == 8` (8 from the spec) can catch bugs.
 - Assert only observable behavior: no private helpers, call counts, or intermediate values unless they are the contract.
 - Assert only what the test is named for. Prefer properties (`is sorted`, `round-trips`, `total preserved`) when the contract only requires one.
+- Use generic data in tests (eg. example.com) unless the test requires specific data.
 
 ## Go
 

@@ -1469,3 +1469,4 @@ abbr -a -- sshh 'ssh pakon -t tmux new-session -A -D -s phone "\'fish -c clean_h
 abbr -a -- tmux tmux new-session -A -D -s phone
 abbr -a -- less less -FSRX
 abbr -a -- mvparent lb mv -P
+abbr -a -- squash 'git amend (git rev-list --first-parent "@{u}..HEAD" | tail -n1) HEAD'
