@@ -7,11 +7,7 @@ import (
 )
 
 func TestCollapseLayers(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "collapse_test_*")
-	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	parent := filepath.Join(tmpDir, "src")
 	target := filepath.Join(parent, "match_me")
@@ -106,17 +102,21 @@ func TestCollapseLayers_MultipleScenarios(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tmpDir, err := os.MkdirTemp("", "collapse_multi_*")
-			if err != nil {
-				t.Fatalf("failed to create temp dir: %v", err)
-			}
-			defer os.RemoveAll(tmpDir)
+			tmpDir := t.TempDir()
 
 			for _, d := range tt.setupDirs {
-				os.MkdirAll(filepath.Join(tmpDir, d), 0o755)
+				if err := os.MkdirAll(filepath.Join(tmpDir, d), 0o755); err != nil {
+					t.Fatalf("failed to create dir %s: %v", d, err)
+				}
 			}
 			for _, f := range tt.setupFiles {
-				os.WriteFile(filepath.Join(tmpDir, f), []byte("test"), 0o644)
+				full := filepath.Join(tmpDir, f)
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					t.Fatalf("failed to create parent dir for %s: %v", f, err)
+				}
+				if err := os.WriteFile(full, []byte("test"), 0o644); err != nil {
+					t.Fatalf("failed to write %s: %v", f, err)
+				}
 			}
 
 			args := MoveArgs{
@@ -124,7 +124,9 @@ func TestCollapseLayers_MultipleScenarios(t *testing.T) {
 				Targets: tt.targets,
 			}
 
-			_ = collapseLayers(args)
+			if err := collapseLayers(args); err != nil {
+				t.Fatalf("collapseLayers failed: %v", err)
+			}
 
 			for _, path := range tt.wantExist {
 				full := filepath.Join(tmpDir, path)
@@ -417,12 +419,51 @@ func TestCollapseLayers_RequeuesDirectoryAfterMerge(t *testing.T) {
 	}
 }
 
-func TestCollapseLayers_ParentPrefixMatches(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "collapse_parent_*")
-	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
+func TestCollapseLayers_PreservesEmptyDirsAndSymlinks(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	root := filepath.Join(tmpDir, "root")
+	target := filepath.Join(root, "drop")
+	if err := os.MkdirAll(filepath.Join(target, "empty"), 0o755); err != nil {
+		t.Fatalf("failed to create setup dirs: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+
+	if err := os.WriteFile(filepath.Join(target, "file.txt"), []byte("data"), 0o644); err != nil {
+		t.Fatalf("failed to write file: %v", err)
+	}
+	if err := os.Symlink("file.txt", filepath.Join(target, "link.txt")); err != nil {
+		t.Fatalf("failed to create symlink: %v", err)
+	}
+
+	err := collapseLayers(MoveArgs{
+		Root:    root,
+		Targets: map[string]bool{"drop": true},
+	})
+	if err != nil {
+		t.Fatalf("collapseLayers failed: %v", err)
+	}
+
+	info, err := os.Stat(filepath.Join(root, "empty"))
+	if err != nil {
+		t.Errorf("expected empty directory to be lifted: %v", err)
+	} else if !info.IsDir() {
+		t.Errorf("expected %s to be a directory", filepath.Join(root, "empty"))
+	}
+
+	link, err := os.Readlink(filepath.Join(root, "link.txt"))
+	if err != nil {
+		t.Errorf("expected symlink to be lifted: %v", err)
+	} else if link != "file.txt" {
+		t.Errorf("symlink target = %q, want %q", link, "file.txt")
+	}
+
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Errorf("expected target directory %s to be deleted, but it still exists", target)
+	}
+}
+
+func TestCollapseLayers_ParentPrefixMatches(t *testing.T) {
+	tmpDir := t.TempDir()
 
 	parentPrefix := filepath.Join(tmpDir, "drop")
 	root := filepath.Join(parentPrefix, "root")
@@ -458,11 +499,7 @@ func TestCollapseLayers_ParentPrefixMatches(t *testing.T) {
 }
 
 func TestCollapseLayers_RootMatchesTarget(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "collapse_root_*")
-	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	root := filepath.Join(tmpDir, "drop")
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -493,22 +530,7 @@ func TestCollapseLayers_RootMatchesTarget(t *testing.T) {
 }
 
 func TestCollapseLayers_DotRoot(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "collapse_dot_*")
-	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	// Change working directory to tmpDir so "." refers to it
-	originalWd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("failed to get wd: %v", err)
-	}
-	defer os.Chdir(originalWd)
-
-	if err := os.Chdir(tmpDir); err != nil {
-		t.Fatalf("failed to chdir: %v", err)
-	}
+	t.Chdir(t.TempDir())
 
 	targetDir := "drop"
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
