@@ -2649,7 +2649,7 @@ def test_main_drain_backlog_and_selenium_shutdown(
     assert "Total .torrent files downloaded: 0" in capsys.readouterr().err
     assert driver.quits == 1
 
-def write_local_torrent(path, *, length=None, files=None, name="Movie.mkv"):
+def write_local_torrent(path, *, length=None, files=None, name="Big.Buck.Bunny.mkv"):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     name_bytes = name.encode()
@@ -2683,11 +2683,11 @@ def test_process_local_torrents_moves_best_resolution_match_and_trashes_others(t
     source = tmp_path / "source"
     destination = tmp_path / "downloads"
     low_res = write_local_torrent(
-        source / "Movie.1957.576p.BDRip.AAC.1.0.x264-GROUP.torrent",
+        source / "Big.Buck.Bunny.2008.576p.BDRip.AAC.1.0.x264-GROUP.torrent",
         length=1_296_894_254,
     )
     high_res = write_local_torrent(
-        source / "Movie.1957.1080p.WEB-DL.AAC.2.0.H.264-GROUP.torrent",
+        source / "Big.Buck.Bunny.2008.1080p.WEB-DL.AAC.2.0.H.264-GROUP.torrent",
         length=4_114_745_238,
     )
     trashed = []
@@ -2718,11 +2718,11 @@ def test_process_local_torrents_uses_metadata_total_size_for_multi_file_torrents
 ):
     source = tmp_path / "source"
     destination = tmp_path / "downloads"
-    small = write_local_torrent(source / "Movie.720p.SMALL.torrent", length=512 * 1024**2)
+    small = write_local_torrent(source / "Sintel.2010.720p.WEB-DL.torrent", length=512 * 1024**2)
     large = write_local_torrent(
-        source / "Movie.720p.LARGE.torrent",
+        source / "Sintel.2010.720p.BluRay.torrent",
         files=[1536 * 1024**2, 2560 * 1024**2],
-        name="Movie.720p.LARGE",
+        name="Sintel.2010.720p.BluRay",
     )
     trashed = []
     monkeypatch.setattr(
@@ -2755,8 +2755,8 @@ def test_process_local_torrents_dry_run_changes_nothing(
 ):
     source = tmp_path / "source"
     destination = tmp_path / "downloads"
-    first = write_local_torrent(source / "Movie.576p.A.torrent", length=1024**3)
-    second = write_local_torrent(source / "Movie.1080p.B.torrent", length=1024**3)
+    first = write_local_torrent(source / "Tears.of.Steel.2012.576p.BDRip.torrent", length=1024**3)
+    second = write_local_torrent(source / "Tears.of.Steel.2012.1080p.WEB-DL.torrent", length=1024**3)
 
     def fail_trash(args, path):
         raise AssertionError("dry run must not trash files")
@@ -2803,11 +2803,11 @@ def test_main_recursively_finds_local_torrents_in_directories(
     source = tmp_path / "example-tracker" / "torrents" / "download"
     destination = tmp_path / "Downloads"
     best = write_local_torrent(
-        source / "nested" / "Movie.1957.576p.BDRip.torrent",
+        source / "nested" / "Tears.of.Steel.2012.576p.BDRip.torrent",
         length=1024**3,
     )
     other = write_local_torrent(
-        source / "deeper" / "nested" / "Movie.1957.1080p.WEB-DL.torrent",
+        source / "deeper" / "nested" / "Tears.of.Steel.2012.1080p.WEB-DL.torrent",
         length=2 * 1024**3,
     )
     unrelated = source / "notes.txt"
@@ -2841,3 +2841,60 @@ def test_main_recursively_finds_local_torrents_in_directories(
     assert not other.exists()
     assert unrelated.read_text() == "keep me"
     assert str(destination / best.name) in capsys.readouterr().out
+
+def test_process_local_torrents_handles_multiple_groups_at_once(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    destination = tmp_path / "downloads"
+    movie_a_best = write_local_torrent(
+        source / "Big.Buck.Bunny.2008.REMASTERED.576p.BDRip.torrent",
+        length=1024**3,
+    )
+    movie_a_other = write_local_torrent(
+        source / "Big.Buck.Bunny.2008.EXTENDED.1080p.WEB-DL.torrent",
+        length=2 * 1024**3,
+    )
+    movie_b_best = write_local_torrent(
+        source / "Sintel.2010.720p.BluRay.torrent",
+        length=1024**3,
+    )
+    movie_b_other = write_local_torrent(
+        source / "Sintel.2010.1080p.BluRay.torrent",
+        length=2 * 1024**3,
+    )
+    trashed = []
+    monkeypatch.setattr(
+        torrent_best.shell_utils,
+        "trash",
+        lambda args, path: (trashed.append(Path(path)), Path(path).unlink()),
+    )
+    args = SimpleNamespace(
+        prefix=str(destination),
+        simulate=False,
+        dry_run=False,
+        override_trash="trash",
+    )
+    state = torrent_best.RunState()
+
+    assert torrent_best.process_local_torrents(
+        args,
+        [movie_a_best, movie_a_other, movie_b_best, movie_b_other],
+        state,
+    )
+
+    assert (destination / movie_a_best.name).is_file()
+    assert (destination / movie_b_best.name).is_file()
+    assert set(trashed) == {movie_a_other, movie_b_other}
+    assert not movie_a_other.exists()
+    assert not movie_b_other.exists()
+    assert state.torrents_downloaded == 2
+
+
+def test_local_torrent_group_key_uses_title_and_year(tmp_path):
+    cases = [
+        ("[Example]2001.Example.Film.1968.1080p.BluRay.torrent", "2001 example film 1968"),
+        ("[Example]Example-Title.1959.2005.DVD.480p.torrent", "example title 1959"),
+        ("[Example]Elephants.Dream.576i.PAL.DVD5.torrent", "elephants dream"),
+    ]
+
+    for filename, expected in cases:
+        assert torrent_best.local_torrent_group_key(tmp_path / filename) == expected

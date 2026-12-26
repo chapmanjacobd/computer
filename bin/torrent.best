@@ -32,10 +32,11 @@ instead: each line is downloaded and removed from its file once handled. On a
 429 or 403 the run stops and the file keeps the links that were not processed.
 
 Local .torrent files or directories are also supported (directories are searched
-recursively). Local matches are ranked with the same scoring criterion using
-their release filename and torrent metadata total size. The best match is moved
-to --prefix (default: ~/Downloads), and the other matches are trashed. Use
---dry-run to log the planned move and deletions without changing files.
+recursively). Local matches are grouped by release title and year, then ranked
+within each group with the same scoring criterion using their release filename
+and torrent metadata total size. Each group's best match is moved to --prefix
+(default: ~/Downloads), and the group's other matches are trashed. Use --dry-run
+to log the planned moves and deletions without changing files.
 """
 
 import math
@@ -1892,6 +1893,30 @@ def local_torrent_score(path, total_size):
     )
 
 
+LOCAL_QUALITY_PATTERN = re.compile(
+    r"[._ -](?:"
+    r"576[pi]|540[pi]|720[pi]|480[pi]|1080[pi]|2160p|4k"
+    r"|hdtv|web[-. ]?dl|webrip|brrip|bdrip|bluray|blu-ray|remux|dvdrip|dvd[59]?"
+    r"|x264|x265|h\.?264|h\.?265|hevc|avc|xvid|divx"
+    r"|aac|ac3|ddp?|dd\+?|dts|flac|mp3|opus|av1|vhsrip|ntsc|pal"
+    r")\b",
+    re.IGNORECASE,
+)
+LOCAL_YEAR_PATTERN = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
+
+
+def local_torrent_group_key(path):
+    stem = re.sub(r"^(?:\[[^\]]*\][._ -]*)+", "", Path(path).stem)
+    years = list(LOCAL_YEAR_PATTERN.finditer(stem))
+    if years:
+        chosen = years[1] if len(years) > 1 and years[0].start() == 0 else years[0]
+        key_text = stem[: chosen.end()]
+    else:
+        quality = LOCAL_QUALITY_PATTERN.search(stem)
+        key_text = stem[: quality.start()] if quality else stem
+    return re.sub(r"[\W_]+", " ", key_text, flags=re.UNICODE).strip().casefold()
+
+
 def local_torrent_candidates(paths):
     from torrentool.exceptions import TorrentoolException
 
@@ -1919,50 +1944,65 @@ def local_torrent_candidates(paths):
     return candidates
 
 
+def group_local_torrent_candidates(candidates):
+    groups = {}
+    for candidate in candidates:
+        group_key = local_torrent_group_key(candidate.path)
+        groups.setdefault(group_key, []).append(candidate)
+    return list(groups.values())
+
+
 def process_local_torrents(args, paths, state):
     candidates = local_torrent_candidates(paths)
     if not candidates:
         log.warning("No readable local torrent files found")
         return False
 
-    best = max(candidates, key=lambda candidate: candidate.score)
-    others = [candidate for candidate in candidates if candidate.path != best.path]
-    log.info(
-        "Selected local torrent %s (score %.3f, %.1f MB)",
-        best.path,
-        best.score,
-        best.total_size / (1024**2),
-    )
-
-    if getattr(args, "select_only", False):
-        print(best.path)
-        return True
-
-    destination = Path(getattr(args, "prefix", "~/Downloads")).expanduser() / best.path.name
+    groups = group_local_torrent_candidates(candidates)
+    destination_dir = Path(getattr(args, "prefix", "~/Downloads")).expanduser()
     dry_run = bool(getattr(args, "dry_run", False) or getattr(args, "simulate", False))
-    if dry_run:
-        log.info("dry run: would move %s to %s", best.path, destination)
-        print(f"dry run: would move {best.path} -> {destination}")
+    processed = False
+
+    for group in groups:
+        best = max(group, key=lambda candidate: candidate.score)
+        others = [candidate for candidate in group if candidate.path != best.path]
+        log.info(
+            "Selected local torrent %s (score %.3f, %.1f MB)",
+            best.path,
+            best.score,
+            best.total_size / (1024**2),
+        )
+        processed = True
+
+        if getattr(args, "select_only", False):
+            print(best.path)
+            continue
+
+        destination = destination_dir / best.path.name
+        if dry_run:
+            log.info("dry run: would move %s to %s", best.path, destination)
+            print(f"dry run: would move {best.path} -> {destination}")
+            for other in others:
+                log.info("dry run: would delete other match %s", other.path)
+                print(f"dry run: would delete {other.path}")
+            continue
+
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if best.path.resolve() != destination.resolve():
+            shutil.move(str(best.path), str(destination))
+            log.info("Moved local torrent %s to %s", best.path, destination)
+        else:
+            log.info("Best local torrent is already in %s", destination)
+        print(destination)
+        state.torrents_downloaded += 1
+
         for other in others:
-            log.info("dry run: would delete other match %s", other.path)
-            print(f"dry run: would delete {other.path}")
-        return True
+            log.info("Deleting other local torrent match %s", other.path)
+            if not hasattr(args, "override_trash"):
+                args.override_trash = "trash"
+            shell_utils.trash(args, other.path)
 
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if best.path.resolve() != destination.resolve():
-        shutil.move(str(best.path), str(destination))
-        log.info("Moved local torrent %s to %s", best.path, destination)
-    else:
-        log.info("Best local torrent is already in %s", destination)
-    print(destination)
-    state.torrents_downloaded += 1
-
-    for other in others:
-        log.info("Deleting other local torrent match %s", other.path)
-        if not hasattr(args, "override_trash"):
-            args.override_trash = "trash"
-        shell_utils.trash(args, other.path)
-    return True
+    return processed
 
 
 def print_download_summary(state):
