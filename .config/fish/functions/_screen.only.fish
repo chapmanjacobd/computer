@@ -2,11 +2,20 @@ function _screen.only --argument-names pattern mode rotation scale
     set -l attempts 15
     set -q SCREEN_ATTEMPTS; and set attempts $SCREEN_ATTEMPTS
 
+    set -l scale_percent
+    if test -n "$scale"
+        if string match -q '*%' -- $scale
+            set scale_percent (string replace -r '%$' '' -- $scale)
+        else
+            set scale_percent (math "round($scale * 100)")
+        end
+    end
+
     # After a long idle period or a resume, KWin can still be reconnecting the
     # output when this runs. Applying changes to a half-initialized output
     # silently loses them, so retry until the final state is what we asked for.
-    # Apply the whole layout (enable, mode, rotation, scale, disable others) in
-    # one kscreen-doctor call so Plasma only has to rebuild the desktop once.
+    # Only apply changes that differ, and enable the target before disabling
+    # the old output so KWin never briefly has zero outputs.
     set -l seen 0
     for attempt in (seq $attempts)
         set -l target (_kscreen_output $pattern $mode)
@@ -16,45 +25,50 @@ function _screen.only --argument-names pattern mode rotation scale
         end
         set seen 1
 
-        set -l changes output.$target.enable
+        set -l fields (kscreenctl $target --json 2>/dev/null |
+            jq -r '[.enabled, (.mode.id // ""), (.scale // 0)] | @tsv' 2>/dev/null |
+            string split \t)
+        if test (count $fields) -lt 3
+            test $attempt -lt $attempts; and sleep 1
+            continue
+        end
+        set -l enabled $fields[1]
+        set -l current_mode $fields[2]
+        set -l current_scale (math "round($fields[3] * 100)")
+
+        set -l desired_mode
         if test -n "$mode"
-            set -l mode_id (_screen.mode_id $target $mode)
-            if test -z "$mode_id"
+            set desired_mode (_screen.mode_id $target $mode)
+            if test -z "$desired_mode"
                 test $attempt -lt $attempts; and sleep 1
                 continue
             end
-            set -a changes output.$target.mode.$mode_id
         end
 
+        # Prep a disabled output before enabling it so it appears in one visual
+        # change; an already-enabled target just gets the differences applied.
+        if test -n "$desired_mode"; and test "$current_mode" != "$desired_mode"
+            kscreenctl $target set-mode $desired_mode
+            or return 1
+        end
+        if test -n "$scale_percent"; and test "$current_scale" != "$scale_percent"
+            kscreenctl $target set-scale $scale_percent%
+            or return 1
+        end
         if test -n "$rotation"
-            set -l rotation_name $rotation
-            switch $rotation
-                case 0 none normal
-                    set rotation_name none
-                case 90
-                    set rotation_name left
-                case 180
-                    set rotation_name inverted
-                case 270
-                    set rotation_name right
-            end
-            set -a changes output.$target.rotation.$rotation_name
+            kscreenctl $target set-rotation $rotation
+            or return 1
+        end
+        if test "$enabled" != true
+            kscreenctl $target set-enabled true
+            or return 1
         end
 
-        set -l outputs (_kscreen_outputs)
-        if test -n "$scale"
-            for output in $outputs
-                set -a changes output.$output.scale.$scale
-            end
-        end
-
-        for output in $outputs
+        for output in (kscreenctl list-outputs --enabled --names)
             test "$output" = "$target"; and continue
-            set -a changes output.$output.disable
+            kscreenctl $output set-enabled false
+            or return 1
         end
-
-        kscreen-doctor $changes >/dev/null
-        or return 1
 
         # A dimming factor is per-output runtime state in KWin and survives
         # output disable/enable, so clear it whenever an output is switched to.
