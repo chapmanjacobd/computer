@@ -1,0 +1,113 @@
+#!/bin/sh
+
+set -eu
+
+socket_path=${1:?tmux socket path is required}
+target=${2:?tmux target is required}
+config_dir=${XDG_CONFIG_HOME:-"$HOME/.config"}
+ignore_file=$config_dir/tmux/automatic-rename-ignore
+
+tmux_value() {
+    tmux -S "$socket_path" display-message -p -t "$target" "$1"
+}
+
+command_name() {
+    printf '%s\n' "$1" | awk '{print $1}' | sed 's|.*/||'
+}
+
+clean_command() {
+    printf '%s' "$1" |
+        tr -d '"' |
+        tr -d "'" |
+        sed 's/\\//g; s/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+
+unwrap_command() {
+    command=$(clean_command "$1")
+    iteration=0
+
+    while [ "$iteration" -lt 8 ]; do
+        iteration=$((iteration + 1))
+        wrapper=$(command_name "$command")
+
+        case "$wrapper" in
+            fish)
+                next_command=$(
+                    printf '%s\n' "$command" |
+                        sed -E 's/^[^ ]+( -[^ ]+)* -[[:alpha:]]*c[[:alpha:]]* //'
+                )
+                ;;
+            bwrap|unshare)
+                case "$command" in
+                    *' -- '*) next_command=${command##* -- } ;;
+                    *) break ;;
+                esac
+                ;;
+            systemd-run)
+                case "$command" in
+                    *' -- '*) next_command=${command##* -- } ;;
+                    *) next_command=$(
+                        printf '%s\n' "$command" |
+                            sed -E 's/^[^ ]+( -[^ ]+)* //'
+                    ) ;;
+                esac
+                ;;
+            *) break ;;
+        esac
+
+        next_command=$(clean_command "$next_command")
+        [ "$next_command" != "$command" ] || break
+        command=$next_command
+    done
+
+    printf '%s\n' "$command"
+}
+
+is_ignored() {
+    awk -v command="$1" '
+        /^[[:space:]]*(#|$)/ { next }
+        $0 == command { found = 1 }
+        END { exit(found ? 0 : 1) }
+    ' "$ignore_file"
+}
+
+if ! window_id=$(tmux_value '#{window_id}' 2>/dev/null); then
+    exit 0
+fi
+pane_start_command=$(tmux_value '#{pane_start_command}')
+pane_current_command=$(tmux_value '#{pane_current_command}')
+pane_title=$(tmux_value '#{pane_title}')
+default_shell=$(tmux_value '#{b:default-shell}')
+
+set_name() {
+    name=$1
+    shell_name=$2
+    current_name=$(tmux_value '#{window_name}')
+    if [ "$current_name" != "$name" ]; then
+        tmux -S "$socket_path" rename-window -t "$window_id" "$name"
+    fi
+    tmux -S "$socket_path" set-window-option -t "$window_id" automatic-rename "$shell_name"
+}
+
+start_command=$(unwrap_command "$pane_start_command")
+start_name=$(command_name "$start_command")
+if [ "$start_name" = "\$SHELL" ]; then
+    start_name=$default_shell
+fi
+
+if [ -n "$start_name" ] && ! is_ignored "$start_name"; then
+    set_name "$start_name" off
+    exit 0
+fi
+
+case "$pane_title" in
+    'OC |'*) set_name opencode off; exit 0 ;;
+esac
+
+current_command=$(unwrap_command "$pane_current_command")
+current_name=$(command_name "$current_command")
+if [ -n "$current_name" ] && ! is_ignored "$current_name"; then
+    set_name "$current_name" off
+else
+    set_name "$default_shell" on
+fi
