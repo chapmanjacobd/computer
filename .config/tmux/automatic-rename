@@ -102,6 +102,7 @@ fi
 
 case "$pane_title" in
     'OC |'*) set_name opencode off; exit 0 ;;
+    *'GitHub Copilot'*) set_name copilot off; exit 0 ;;
 esac
 
 current_command=$(unwrap_command "$pane_current_command")
