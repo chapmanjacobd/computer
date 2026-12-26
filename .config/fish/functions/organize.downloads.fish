@@ -26,10 +26,10 @@ function organize.downloads
     fd -d1 --no-ignore -eJPEG -x mv "{}" {.}.jpg
     fd -d1 --no-ignore -eJPG -ePNG -eWEBP -eGIF -eAVIF -x mv "{}" (d dump/image/)
 
-    lb relmv --ext mid . (d dump/audio/midi/)
-    lb relmv --ext srt,ass,ssa,vtt,sub,idx . (d dump/video/)
+    lb mv --ext mid . (d dump/audio/midi/)
+    lb mv --ext srt,ass,ssa,vtt,sub,idx . (d dump/video/)
     fd --no-ignore -ersrc -enfo -x rm
-    lb relmv --ext mp3,wav,mka . (d dump/audio/)
+    lb mv --ext mp3,wav,mka . (d dump/audio/)
 
     folders.empty.delete
     ls

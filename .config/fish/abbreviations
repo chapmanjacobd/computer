@@ -1468,3 +1468,4 @@ abbr -a -- co mudbox copilot --max-ai-credits=400 --allow-all --model gpt-5.6-lu
 abbr -a -- sshh 'ssh pakon -t tmux new-session -A -D -s phone "\'fish -c clean_home; exec fish\'"'
 abbr -a -- tmux tmux new-session -A -D -s phone
 abbr -a -- less less -FSRX
+abbr -a -- mvparent lb mv -P
