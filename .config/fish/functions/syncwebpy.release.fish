@@ -9,7 +9,7 @@ function syncwebpy.release --argument-names newver
     pyformat.all
 
     git add .
-    rg -i --no-heading todo:
+    command rg -i --no-heading --max-columns=0 todo:
     git --no-pager diff "v$oldver"
     git --no-pager diff "v$oldver" | grep TODO
     git diff --stat "v$oldver"
