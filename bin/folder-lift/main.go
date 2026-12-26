@@ -49,10 +49,12 @@ func collapseLayers(args MoveArgs) error {
 	}
 
 	queue := []string{args.Root}
+	queued := map[string]bool{args.Root: true}
 
 	for len(queue) > 0 {
 		currentDir := queue[0]
 		queue = queue[1:]
+		delete(queued, currentDir)
 
 		if info, err := os.Stat(currentDir); err != nil {
 			if os.IsNotExist(err) {
@@ -78,8 +80,15 @@ func collapseLayers(args MoveArgs) error {
 			if err != nil {
 				return err
 			}
-			// Prepend or append new paths to re-evaluate them at their new locations
-			queue = append(newPaths, queue...)
+			// Re-evaluate lifted directories at their new locations.
+			front := make([]string, 0, len(newPaths))
+			for _, p := range newPaths {
+				if !queued[p] {
+					queued[p] = true
+					front = append(front, p)
+				}
+			}
+			queue = append(front, queue...)
 			continue
 		}
 
@@ -90,7 +99,11 @@ func collapseLayers(args MoveArgs) error {
 
 		for _, entry := range entries {
 			if entry.IsDir() {
-				queue = append(queue, filepath.Join(currentDir, entry.Name()))
+				child := filepath.Join(currentDir, entry.Name())
+				if !queued[child] {
+					queued[child] = true
+					queue = append(queue, child)
+				}
 			}
 		}
 	}

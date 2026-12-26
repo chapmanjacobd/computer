@@ -363,6 +363,60 @@ func TestCollapseLayers_DedupeStopsAtRoot(t *testing.T) {
 	}
 }
 
+func TestCollapseLayers_RequeuesDirectoryAfterMerge(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	setupDirs := []string{
+		"root/merge",
+		"root/z/merge/drop",
+	}
+	for _, d := range setupDirs {
+		if err := os.MkdirAll(filepath.Join(tmpDir, d), 0o755); err != nil {
+			t.Fatalf("failed to create dir %s: %v", d, err)
+		}
+	}
+
+	setupFiles := map[string]string{
+		"root/merge/existing.txt":    "existing",
+		"root/z/merge/drop/file.txt": "lifted",
+	}
+	for f, content := range setupFiles {
+		if err := os.WriteFile(filepath.Join(tmpDir, f), []byte(content), 0o644); err != nil {
+			t.Fatalf("failed to write %s: %v", f, err)
+		}
+	}
+
+	err := collapseLayers(MoveArgs{
+		Root: filepath.Join(tmpDir, "root"),
+		Targets: map[string]bool{
+			"z":    true,
+			"drop": true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("collapseLayers failed: %v", err)
+	}
+
+	wantFiles := map[string]string{
+		"root/merge/existing.txt": "existing",
+		"root/merge/file.txt":     "lifted",
+	}
+	for f, want := range wantFiles {
+		got, err := os.ReadFile(filepath.Join(tmpDir, f))
+		if err != nil {
+			t.Errorf("expected file %s to exist: %v", f, err)
+		} else if string(got) != want {
+			t.Errorf("file %s content = %q, want %q", f, string(got), want)
+		}
+	}
+
+	for _, p := range []string{"root/z", "root/merge/drop"} {
+		if _, err := os.Lstat(filepath.Join(tmpDir, p)); !os.IsNotExist(err) {
+			t.Errorf("expected path %s to be absent", p)
+		}
+	}
+}
+
 func TestCollapseLayers_ParentPrefixMatches(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "collapse_parent_*")
 	if err != nil {
