@@ -30,10 +30,17 @@ fallback, but only when it is the page's single such link.
 With --drain-backlog, every .list file in ~/.local/data/torrent.best/ is processed
 instead: each line is downloaded and removed from its file once handled. On a
 429 or 403 the run stops and the file keeps the links that were not processed.
+
+Local .torrent files or directories are also supported (directories are searched
+recursively). Local matches are ranked with the same scoring criterion using
+their release filename and torrent metadata total size. The best match is moved
+to --prefix (default: ~/Downloads), and the other matches are trashed. Use
+--dry-run to log the planned move and deletions without changing files.
 """
 
 import math
 import re
+import shutil
 import sys
 import time
 from dataclasses import dataclass, field
@@ -43,7 +50,6 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 from bs4 import BeautifulSoup
-
 from library.data.http_errors import HTTPTooManyRequestsError, UnrecoverableError
 from library.utils import arggroups, argparse_utils, path_utils, shell_utils, web
 from library.utils.log_utils import log
@@ -183,11 +189,26 @@ class TorrentPage:
 
 
 @dataclass
+class LocalTorrentCandidate:
+    path: Path
+    title: str
+    total_size: int
+    score: float
+
+
+@dataclass
 class RunState:
     downloads_blocked: bool = False
     network_stopped: bool = False
     remaining_torrent_urls: list[str] = field(default_factory=list)
     torrents_downloaded: int = 0
+
+
+def is_local_torrent_input(value):
+    if not isinstance(value, str) or is_remote_url(value):
+        return False
+    path = Path(value).expanduser()
+    return path.is_dir() or path.suffix.casefold() == ".torrent"
 
 
 def parse_args():
@@ -202,7 +223,12 @@ def parse_args():
         action="store_false",
         help="Use plain HTTP requests instead of Selenium",
     )
-    parser.set_defaults(selenium=True, cookies_from_browser="firefox", prefix="~/Downloads")
+    parser.set_defaults(
+        selenium=True,
+        cookies_from_browser="firefox",
+        prefix="~/Downloads",
+        override_trash="trash",
+    )
 
     parser.add_argument(
         "--local-html",
@@ -252,7 +278,10 @@ def parse_args():
 
     if args.local_html:
         args.selenium = False
+    if args.paths and all(is_local_torrent_input(path) for path in args.paths):
+        args.selenium = False
     arggroups.args_post(args, parser)
+    args.dry_run = args.simulate
 
     web.requests_session(args)  # prepare requests session / cookie jar
     disable_429_retry(web.session)
@@ -491,8 +520,8 @@ def grouped_type_text(row):
     return ""
 
 
-def get_resolution_rank(row):
-    text = f"{grouped_type_text(row)} {row.get_text(' ', strip=True)}".lower()
+def resolution_rank_from_text(text):
+    text = text.lower()
     if "full disc" in text or "full-disc" in text:
         return 10  # a full disc image is sized like a DVD
     if re.search(r"\b720p\b", text):
@@ -522,6 +551,10 @@ def get_resolution_rank(row):
     if re.search(r"\b2160p\b", text) or re.search(r"\b4k\b", text):
         return 9
     return 7
+
+
+def get_resolution_rank(row):
+    return resolution_rank_from_text(f"{grouped_type_text(row)} {row.get_text(' ', strip=True)}")
 
 
 def qualitative_score(
@@ -1810,6 +1843,128 @@ def process_url(args, url, state=None):
     return download_selected(args, torrent_url, details, state)
 
 
+def is_remote_url(value):
+    return value.startswith(("http://", "https://"))
+
+
+def expand_local_torrent_directories(paths):
+    expanded = []
+    for value in paths:
+        if not isinstance(value, str) or is_remote_url(value):
+            expanded.append(value)
+            continue
+        path = Path(value).expanduser()
+        if path.is_dir():
+            matches = sorted(candidate for candidate in path.rglob("*.torrent") if candidate.is_file())
+            if matches:
+                expanded.extend(str(candidate) for candidate in matches)
+            else:
+                log.warning("No .torrent files found in %s", path)
+        else:
+            expanded.append(value)
+    return expanded
+
+
+def local_torrent_path(value):
+    if not isinstance(value, str) or is_remote_url(value):
+        return None
+    path = Path(value).expanduser()
+    if path.suffix.casefold() != ".torrent":
+        return None
+    return path
+
+
+def local_torrent_total_size(path):
+    from torrentool.api import Torrent
+
+    return int(Torrent.from_file(path).total_size)
+
+
+def local_torrent_score(path, total_size):
+    return qualitative_score(
+        seeders=0,
+        completed=0,
+        audio_count=0,
+        subtitle_count=0,
+        free=0,
+        resolution_rank=resolution_rank_from_text(path.name),
+        size_mb=total_size / (1024**2),
+    )
+
+
+def local_torrent_candidates(paths):
+    from torrentool.exceptions import TorrentoolException
+
+    candidates = []
+    for path in dict.fromkeys(Path(raw).expanduser() for raw in paths):
+        try:
+            total_size = local_torrent_total_size(path)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, TorrentoolException) as excinfo:
+            log.warning("Could not read torrent metadata from %s: %s", path, excinfo)
+            continue
+        score = local_torrent_score(path, total_size)
+        candidate = LocalTorrentCandidate(
+            path=path,
+            title=path.stem,
+            total_size=total_size,
+            score=score,
+        )
+        candidates.append(candidate)
+        log.debug(
+            "Local torrent %s: score %.3f (%.1f MB)",
+            path.name,
+            score,
+            total_size / (1024**2),
+        )
+    return candidates
+
+
+def process_local_torrents(args, paths, state):
+    candidates = local_torrent_candidates(paths)
+    if not candidates:
+        log.warning("No readable local torrent files found")
+        return False
+
+    best = max(candidates, key=lambda candidate: candidate.score)
+    others = [candidate for candidate in candidates if candidate.path != best.path]
+    log.info(
+        "Selected local torrent %s (score %.3f, %.1f MB)",
+        best.path,
+        best.score,
+        best.total_size / (1024**2),
+    )
+
+    if getattr(args, "select_only", False):
+        print(best.path)
+        return True
+
+    destination = Path(getattr(args, "prefix", "~/Downloads")).expanduser() / best.path.name
+    dry_run = bool(getattr(args, "dry_run", False) or getattr(args, "simulate", False))
+    if dry_run:
+        log.info("dry run: would move %s to %s", best.path, destination)
+        print(f"dry run: would move {best.path} -> {destination}")
+        for other in others:
+            log.info("dry run: would delete other match %s", other.path)
+            print(f"dry run: would delete {other.path}")
+        return True
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if best.path.resolve() != destination.resolve():
+        shutil.move(str(best.path), str(destination))
+        log.info("Moved local torrent %s to %s", best.path, destination)
+    else:
+        log.info("Best local torrent is already in %s", destination)
+    print(destination)
+    state.torrents_downloaded += 1
+
+    for other in others:
+        log.info("Deleting other local torrent match %s", other.path)
+        if not hasattr(args, "override_trash"):
+            args.override_trash = "trash"
+        shell_utils.trash(args, other.path)
+    return True
+
+
 def print_download_summary(state):
     sys.stdout.flush()
     print(f"Total .torrent files downloaded: {state.torrents_downloaded}", file=sys.stderr)
@@ -1823,8 +1978,18 @@ def main():
         if getattr(args, "drain_backlog", False):
             process_torrent_lists(args, state)
         else:
-            for url in shell_utils.gen_paths(args):
-                process_url(args, url, state)
+            raw_paths = getattr(args, "paths", None)
+            if isinstance(raw_paths, (list, tuple)) and not getattr(args, "from_json", False):
+                args.paths = expand_local_torrent_directories(raw_paths)
+            local_paths = []
+            for value in shell_utils.gen_paths(args):
+                path = local_torrent_path(value)
+                if path is not None:
+                    local_paths.append(path)
+                else:
+                    process_url(args, value, state)
+            if local_paths:
+                process_local_torrents(args, local_paths, state)
     finally:
         try:
             if state.remaining_torrent_urls:

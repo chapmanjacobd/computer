@@ -2,6 +2,7 @@
 
 import importlib.machinery
 import importlib.util
+import logging
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -2647,3 +2648,196 @@ def test_main_drain_backlog_and_selenium_shutdown(
     assert "No .list files found" in caplog.text
     assert "Total .torrent files downloaded: 0" in capsys.readouterr().err
     assert driver.quits == 1
+
+def write_local_torrent(path, *, length=None, files=None, name="Movie.mkv"):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    name_bytes = name.encode()
+    if files is not None:
+        file_entries = b"".join(
+            b"d6:lengthi"
+            + str(size).encode()
+            + b"e4:pathl"
+            + str(len(str(index))).encode()
+            + b":"
+            + str(index).encode()
+            + b"ee"
+            for index, size in enumerate(files)
+        )
+        info = b"d5:filesl" + file_entries + b"e4:name" + str(len(name_bytes)).encode() + b":" + name_bytes + b"e"
+    else:
+        info = (
+            b"d6:lengthi"
+            + str(length).encode()
+            + b"e4:name"
+            + str(len(name_bytes)).encode()
+            + b":"
+            + name_bytes
+            + b"e"
+        )
+    path.write_bytes(b"d4:info" + info + b"e")
+    return path
+
+
+def test_process_local_torrents_moves_best_resolution_match_and_trashes_others(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    destination = tmp_path / "downloads"
+    low_res = write_local_torrent(
+        source / "Movie.1957.576p.BDRip.AAC.1.0.x264-GROUP.torrent",
+        length=1_296_894_254,
+    )
+    high_res = write_local_torrent(
+        source / "Movie.1957.1080p.WEB-DL.AAC.2.0.H.264-GROUP.torrent",
+        length=4_114_745_238,
+    )
+    trashed = []
+    monkeypatch.setattr(
+        torrent_best.shell_utils,
+        "trash",
+        lambda args, path: (trashed.append(Path(path)), Path(path).unlink()),
+    )
+    args = SimpleNamespace(
+        prefix=str(destination),
+        simulate=False,
+        dry_run=False,
+        override_trash="trash",
+    )
+    state = torrent_best.RunState()
+
+    assert torrent_best.process_local_torrents(args, [low_res, high_res], state) is True
+
+    assert (destination / low_res.name).is_file()
+    assert not low_res.exists()
+    assert trashed == [high_res]
+    assert not high_res.exists()
+    assert state.torrents_downloaded == 1
+
+
+def test_process_local_torrents_uses_metadata_total_size_for_multi_file_torrents(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "source"
+    destination = tmp_path / "downloads"
+    small = write_local_torrent(source / "Movie.720p.SMALL.torrent", length=512 * 1024**2)
+    large = write_local_torrent(
+        source / "Movie.720p.LARGE.torrent",
+        files=[1536 * 1024**2, 2560 * 1024**2],
+        name="Movie.720p.LARGE",
+    )
+    trashed = []
+    monkeypatch.setattr(
+        torrent_best.shell_utils,
+        "trash",
+        lambda args, path: (trashed.append(Path(path)), Path(path).unlink()),
+    )
+    args = SimpleNamespace(
+        prefix=str(destination),
+        simulate=False,
+        dry_run=False,
+        override_trash="trash",
+    )
+
+    assert torrent_best.process_local_torrents(
+        args, [large, small], torrent_best.RunState()
+    )
+
+    assert (destination / small.name).is_file()
+    assert trashed == [large]
+    assert not large.exists()
+
+
+@pytest.mark.parametrize(
+    ("simulate", "dry_run"),
+    [(True, True), (False, True), (True, False)],
+)
+def test_process_local_torrents_dry_run_changes_nothing(
+    tmp_path, monkeypatch, capsys, caplog, simulate, dry_run
+):
+    source = tmp_path / "source"
+    destination = tmp_path / "downloads"
+    first = write_local_torrent(source / "Movie.576p.A.torrent", length=1024**3)
+    second = write_local_torrent(source / "Movie.1080p.B.torrent", length=1024**3)
+
+    def fail_trash(args, path):
+        raise AssertionError("dry run must not trash files")
+
+    monkeypatch.setattr(torrent_best.shell_utils, "trash", fail_trash)
+    caplog.set_level(logging.INFO, logger="library")
+    args = SimpleNamespace(
+        prefix=str(destination),
+        simulate=simulate,
+        dry_run=dry_run,
+        override_trash="trash",
+    )
+    state = torrent_best.RunState()
+
+    assert torrent_best.process_local_torrents(args, [first, second], state)
+
+    output = capsys.readouterr().out
+    assert "dry run: would move" in output
+    assert first.name in output
+    assert "dry run: would delete" in output
+    assert second.name in output
+    assert first.is_file() and second.is_file()
+    assert not destination.exists()
+    assert state.torrents_downloaded == 0
+    assert "would move" in caplog.text
+    assert "would delete" in caplog.text
+
+
+def test_parse_args_accepts_dry_run(monkeypatch):
+    monkeypatch.setattr(
+        "sys.argv",
+        ["torrent.best", "--no-selenium", "--dry-run"],
+    )
+
+    args = torrent_best.parse_args()
+
+    assert args.simulate is True
+    assert args.dry_run is True
+
+
+def test_main_recursively_finds_local_torrents_in_directories(
+    tmp_path, monkeypatch, capsys
+):
+    source = tmp_path / "example-tracker" / "torrents" / "download"
+    destination = tmp_path / "Downloads"
+    best = write_local_torrent(
+        source / "nested" / "Movie.1957.576p.BDRip.torrent",
+        length=1024**3,
+    )
+    other = write_local_torrent(
+        source / "deeper" / "nested" / "Movie.1957.1080p.WEB-DL.torrent",
+        length=2 * 1024**3,
+    )
+    unrelated = source / "notes.txt"
+    unrelated.write_text("keep me")
+
+    trashed = []
+    monkeypatch.setattr(
+        torrent_best.shell_utils,
+        "trash",
+        lambda args, path: (trashed.append(Path(path)), Path(path).unlink()),
+    )
+    args = SimpleNamespace(
+        paths=[str(source)],
+        from_json=False,
+        drain_backlog=False,
+        selenium=False,
+        local_html=False,
+        select_only=False,
+        prefix=str(destination),
+        simulate=False,
+        dry_run=False,
+        override_trash="trash",
+    )
+    monkeypatch.setattr(torrent_best, "parse_args", lambda: args)
+
+    assert torrent_best.main() is None
+
+    assert (destination / best.name).is_file()
+    assert not best.exists()
+    assert trashed == [other]
+    assert not other.exists()
+    assert unrelated.read_text() == "keep me"
+    assert str(destination / best.name) in capsys.readouterr().out
