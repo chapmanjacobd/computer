@@ -20,11 +20,14 @@ function tv
     system.dpi.125
 
     set -l sink alsa_output.pci-0000_01_00.1.hdmi-stereo-extra3
-    while true
-        if pactl set-default-sink $sink; and test (pactl get-default-sink) = "$sink"
-            break
+    for i in (seq 40)
+        if pactl set-default-sink $sink 2>/dev/null
+            and test (pactl get-default-sink 2>/dev/null) = "$sink"
+            pactl set-sink-volume $sink 45%
+            return 0
         end
-        sleep 2
+        sleep 0.5
     end
-    pactl set-sink-volume $sink 45%
+    echo "tv: HDMI sink $sink did not become default" >&2
+    return 1
 end
