@@ -261,7 +261,7 @@ def test_dry_run_does_not_tag(
     assert run_git(repo, "tag", "--list").stdout == ""
 
     output = capsys.readouterr().out
-    assert "New tag:          v0.0.1" in output
+    assert "New tag:          v0.1.0" in output
     assert "Dry run: no tag was created" in output
 
 
@@ -272,17 +272,17 @@ def test_execute_creates_and_pushes_tag(
     monkeypatch.chdir(repo)
     assert go_release.main(["-x", "--no-confirm", "-q"]) == 0
 
-    assert run_git(repo, "tag", "--list").stdout.strip() == "v0.0.1"
+    assert run_git(repo, "tag", "--list").stdout.strip() == "v0.1.0"
     remote_tags = subprocess.run(
         ["git", "--git-dir", str(repo.parent / "remote.git"), "tag", "--list"],
         text=True,
         capture_output=True,
         check=True,
     ).stdout
-    assert remote_tags.strip() == "v0.0.1"
+    assert remote_tags.strip() == "v0.1.0"
 
-    contents = run_git(repo, "tag", "-l", "--format=%(contents)", "v0.0.1").stdout
-    assert "Release v0.0.1" in contents
+    contents = run_git(repo, "tag", "-l", "--format=%(contents)", "v0.1.0").stdout
+    assert "Release v0.1.0" in contents
 
 
 def test_release_levels(
@@ -291,12 +291,12 @@ def test_release_levels(
 ) -> None:
     monkeypatch.chdir(repo)
     for level, expected in [
-        ("patch", "v0.0.1"),
-        ("alpha", "v0.0.2-alpha.1"),
-        ("alpha", "v0.0.2-alpha.2"),
-        ("beta", "v0.0.2-beta.1"),
-        ("patch", "v0.0.2"),
-        ("minor", "v0.1.0"),
+        ("patch", "v0.1.0"),
+        ("alpha", "v0.1.1-alpha.1"),
+        ("alpha", "v0.1.1-alpha.2"),
+        ("beta", "v0.1.1-beta.1"),
+        ("patch", "v0.1.1"),
+        ("minor", "v0.2.0"),
         ("major", "v1.0.0"),
         ("v2.0.0", "v2.0.0"),
     ]:
@@ -312,11 +312,11 @@ def test_tag_prefix(
     monkeypatch.chdir(repo)
     args = ["-x", "--no-confirm", "-q", "--tag-prefix", "sub/", "patch"]
     assert go_release.main(args) == 0
-    assert run_git(repo, "tag", "--list").stdout.strip() == "sub/v0.0.1"
+    assert run_git(repo, "tag", "--list").stdout.strip() == "sub/v0.1.0"
     assert go_release.main(args) == 0
     assert sorted(run_git(repo, "tag", "--list").stdout.splitlines()) == [
-        "sub/v0.0.1",
-        "sub/v0.0.2",
+        "sub/v0.1.0",
+        "sub/v0.1.1",
     ]
 
 
@@ -339,15 +339,15 @@ def test_tag_name_and_message(
         )
         == 0
     )
-    assert run_git(repo, "tag", "--list").stdout.strip() == "release-0.0.1"
+    assert run_git(repo, "tag", "--list").stdout.strip() == "release-0.1.0"
     contents = run_git(
         repo,
         "tag",
         "-l",
         "--format=%(contents)",
-        "release-0.0.1",
+        "release-0.1.0",
     ).stdout
-    assert "release-0.0.1 on " in contents
+    assert "release-0.1.0 on " in contents
 
     assert (
         go_release.main(
@@ -362,8 +362,8 @@ def test_tag_name_and_message(
         == 0
     )
     assert sorted(run_git(repo, "tag", "--list").stdout.splitlines()) == [
-        "release-0.0.1",
-        "release-0.0.2",
+        "release-0.1.0",
+        "release-0.1.1",
     ]
 
 
@@ -385,8 +385,8 @@ def test_no_push_leaves_tag_local(
 ) -> None:
     monkeypatch.chdir(repo)
     assert go_release.main(["-x", "--no-confirm", "--no-push"]) == 0
-    assert run_git(repo, "tag", "--list").stdout.strip() == "v0.0.1"
-    assert "Created v0.0.1 locally" in capsys.readouterr().out
+    assert run_git(repo, "tag", "--list").stdout.strip() == "v0.1.0"
+    assert "Created v0.1.0 locally" in capsys.readouterr().out
 
 
 def test_dirty_worktree(
@@ -402,7 +402,7 @@ def test_dirty_worktree(
     assert run_git(repo, "tag", "--list").stdout == ""
 
     assert go_release.main(["-x", "--no-confirm", "-q", "--allow-dirty"]) == 0
-    assert run_git(repo, "tag", "--list").stdout.strip() == "v0.0.1"
+    assert run_git(repo, "tag", "--list").stdout.strip() == "v0.1.0"
 
 
 def test_detached_head_is_rejected(
@@ -432,7 +432,7 @@ def test_metadata(
 ) -> None:
     monkeypatch.chdir(repo)
     assert go_release.main(["-x", "--no-confirm", "-q", "-m", "build.5"]) == 0
-    assert run_git(repo, "tag", "--list").stdout.strip() == "v0.0.1+build.5"
+    assert run_git(repo, "tag", "--list").stdout.strip() == "v0.1.0+build.5"
 
 
 def test_explicit_version_must_increase(

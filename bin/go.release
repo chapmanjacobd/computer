@@ -476,6 +476,8 @@ def release(args: argparse.Namespace) -> None:
     tag_pattern, tag_regex = tag_pattern_and_regex(args.tag_prefix, args.tag_name)
     current, prev_tag = _current_version(args, tag_pattern, tag_regex)
     next_version = _next_version(current, args.level, args.metadata)
+    if prev_tag is None and args.level == "patch":
+        next_version = replace(Version(0, 1, 0), metadata=next_version.metadata)
 
     default_tag_name = f"{args.tag_prefix}v{next_version}"
     tag_values = {
