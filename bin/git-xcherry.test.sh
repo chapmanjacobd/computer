@@ -5,7 +5,7 @@
 cd "$(dirname "$0")"
 PATH=$PWD:$PATH
 export PATH
-. lib/git-x-test.sh
+. ./git-x-test.sh
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
