@@ -109,11 +109,23 @@ func liftDirectoryContents(targetDir string) ([]string, error) {
 	}
 
 	cli := &merge.CLI{
-		Sources:     []string{targetDir},
-		Destination: parentDir,
+		Sources:        []string{targetDir},
+		Destination:    parentDir,
+		FileOverFile:   "delete-src-hash rename-dest",
+		FileOverFolder: "merge",
+		FolderOverFile: "merge",
 	}
 	if err := merge.Run(cli); err != nil {
 		return nil, err
+	}
+
+	for _, entry := range entries {
+		entryPath := filepath.Join(targetDir, entry.Name())
+		if _, err := os.Lstat(entryPath); err == nil {
+			return nil, fmt.Errorf("failed to lift %s: entry still exists", entryPath)
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
 	}
 
 	return newPaths, nil

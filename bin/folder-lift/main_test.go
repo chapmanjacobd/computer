@@ -143,6 +143,124 @@ func TestCollapseLayers_MultipleScenarios(t *testing.T) {
 	}
 }
 
+func TestCollapseLayers_Conflicts(t *testing.T) {
+	tests := []struct {
+		name       string
+		setupDirs  []string
+		setupFiles map[string]string
+		wantDirs   []string
+		wantFiles  map[string]string
+		wantAbsent []string
+	}{
+		{
+			name:      "Different files preserve both",
+			setupDirs: []string{"root/drop"},
+			setupFiles: map[string]string{
+				"root/a.txt":      "existing",
+				"root/drop/a.txt": "lifted",
+			},
+			wantFiles: map[string]string{
+				"root/a.txt":   "lifted",
+				"root/a_1.txt": "existing",
+			},
+			wantAbsent: []string{"root/drop"},
+		},
+		{
+			name:      "Identical files delete source copy",
+			setupDirs: []string{"root/drop"},
+			setupFiles: map[string]string{
+				"root/a.txt":      "same",
+				"root/drop/a.txt": "same",
+			},
+			wantFiles: map[string]string{
+				"root/a.txt": "same",
+			},
+			wantAbsent: []string{"root/drop", "root/a_1.txt"},
+		},
+		{
+			name:      "Folder over file renames file",
+			setupDirs: []string{"root/drop/sub"},
+			setupFiles: map[string]string{
+				"root/sub":            "existing file",
+				"root/drop/sub/x.txt": "nested",
+			},
+			wantDirs: []string{"root/sub"},
+			wantFiles: map[string]string{
+				"root/sub/x.txt": "nested",
+				"root/sub_1":     "existing file",
+			},
+			wantAbsent: []string{"root/drop"},
+		},
+		{
+			name:      "File over folder merges into folder",
+			setupDirs: []string{"root/sub", "root/drop"},
+			setupFiles: map[string]string{
+				"root/sub/existing.txt": "existing",
+				"root/drop/sub":         "lifted file",
+			},
+			wantDirs: []string{"root/sub"},
+			wantFiles: map[string]string{
+				"root/sub/existing.txt": "existing",
+				"root/sub/sub":          "lifted file",
+			},
+			wantAbsent: []string{"root/drop"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+
+			for _, d := range tt.setupDirs {
+				if err := os.MkdirAll(filepath.Join(tmpDir, d), 0o755); err != nil {
+					t.Fatalf("failed to create dir %s: %v", d, err)
+				}
+			}
+			for f, content := range tt.setupFiles {
+				full := filepath.Join(tmpDir, f)
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					t.Fatalf("failed to create parent dir for %s: %v", f, err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+					t.Fatalf("failed to write %s: %v", f, err)
+				}
+			}
+
+			err := collapseLayers(MoveArgs{
+				Root:    filepath.Join(tmpDir, "root"),
+				Targets: map[string]bool{"drop": true},
+			})
+			if err != nil {
+				t.Fatalf("collapseLayers failed: %v", err)
+			}
+
+			for _, d := range tt.wantDirs {
+				info, err := os.Stat(filepath.Join(tmpDir, d))
+				if err != nil {
+					t.Errorf("expected directory %s to exist: %v", d, err)
+				} else if !info.IsDir() {
+					t.Errorf("expected %s to be a directory", d)
+				}
+			}
+
+			for f, want := range tt.wantFiles {
+				got, err := os.ReadFile(filepath.Join(tmpDir, f))
+				if err != nil {
+					t.Errorf("expected file %s to exist: %v", f, err)
+				} else if string(got) != want {
+					t.Errorf("file %s content = %q, want %q", f, string(got), want)
+				}
+			}
+
+			for _, p := range tt.wantAbsent {
+				if _, err := os.Lstat(filepath.Join(tmpDir, p)); !os.IsNotExist(err) {
+					t.Errorf("expected path %s to be absent", p)
+				}
+			}
+		})
+	}
+}
+
 func TestCollapseLayers_ParentPrefixMatches(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "collapse_parent_*")
 	if err != nil {
