@@ -261,6 +261,108 @@ func TestCollapseLayers_Conflicts(t *testing.T) {
 	}
 }
 
+func TestCollapseLayers_DedupeStopsAtRoot(t *testing.T) {
+	tests := []struct {
+		name       string
+		root       string
+		setupDirs  []string
+		setupFiles map[string]string
+		wantExist  []string
+		wantAbsent []string
+	}{
+		{
+			name: "Matching ancestor above root is ignored",
+			root: "keep/root",
+			setupDirs: []string{
+				"keep/root/keep/sub",
+			},
+			setupFiles: map[string]string{
+				"keep/root/keep/sub/file.txt": "data",
+			},
+			wantExist: []string{
+				"keep/root/keep/sub/file.txt",
+			},
+			wantAbsent: []string{
+				"keep/root/sub",
+			},
+		},
+		{
+			name: "Duplicate within root is collapsed",
+			root: "root",
+			setupDirs: []string{
+				"root/keep/keep/sub",
+			},
+			setupFiles: map[string]string{
+				"root/keep/keep/sub/file.txt": "data",
+			},
+			wantExist: []string{
+				"root/keep/sub/file.txt",
+			},
+			wantAbsent: []string{
+				"root/keep/keep",
+			},
+		},
+		{
+			name: "Duplicate matching root name is collapsed",
+			root: "dup",
+			setupDirs: []string{
+				"dup/dup/keep",
+			},
+			setupFiles: map[string]string{
+				"dup/dup/keep/file.txt": "data",
+			},
+			wantExist: []string{
+				"dup/keep/file.txt",
+			},
+			wantAbsent: []string{
+				"dup/dup",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+
+			for _, d := range tt.setupDirs {
+				if err := os.MkdirAll(filepath.Join(tmpDir, d), 0o755); err != nil {
+					t.Fatalf("failed to create dir %s: %v", d, err)
+				}
+			}
+			for f, content := range tt.setupFiles {
+				full := filepath.Join(tmpDir, f)
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					t.Fatalf("failed to create parent dir for %s: %v", f, err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+					t.Fatalf("failed to write %s: %v", f, err)
+				}
+			}
+
+			err := collapseLayers(MoveArgs{
+				Root:    filepath.Join(tmpDir, tt.root),
+				Targets: map[string]bool{"unused": true},
+				Dedupe:  true,
+			})
+			if err != nil {
+				t.Fatalf("collapseLayers failed: %v", err)
+			}
+
+			for _, p := range tt.wantExist {
+				if _, err := os.Stat(filepath.Join(tmpDir, p)); os.IsNotExist(err) {
+					t.Errorf("expected path to exist: %s", p)
+				}
+			}
+
+			for _, p := range tt.wantAbsent {
+				if _, err := os.Lstat(filepath.Join(tmpDir, p)); !os.IsNotExist(err) {
+					t.Errorf("expected path to be absent: %s", p)
+				}
+			}
+		})
+	}
+}
+
 func TestCollapseLayers_ParentPrefixMatches(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "collapse_parent_*")
 	if err != nil {

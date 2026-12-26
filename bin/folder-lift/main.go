@@ -43,6 +43,11 @@ func main() {
 }
 
 func collapseLayers(args MoveArgs) error {
+	absRoot, err := filepath.Abs(args.Root)
+	if err != nil {
+		return err
+	}
+
 	queue := []string{args.Root}
 
 	for len(queue) > 0 {
@@ -62,9 +67,10 @@ func collapseLayers(args MoveArgs) error {
 		isTarget := args.Targets[filepath.Base(currentDir)]
 		if args.Dedupe && !isTarget {
 			absDir, err := filepath.Abs(currentDir)
-			if err == nil {
-				isTarget = hasDuplicateNameInPath(absDir)
+			if err != nil {
+				return err
 			}
+			isTarget = hasDuplicateNameInPath(absDir, absRoot)
 		}
 
 		if currentDir != args.Root && isTarget {
@@ -131,7 +137,7 @@ func liftDirectoryContents(targetDir string) ([]string, error) {
 	return newPaths, nil
 }
 
-func hasDuplicateNameInPath(p string) bool {
+func hasDuplicateNameInPath(p, root string) bool {
 	base := filepath.Base(p)
 	if base == string(filepath.Separator) || base == "." || base == ".." {
 		return false
@@ -140,6 +146,9 @@ func hasDuplicateNameInPath(p string) bool {
 	for {
 		if filepath.Base(dir) == base {
 			return true
+		}
+		if dir == root {
+			break
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
