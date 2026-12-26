@@ -5,15 +5,19 @@ A Go CLI utility that traverses a directory breadth-first and collapses matched 
 ## Installation
 
 ```bash
-go build -o flatten main.go
+go build -o folder-lift .
 
 ```
 
 ## Usage
 
 ```bash
-flatten <root-folder-path> <target-folder-names...>
+folder-lift [--dedupe] <root-folder-path> <target-folder-names...>
 ```
+
+- `<root-folder-path>` is scanned recursively; the root folder itself is never collapsed.
+- `<target-folder-names...>` lists folder names to collapse by moving their contents up one level. At least one name is required.
+- `--dedupe` also collapses folders whose name matches an ancestor folder within the scan root.
 
 ### Example
 
@@ -32,7 +36,7 @@ src/
 Running the command:
 
 ```bash
-flatten ./src match_me
+folder-lift ./src match_me
 
 ```
 
@@ -46,6 +50,14 @@ src/
         └── logo.png
 
 ```
+
+## Name Conflicts
+
+Lifted entries are merged with existing entries in the parent folder instead of skipping collisions:
+
+- Identical files are deduplicated.
+- Differing files are both kept; the existing destination file is renamed to a unique name.
+- File-versus-folder conflicts are merged, keeping both entries.
 
 ## Output Format
 
