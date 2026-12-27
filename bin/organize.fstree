@@ -10,18 +10,19 @@ its direct children are classified instead and moved to
 directories inside it are auto-moved to ``<task>/<target>/<directory>`` without
 the extra child name. If no task directory is in the root path, ``check`` is
 used; moves are always kept inside the invocation root. When the reversed
-directory is not already inside a task folder, a target may name another task
-folder by entering a bare task folder name to choose the task before entering
-the category; task folders cannot be combined with categories in one answer.
-Folders already inside a task folder keep that task. Answers are remembered in
+directory is not already inside a task folder, a directory target may name a
+task folder such as ``archive``; its category-named children are blended into
+that task's categories, for example ``text`` goes to
+``<task>/text/<directory>``. Folders already inside a task folder keep that
+task. Answers are remembered in
 
     $XDG_STATE_HOME/organize.fstree/choices.json
 
 (default: ~/.local/state/organize.fstree/choices.json). The value is either a
 relative target such as ``video`` or ``audio/music``, or null for ignored
-entries. Remembered choices are applied automatically on later invocations. Entries
-classified inside an ``rh`` directory are never remembered and are always
-prompted for, so the reversed hierarchy is an explicit decision each time.
+entries. Remembered choices are applied automatically on later invocations,
+including for entries classified inside an ``rh`` directory. Choosing ``rh``
+itself is not remembered.
 """
 
 from __future__ import annotations
@@ -184,7 +185,11 @@ def task_roots_for(directory: Path, invocation_root: Path) -> dict[str, Path]:
     return {task: root / task for task in TASKS}
 
 
-def auto_target_for_directory(name: str) -> str | None:
+def auto_target_for_directory(
+    name: str, *, prefer_category: bool = False
+) -> str | None:
+    if prefer_category and name in CATEGORIES:
+        return name
     matches = [
         f"{category}/{name}"
         for category, subcategories in CATEGORIES.items()
@@ -429,13 +434,11 @@ def prompt_for_entry(
 ) -> str:
     """Ask until entry is classified or skipped. Returns done, quit, or eof."""
     set_completion_targets(tuple(task_roots) if task_roots else ())
-    pending_task: str | None = None
     while True:
         print()
         print_entry_preview(entry, organizer.preview)
-        label = f"target in {pending_task}" if pending_task else "target"
         try:
-            raw = input(f"{label} [i=ignore, rh=reverse, ?=choices, q=quit]: ")
+            raw = input("target [i=ignore, rh=reverse, ?=choices, q=quit]: ")
         except EOFError:
             print()
             return "eof"
@@ -454,16 +457,13 @@ def prompt_for_entry(
             if not is_real_directory(entry):
                 print("rh only works on directories")
                 continue
-            if pending_task and task_roots:
-                task_root = task_roots[pending_task]
-            else:
-                task_root = resolve_task_root(entry, organizer.invocation_root)
+            task_root = resolve_task_root(entry, organizer.invocation_root)
             return process_directory(
                 entry,
                 task_root,
                 (*group_parts, entry.name),
                 organizer,
-                remember=False,
+                remember=remember,
                 task_roots=task_roots_for(entry, organizer.invocation_root),
             )
         if not answer:
@@ -477,9 +477,30 @@ def prompt_for_entry(
                     current = ", ".join(sorted(task_roots))
                     print(f"already inside task folder {current}; not changing task")
                     continue
-                pending_task = task_name
-                print(f"task folder set to {task_name}; enter target category")
-                continue
+                if not is_real_directory(entry):
+                    print("task folders only work on directories")
+                    continue
+                task_root = task_roots[task_name]
+                child_group_parts = (
+                    group_parts
+                    if entry.name.lower() == task_name
+                    else (*group_parts, entry.name)
+                )
+                status = process_directory(
+                    entry,
+                    task_root,
+                    child_group_parts,
+                    organizer,
+                    remember,
+                    task_roots={task_name: task_root},
+                    prefer_categories=True,
+                )
+                if status == "done":
+                    try:
+                        entry.rmdir()
+                    except OSError:
+                        pass
+                return status
 
         try:
             target = parse_target(answer)
@@ -497,11 +518,6 @@ def prompt_for_entry(
             print(f"ignored {entry}")
             return "done"
 
-        effective_root = (
-            task_roots[pending_task]
-            if pending_task and task_roots
-            else destination_root
-        )
         omit_name = bool(
             group_parts
             and is_real_directory(entry)
@@ -510,7 +526,7 @@ def prompt_for_entry(
         destination = destination_for(
             entry,
             target,
-            effective_root,
+            destination_root,
             group_parts,
             omit_entry_name=omit_name,
         )
@@ -528,8 +544,13 @@ def process_directory(
     organizer: Organizer,
     remember: bool,
     task_roots: dict[str, Path] | None = None,
+    prefer_categories: bool = False,
 ) -> str:
-    structural = structural_names(directory) if not group_parts else set()
+    structural = (
+        structural_names(directory)
+        if not group_parts and not prefer_categories
+        else set()
+    )
     try:
         entries = sorted(
             directory.iterdir(), key=lambda path: (path.name.casefold(), path.name)
@@ -546,14 +567,25 @@ def process_directory(
             remembered = organizer.choices[entry.name]
             if remembered is None:
                 continue
-            destination = destination_for(
-                entry, remembered, destination_root, group_parts
+            omit_name = bool(
+                group_parts
+                and is_real_directory(entry)
+                and remembered.rsplit("/", 1)[-1] == entry.name
             )
-            organizer.move(entry, destination)
+            destination = destination_for(
+                entry,
+                remembered,
+                destination_root,
+                group_parts,
+                omit_entry_name=omit_name,
+            )
+            organizer.move(entry, destination, omit_entry_name=omit_name)
             continue
 
-        if group_parts and is_real_directory(entry):
-            auto_target = auto_target_for_directory(entry.name)
+        if (group_parts or prefer_categories) and is_real_directory(entry):
+            auto_target = auto_target_for_directory(
+                entry.name, prefer_category=prefer_categories
+            )
             if auto_target is not None:
                 destination = destination_for(
                     entry,

@@ -328,18 +328,44 @@ def test_rh_moves_child_into_check_task_grouped_under_original_folder(
     assert (moved / "movie.mkv").is_file()
     assert not child.exists()
     assert broken.is_dir()
-    assert not choices_path(state).exists()
+    assert json.loads(choices_path(state).read_text()) == {
+        "89.234.156.205": "audio/music"
+    }
 
 
-def test_rh_rejects_task_folder_combined_with_category(
+def test_rh_task_folder_blends_category_children(organize, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    broken = root / "broken"
+    archive = broken / "archive"
+    text = archive / "text"
+    text.mkdir(parents=True)
+    (text / "article.pdf").write_text("text")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\narchive\n",
+    )
+
+    assert rc == 0
+    moved = root / "archive" / "text" / "broken" / "article.pdf"
+    assert moved.is_file()
+    assert not archive.exists()
+    assert not (root / "check").exists()
+
+
+def test_rh_task_folder_with_category_is_invalid(
     organize, tmp_path, monkeypatch, capsys
 ):
     root = tmp_path / "root"
     root.mkdir()
     broken = root / "broken"
     broken.mkdir()
-    child = broken / "release"
-    child.mkdir()
+    archive = broken / "archive"
+    (archive / "text").mkdir(parents=True)
     state = tmp_path / "state"
 
     rc = run(
@@ -351,30 +377,29 @@ def test_rh_rejects_task_folder_combined_with_category(
 
     assert rc == 0
     assert "invalid target 'archive/text'" in capsys.readouterr().out
-    assert child.is_dir()
-    assert not (root / "archive").exists()
-    assert not (root / "check").exists()
+    assert archive.is_dir()
 
 
-def test_rh_bare_task_folder_then_category(organize, tmp_path, monkeypatch):
+def test_rh_task_folder_requires_directory(organize, tmp_path, monkeypatch, capsys):
     root = tmp_path / "root"
     root.mkdir()
     broken = root / "broken"
     broken.mkdir()
-    child = broken / "release"
-    child.mkdir()
+    item = broken / "item.txt"
+    item.write_text("data")
     state = tmp_path / "state"
 
     rc = run(
         organize,
         monkeypatch,
         [str(root), "--state-dir", str(state)],
-        "rh\narchive\ntext\n",
+        "rh\narchive\nvideo\n",
     )
 
     assert rc == 0
-    assert (root / "archive" / "text" / "broken" / "release").is_dir()
-    assert not (root / "check").exists()
+    assert "task folders only work on directories" in capsys.readouterr().out
+    assert (root / "check" / "video" / "broken" / "item.txt").is_file()
+    assert not (root / "archive").exists()
 
 
 def test_rh_inside_task_folder_keeps_existing_task(organize, tmp_path, monkeypatch):
@@ -419,10 +444,10 @@ def test_rh_uses_task_already_present_in_root_path(organize, tmp_path, monkeypat
     assert (dump / "video" / "broken" / "release").is_dir()
     assert broken.is_dir()
     assert not (dump / "check").exists()
-    assert not choices_path(state).exists()
+    assert json.loads(choices_path(state).read_text()) == {"release": "video"}
 
 
-def test_rh_ignores_remembered_choice_for_child_name(organize, tmp_path, monkeypatch):
+def test_rh_uses_remembered_choice_for_child_name(organize, tmp_path, monkeypatch):
     root = tmp_path / "root"
     root.mkdir()
     broken = root / "broken"
@@ -440,8 +465,8 @@ def test_rh_ignores_remembered_choice_for_child_name(organize, tmp_path, monkeyp
     )
 
     assert rc == 0
-    assert (root / "check" / "audio" / "music" / "broken" / "release").is_dir()
-    assert not (root / "video").exists()
+    assert (root / "check" / "video" / "broken" / "release").is_dir()
+    assert not (root / "check" / "audio").exists()
     assert json.loads(choices_path(state).read_text()) == {"release": "video"}
 
 
@@ -548,7 +573,48 @@ def test_rh_merges_into_existing_omitted_name_destination(
     assert (existing / "existing.txt").is_file()
     assert not audio.exists()
     assert not (root / "check" / "audio" / "audio").exists()
-    assert not choices_path(state).exists()
+    assert json.loads(choices_path(state).read_text()) == {"audio": "audio"}
+
+
+def test_rh_reuses_omitted_name_for_remembered_choice(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "d2"
+    root.mkdir()
+    broken = root / "broken"
+    audio = broken / "audio"
+    audio.mkdir(parents=True)
+    (audio / "first.mp3").write_text("audio")
+    state = tmp_path / "state"
+
+    assert (
+        run(
+            organize,
+            monkeypatch,
+            [str(root), "--state-dir", str(state)],
+            "rh\naudio\n",
+        )
+        == 0
+    )
+
+    second = root / "broken2" / "audio"
+    second.mkdir(parents=True)
+    (second / "second.mp3").write_text("audio")
+
+    assert (
+        run(
+            organize,
+            monkeypatch,
+            [str(root), "--state-dir", str(state)],
+            "\nrh\n",
+        )
+        == 0
+    )
+
+    destination = root / "check" / "audio" / "broken2"
+    assert (destination / "second.mp3").is_file()
+    assert not (destination / "audio").exists()
+    assert not second.exists()
 
 
 def test_symlink_to_directory_is_not_previewed_or_reversed(
@@ -842,19 +908,20 @@ def test_tab_completes_bare_task_folder(organize, tmp_path):
     root = tmp_path / "root"
     root.mkdir()
     broken = root / "broken"
-    broken.mkdir()
-    (broken / "release").mkdir()
+    archive = broken / "archive"
+    text = archive / "text"
+    text.mkdir(parents=True)
+    (text / "article.pdf").write_text("text")
     state = tmp_path / "state"
 
     rc, output = run_pty(
         organize,
         [str(root), "--state-dir", str(state)],
-        [b"rh\n", b"arch\t\n", b"text\n"],
+        [b"rh\n", b"arch\t\n"],
     )
 
     assert rc == 0, output
-    assert "task folder set to archive" in output
-    assert (root / "archive" / "text" / "broken" / "release").is_dir()
+    assert (root / "archive" / "text" / "broken" / "article.pdf").is_file()
 
 
 def test_up_arrow_repeats_previous_answer(organize, tmp_path):
