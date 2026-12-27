@@ -14,6 +14,137 @@ function _worktree_repo_root --argument-names dir
     end
 end
 
+# Normalize a git remote URL to a lowercase "host/owner/repo" identity.
+function _worktree_remote_url_id --argument-names url
+    set -l host
+    set -l path
+
+    if set -l match (string match -r '^(?:https?|git|ssh)://(?:[^@/]+@)?([^/]+)/(.+)$' -- $url)
+        set host $match[2]
+        set path $match[3]
+    else if set -l match (string match -r '^(?:[^@/]+@)?([^/:]+):(.+)$' -- $url)
+        set host $match[2]
+        set path $match[3]
+    else
+        return 1
+    end
+
+    set path (string replace -r '^/+' '' -- $path)
+    set path (string replace -r '/+$' '' -- $path)
+    set path (string replace -r '\.git$' '' -- $path)
+    if test -z "$host"; or test -z "$path"
+        return 1
+    end
+
+    string lower -- "$host/$path"
+    return 0
+end
+
+# Parse a GitHub pull request URL, ignoring query strings and fragments.
+# Print "host/owner/repo<TAB>number".
+function _worktree_parse_pr_url --argument-names url
+    set -l clean (string replace -r '[?#].*$' '' -- $url)
+    set -l match (string match -r '^https?://([^/]+)/([^/]+)/([^/]+)/pull/([0-9]+)(?:/.*)?$' -- $clean)
+    or return 1
+
+    set -l host (string lower -- $match[2])
+    set host (string replace -r '^www\.' '' -- $host)
+    if test "$host" != github.com
+        return 1
+    end
+
+    set -l id (string lower -- "$host/$match[3]/$match[4]")
+    printf '%s\t%s\n' $id $match[5]
+end
+
+# Print the name of the first remote in repo whose configured URL matches an
+# identity from _worktree_remote_url_id.
+function _worktree_remote_for_id --argument-names repo target
+    for line in (git -C "$repo" config --get-regexp '^remote\..*\.url$' 2>/dev/null)
+        set -l parts (string split -m1 ' ' -- $line)
+        test (count $parts) -ge 2; or continue
+
+        set -l name (string replace -r '^remote\.(.*)\.url$' '$1' -- $parts[1])
+        set -l id (_worktree_remote_url_id $parts[2])
+        if test "$id" = "$target"
+            printf '%s\n' $name
+            return 0
+        end
+    end
+
+    return 1
+end
+
+# Find the local repository whose remote matches a host/owner/repo identity.
+function _worktree_find_repo_by_id --argument-names id
+    set -l repo_name (basename -- $id)
+    set -l roots
+    set -l matches
+
+    set -l current (_worktree_repo_root (pwd))
+    if test -n "$current"
+        set -a roots $current
+        if _worktree_remote_for_id $current $id >/dev/null
+            set -a matches $current
+        end
+    end
+
+    # Match the repository name first because it narrows the zoxide list from
+    # hundreds of directories to a handful. Fall back to every indexed path in
+    # case the local clone directory was renamed.
+    for scope in narrow all
+        set -l dirs
+        if test "$scope" = narrow
+            set dirs (command zoxide query --list -- $repo_name 2>/dev/null)
+        else
+            set dirs (command zoxide query --list 2>/dev/null)
+        end
+
+        for dir in $dirs
+            test -d "$dir"; or continue
+            set -l root (_worktree_repo_root "$dir")
+            test -n "$root"; or continue
+            if contains -- $root $roots
+                continue
+            end
+            set -a roots $root
+            if _worktree_remote_for_id $root $id >/dev/null
+                set -a matches $root
+            end
+        end
+
+        if test (count $matches) -gt 0
+            break
+        end
+    end
+
+    if test (count $matches) -eq 0
+        return 1
+    else if test (count $matches) -eq 1
+        printf '%s\n' $matches[1]
+        return 0
+    end
+
+    set -l selection (printf '%s\n' $matches | fzf \
+        --select-1 \
+        --exit-0 \
+        --header 'Select repository' \
+        --preview 'git -C {} status -sb; echo "---"; git -C {} worktree list' \
+        --preview-window 'right:60%')
+    test -n "$selection"; or return 1
+    printf '%s\n' "$selection"
+end
+
+# Resolve a pull request's head branch name with the GitHub CLI.
+function _worktree_pr_branch --argument-names slug number
+    set -l branch (command gh pr view $number --repo $slug --json headRefName --jq .headRefName)
+    set -l rc $status
+    if test $rc -ne 0; or test -z "$branch"
+        return 1
+    end
+    printf '%s\n' $branch
+end
+
 # Return 0 when the worktree path or its branch contains every keyword.
 # zoxide only matches path components, so this also makes a branch name
 # searchable when the worktree directory is not named after it.
@@ -217,26 +348,28 @@ function _worktree_default_branch --argument-names repo
 end
 
 # Jump to the branch worktree, creating it when necessary.
-function _worktree_ensure --argument-names repo branch
+function _worktree_ensure --argument-names repo branch base_ref
     set -l local_branch $branch
     set -l remote_ref ''
 
     if not git -C "$repo" show-ref --verify --quiet refs/heads/$branch
-        if string match -q '*/*' -- $branch; and git -C "$repo" show-ref --verify --quiet refs/remotes/$branch
-            set remote_ref $branch
-            set local_branch (string replace -r '^[^/]+/' '' -- $branch)
-        else
-            for full_ref in (git -C "$repo" for-each-ref --format='%(refname)' refs/remotes/ 2>/dev/null)
-                set -l ref (string replace -r '^refs/remotes/' '' -- $full_ref)
-                if string match -q '*/HEAD' -- $ref
-                    continue
-                end
+        if test -z "$base_ref"
+            if string match -q '*/*' -- $branch; and git -C "$repo" show-ref --verify --quiet refs/remotes/$branch
+                set remote_ref $branch
+                set local_branch (string replace -r '^[^/]+/' '' -- $branch)
+            else
+                for full_ref in (git -C "$repo" for-each-ref --format='%(refname)' refs/remotes/ 2>/dev/null)
+                    set -l ref (string replace -r '^refs/remotes/' '' -- $full_ref)
+                    if string match -q '*/HEAD' -- $ref
+                        continue
+                    end
 
-                set -l short (string replace -r '^[^/]+/' '' -- $ref)
-                if test "$short" = "$branch"
-                    set remote_ref $ref
-                    set local_branch $branch
-                    break
+                    set -l short (string replace -r '^[^/]+/' '' -- $ref)
+                    if test "$short" = "$branch"
+                        set remote_ref $ref
+                        set local_branch $branch
+                        break
+                    end
                 end
             end
         end
@@ -268,6 +401,9 @@ function _worktree_ensure --argument-names repo branch
     set -l add_status
     if git -C "$repo" show-ref --verify --quiet refs/heads/$local_branch
         git -C "$repo" worktree add -q -- $wt_path $local_branch
+        set add_status $status
+    else if test -n "$base_ref"
+        git -C "$repo" worktree add -q -b $local_branch -- $wt_path $base_ref
         set add_status $status
     else if test -n "$remote_ref"
         git -C "$repo" worktree add -q --track -b $local_branch -- $wt_path $remote_ref

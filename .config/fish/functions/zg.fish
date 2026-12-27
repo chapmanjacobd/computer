@@ -2,21 +2,71 @@ if not functions -q _worktree_ensure
     source $__fish_config_dir/functions/_worktree_helpers.fish
 end
 
-function zg --argument-names query --description 'Jump to or create a worktree for a branch in the current repository'
+function _zg_open_url --argument-names url
+    set -l parsed (_worktree_parse_pr_url $url)
+    if test $status -ne 0; or test -z "$parsed"
+        echo "zg: unsupported URL: $url" >&2
+        return 2
+    end
+
+    set -l parts (string split \t -- $parsed)
+    set -l id $parts[1]
+    set -l number $parts[2]
+    set -l repo (_worktree_find_repo_by_id $id)
+    if test -z "$repo"
+        echo "zg: no local repository found for $id" >&2
+        return 1
+    end
+
+    set -l slug (string replace -r '^[^/]+/' '' -- $id)
+    set -l branch (_worktree_pr_branch $slug $number)
+    if test -z "$branch"
+        echo "zg: could not determine branch for PR #$number in $slug" >&2
+        return 1
+    end
+
+    set -l base_ref
+    if not git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"
+        set -l remote (_worktree_remote_for_id $repo $id)
+        if test -z "$remote"
+            echo "zg: no remote matching $id in $repo" >&2
+            return 1
+        end
+        if not git -C "$repo" fetch -q -- $remote refs/pull/$number/head
+            echo "zg: failed to fetch PR #$number from $remote" >&2
+            return 1
+        end
+        set base_ref FETCH_HEAD
+    end
+
+    _worktree_ensure $repo $branch $base_ref
+end
+
+function zg --argument-names query --description 'Jump to or create a worktree for a branch or GitHub pull request URL'
     if test (count $argv) -gt 1
         echo 'zg: too many arguments' >&2
         return 2
+    end
+
+    if test "$query" = -
+        set -l repo (_worktree_repo_root (pwd))
+        if test -z "$repo"
+            echo 'zg: not inside a git repository' >&2
+            return 1
+        end
+        prevd
+        return
+    end
+
+    if string match -qr '^https?://' -- "$query"
+        _zg_open_url $query
+        return
     end
 
     set -l repo (_worktree_repo_root (pwd))
     if test -z "$repo"
         echo 'zg: not inside a git repository' >&2
         return 1
-    end
-
-    if test "$query" = -
-        prevd
-        return
     end
 
     # An exact worktree, local branch, or remote branch name jumps straight
