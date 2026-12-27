@@ -1,0 +1,595 @@
+#!/usr/bin/env pytest
+
+"""Tests for ``organize.fstree``."""
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture
+def organize(load_script):
+    return load_script("organize.fstree")
+
+
+def run(organize, monkeypatch, argv: list[str], answers: str = "") -> int:
+    monkeypatch.setattr(sys, "stdin", io.StringIO(answers))
+    return organize.main(argv)
+
+
+def choices_path(state: Path) -> Path:
+    return state / "organize.fstree" / "choices.json"
+
+
+def test_moves_unknown_directory_to_chosen_category(organize, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    incoming = root / "incoming-release"
+    incoming.mkdir()
+    for index in range(3):
+        (incoming / f"clip-{index}.mkv").write_text("video")
+
+    state = tmp_path / "state"
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "audio/music\n",
+    )
+
+    assert rc == 0
+    assert (root / "audio" / "music" / "incoming-release").is_dir()
+    assert not incoming.exists()
+    saved = json.loads(choices_path(state).read_text())
+    assert saved["incoming-release"] == "audio/music"
+
+
+def test_prints_first_20_names_inside_directory_being_classified(
+    organize, tmp_path, monkeypatch, capsys
+):
+    root = tmp_path / "root"
+    root.mkdir()
+    box = root / "box"
+    box.mkdir()
+    for index in range(25):
+        (box / f"member-{index:02}.txt").write_text("x")
+
+    state = tmp_path / "state"
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "i\n",
+    )
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    for index in range(20):
+        assert f"member-{index:02}.txt" in out
+    for index in range(20, 25):
+        assert f"member-{index:02}.txt" not in out
+
+
+def test_ignore_is_remembered_between_invocations(
+    organize, tmp_path, monkeypatch, capsys
+):
+    root = tmp_path / "root"
+    root.mkdir()
+    kept = root / "keep-me"
+    kept.write_text("keep")
+    state = tmp_path / "state"
+
+    assert (
+        run(
+            organize,
+            monkeypatch,
+            [str(root), "--state-dir", str(state)],
+            "i\n",
+        )
+        == 0
+    )
+    assert kept.exists()
+    assert json.loads(choices_path(state).read_text())["keep-me"] is None
+
+    capsys.readouterr()
+    assert run(organize, monkeypatch, [str(root), "--state-dir", str(state)], "") == 0
+    out = capsys.readouterr().out
+    assert kept.exists()
+    assert "keep-me" not in out
+
+
+def test_ignored_folder_name_is_reused_in_another_root(organize, tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    first_root = tmp_path / "first"
+    first_root.mkdir()
+    (first_root / "ignored-folder").mkdir()
+
+    assert (
+        run(
+            organize,
+            monkeypatch,
+            [str(first_root), "--state-dir", str(state)],
+            "i\n",
+        )
+        == 0
+    )
+    assert (first_root / "ignored-folder").is_dir()
+
+    second_root = tmp_path / "second"
+    second_root.mkdir()
+    reused = second_root / "ignored-folder"
+    reused.mkdir()
+
+    assert (
+        run(organize, monkeypatch, [str(second_root), "--state-dir", str(state)], "")
+        == 0
+    )
+    assert reused.is_dir()
+    assert json.loads(choices_path(state).read_text()) == {"ignored-folder": None}
+
+
+def test_remembered_target_moves_matching_entry_in_another_root(
+    organize, tmp_path, monkeypatch
+):
+    state = tmp_path / "state"
+    first_root = tmp_path / "first"
+    first_root.mkdir()
+    (first_root / "shared-folder").mkdir()
+
+    assert (
+        run(
+            organize,
+            monkeypatch,
+            [str(first_root), "--state-dir", str(state)],
+            "video\n",
+        )
+        == 0
+    )
+    assert (first_root / "video" / "shared-folder").is_dir()
+
+    second_root = tmp_path / "second"
+    second_root.mkdir()
+    (second_root / "shared-folder").mkdir()
+
+    assert (
+        run(organize, monkeypatch, [str(second_root), "--state-dir", str(state)], "")
+        == 0
+    )
+    assert (second_root / "video" / "shared-folder").is_dir()
+    assert not (second_root / "shared-folder").exists()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "video",
+        "audio",
+        "audio/music",
+        "self/finances",
+        "projects/cinematograph",
+    ],
+)
+def test_accepts_mktree_category_targets(organize, tmp_path, monkeypatch, target):
+    root = tmp_path / "root"
+    root.mkdir()
+    item = root / "item"
+    item.write_text("data")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        f"{target}\n",
+    )
+
+    assert rc == 0
+    assert (root / target / "item").is_file()
+    assert not item.exists()
+
+
+def test_rejects_answers_outside_mktree_constraints(organize, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    item = root / "mystery"
+    item.write_text("data")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "music\naudio/video\n../video\ndump/video\nvideo\n",
+    )
+
+    assert rc == 0
+    assert (root / "video" / "mystery").is_file()
+    assert json.loads(choices_path(state).read_text())["mystery"] == "video"
+
+
+def test_existing_tree_directories_are_not_asked_about(organize, tmp_path, monkeypatch):
+    root = tmp_path / "dump"
+    root.mkdir()
+    existing = root / "audio" / "music" / "existing-song.mp3"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("audio")
+    (root / "video").mkdir()
+    loose_file = root / "loose.mp4"
+    loose_file.write_text("video")
+
+    state = tmp_path / "state"
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "video\n",
+    )
+
+    assert rc == 0
+    assert (root / "video" / "loose.mp4").is_file()
+    assert existing.is_file()
+    assert not loose_file.exists()
+
+
+def test_entry_named_like_task_is_classified_inside_task_root(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "dump"
+    root.mkdir()
+    (root / "archive").mkdir()
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "video\n",
+    )
+
+    assert rc == 0
+    assert (root / "video" / "archive").is_dir()
+
+
+def test_rh_moves_child_into_check_task_grouped_under_original_folder(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "d2"
+    root.mkdir()
+    broken = root / "broken"
+    broken.mkdir()
+    child = broken / "89.234.156.205"
+    child.mkdir()
+    (child / "movie.mkv").write_text("video")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\naudio/music\n",
+    )
+
+    assert rc == 0
+    moved = root / "check" / "audio" / "music" / "broken" / "89.234.156.205"
+    assert (moved / "movie.mkv").is_file()
+    assert not child.exists()
+    assert broken.is_dir()
+    assert not choices_path(state).exists()
+
+
+def test_rh_uses_task_already_present_in_root_path(organize, tmp_path, monkeypatch):
+    dump = tmp_path / "d2" / "dump"
+    dump.mkdir(parents=True)
+    broken = dump / "broken"
+    broken.mkdir()
+    child = broken / "release"
+    child.mkdir()
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(dump), "--state-dir", str(state)],
+        "rh\nvideo\n",
+    )
+
+    assert rc == 0
+    assert (dump / "video" / "broken" / "release").is_dir()
+    assert broken.is_dir()
+    assert not (dump / "check").exists()
+    assert not choices_path(state).exists()
+
+
+def test_rh_ignores_remembered_choice_for_child_name(organize, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    broken = root / "broken"
+    broken.mkdir()
+    (broken / "release").mkdir()
+    state = tmp_path / "state"
+    choices_path(state).parent.mkdir(parents=True)
+    choices_path(state).write_text(json.dumps({"release": "video"}))
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\naudio/music\n",
+    )
+
+    assert rc == 0
+    assert (root / "check" / "audio" / "music" / "broken" / "release").is_dir()
+    assert not (root / "video").exists()
+    assert json.loads(choices_path(state).read_text()) == {"release": "video"}
+
+
+def test_rh_never_moves_outside_root_when_ancestor_looks_like_task(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "dump" / "work"
+    root.mkdir(parents=True)
+    broken = root / "broken"
+    broken.mkdir()
+    child = broken / "item"
+    child.mkdir()
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\nvideo\n",
+    )
+
+    assert rc == 0
+    assert (root / "check" / "video" / "broken" / "item").is_dir()
+    assert not (tmp_path / "dump" / "video").exists()
+
+
+def test_rh_is_only_valid_for_directories(organize, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    item = root / "file.txt"
+    item.write_text("data")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\ni\n",
+    )
+
+    assert rc == 0
+    assert item.is_file()
+    assert json.loads(choices_path(state).read_text()) == {"file.txt": None}
+
+
+def test_rh_auto_moves_unambiguous_category_directories_under_full_category_group(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "d2"
+    root.mkdir()
+    broken = root / "broken"
+    broken.mkdir()
+    (broken / "audio").mkdir()
+    (broken / "audio" / "song.mp3").write_text("audio")
+    (broken / "audiobooks").mkdir()
+    (broken / "audiobooks" / "book.mp3").write_text("audio")
+    (broken / "music").mkdir()
+    (broken / "music" / "track.mp3").write_text("audio")
+    child = broken / "item"
+    child.mkdir()
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\naudio\nvideo\naudio/music\n",
+    )
+
+    assert rc == 0
+    assert (root / "check" / "audio" / "broken" / "song.mp3").is_file()
+    assert (root / "check" / "audio" / "audiobooks" / "broken" / "book.mp3").is_file()
+    assert (root / "check" / "video" / "broken" / "item").is_dir()
+    assert (root / "check" / "audio" / "music" / "broken" / "track.mp3").is_file()
+    assert not (broken / "audio").exists()
+    assert not (broken / "audiobooks").exists()
+    assert not (broken / "music").exists()
+
+
+def test_single_check_dir_at_root_is_structural(organize, tmp_path, monkeypatch):
+    root = tmp_path / "d2"
+    root.mkdir()
+    (root / "check").mkdir()
+    item = root / "item"
+    item.write_text("data")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "i\n",
+    )
+
+    assert rc == 0
+    assert json.loads(choices_path(state).read_text()) == {"item": None}
+
+
+def test_query_lists_targets_then_accepts_answer(
+    organize, tmp_path, monkeypatch, capsys
+):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "item").write_text("data")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "?\naudio/music\n",
+    )
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "audio/music" in out
+    assert "projects/cinematograph" in out
+    assert (root / "audio" / "music" / "item").is_file()
+
+
+def test_conflicting_destination_is_merged_without_prompt(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "root"
+    root.mkdir()
+    source = root / "same-name"
+    source.write_text("source")
+    existing = root / "video" / "same-name"
+    existing.parent.mkdir()
+    existing.write_text("existing")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "video\n",
+    )
+
+    assert rc == 0
+    assert (root / "video" / "same-name").read_text() == "source"
+    assert (root / "video" / "same-name_1").read_text() == "existing"
+    assert not source.exists()
+    assert json.loads(choices_path(state).read_text())["same-name"] == "video"
+
+
+def test_conflicting_directory_destination_is_merged_with_parent_mode(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "root"
+    root.mkdir()
+    source = root / "same-name"
+    source.mkdir()
+    (source / "incoming.txt").write_text("incoming")
+    existing = root / "video" / "same-name"
+    existing.mkdir(parents=True)
+    (existing / "existing.txt").write_text("existing")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "video\n",
+    )
+
+    assert rc == 0
+    assert (existing / "incoming.txt").read_text() == "incoming"
+    assert (existing / "existing.txt").read_text() == "existing"
+    assert not source.exists()
+
+
+def test_rh_classifies_task_named_child(organize, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    broken = root / "broken"
+    broken.mkdir()
+    child = broken / "archive"
+    child.mkdir()
+    (child / "item").write_text("data")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\nvideo\n",
+    )
+
+    assert rc == 0
+    assert (root / "check" / "video" / "broken" / "archive" / "item").is_file()
+    assert not child.exists()
+
+
+def test_rh_prompts_for_ambiguous_category_name(organize, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    broken = root / "broken"
+    broken.mkdir()
+    ambiguous = broken / "video"
+    ambiguous.mkdir()
+    (ambiguous / "item").write_text("data")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\nporn/video\n",
+    )
+
+    assert rc == 0
+    assert (root / "check" / "porn" / "video" / "broken" / "item").is_file()
+    assert not ambiguous.exists()
+
+
+def test_quit_stops_after_remembering_previous_answers(organize, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a-first").write_text("a")
+    later = root / "b-second"
+    later.write_text("b")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "video\nq\n",
+    )
+
+    assert rc == 0
+    assert (root / "video" / "a-first").is_file()
+    assert later.is_file()
+    assert json.loads(choices_path(state).read_text()) == {"a-first": "video"}
+
+
+def test_default_state_is_under_xdg_state_home(organize, tmp_path, monkeypatch):
+    state = tmp_path / "xdg-state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "item").write_text("data")
+
+    rc = run(organize, monkeypatch, [str(root)], "video\n")
+
+    assert rc == 0
+    assert json.loads(choices_path(state).read_text())["item"] == "video"
+
+
+def test_dry_run_does_not_move_or_remember(organize, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    item = root / "item"
+    item.write_text("data")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        ["--dry-run", str(root), "--state-dir", str(state)],
+        "video\n",
+    )
+
+    assert rc == 0
+    assert item.is_file()
+    assert not (root / "video").exists()
+    assert not choices_path(state).exists()

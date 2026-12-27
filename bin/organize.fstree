@@ -1,0 +1,518 @@
+#!/usr/bin/env python3
+"""organize.fstree -- interactively sort direct children of fstree roots.
+
+Each root is a directory containing the mktree category tree (for example a
+dump/ or check/ directory). Direct children that are not part of that tree are
+classified one at a time and moved to the chosen category path under the same
+root. Answering ``rh`` on a directory reverses the hierarchy for that directory:
+its direct children are classified instead and moved to
+``<task>/<target>/<directory>/<child>``. Direct category/subcategory
+directories inside it are auto-moved to ``<task>/<target>/<directory>`` without
+the extra child name. If no task directory is in the root path, ``check`` is
+used; moves are always kept inside the invocation root.
+Answers are remembered in
+
+    $XDG_STATE_HOME/organize.fstree/choices.json
+
+(default: ~/.local/state/organize.fstree/choices.json). The value is either a
+relative target such as ``video`` or ``audio/music``, or null for ignored
+entries. Remembered choices are applied automatically on later invocations. Entries
+classified inside an ``rh`` directory are never remembered and are always
+prompted for, so the reversed hierarchy is an explicit decision each time.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+VERSION = "1.2"
+DEFAULT_PREVIEW = 20
+
+TASKS = ("dump", "check", "library", "archive")
+CATEGORIES = {
+    "self": [
+        "metadata",
+        "home",
+        "finances",
+        "secure",
+        "private",
+        "credentials",
+        "portraits",
+        "other",
+    ],
+    "world": ["consulting", "downloads", "seeding", "other"],
+    "datasets": ["raster", "vector", "links", "file-lists", "social", "other"],
+    "programs": ["linux", "windows", "repos", "other"],
+    "games": ["8bit", "gamecube", "wii", "switch", "vr", "linux", "other"],
+    "text": ["ebooks", "manga", "receipts", "web", "recipes", "theory", "other"],
+    "porn": ["video", "vr", "audio", "image", "other"],
+    "video": ["other"],
+    "audio": ["music", "audiobooks", "midi", "patterns", "recordings", "other"],
+    "image": ["art", "memes", "patterns", "other"],
+    "internals": ["text", "video", "audio", "image", "other"],
+    "projects": ["art", "cinematograph", "music", "other"],
+}
+
+
+class InvalidTarget(ValueError):
+    pass
+
+
+def parse_target(raw: str) -> str | None:
+    """Return None for ignore, a normalized category path, or raise InvalidTarget."""
+    answer = raw.strip().strip("/").lower()
+    if answer in ("i", "ignore"):
+        return None
+
+    parts = answer.split("/")
+    if len(parts) == 1 and parts[0] in CATEGORIES:
+        return parts[0]
+    if len(parts) == 2 and parts[0] in CATEGORIES and parts[1] in CATEGORIES[parts[0]]:
+        return answer
+    raise InvalidTarget(answer)
+
+
+def print_allowed_targets() -> None:
+    print("Allowed targets (or i to ignore, rh to sort directory contents):")
+    for category, subcategories in CATEGORIES.items():
+        choices = [category, *(f"{category}/{sub}" for sub in subcategories)]
+        print(f"  {', '.join(choices)}")
+
+
+def structural_names(root: Path) -> set[str]:
+    names = set(CATEGORIES)
+    if root.name in CATEGORIES:
+        names.update(CATEGORIES[root.name])
+    if (
+        root.name not in CATEGORIES
+        and root.name not in TASKS
+        and any((root / task).is_dir() for task in TASKS)
+    ):
+        names.update(TASKS)
+    return names
+
+
+def resolve_task_root(directory: Path, invocation_root: Path) -> Path:
+    """Return the task folder for reverse-hierarchy moves inside invocation_root."""
+    root = invocation_root.resolve()
+    directory = directory.resolve()
+    if root.name in TASKS:
+        return root
+    try:
+        relative_parts = directory.relative_to(root).parts
+    except ValueError:
+        return root / "check"
+
+    for index, part in enumerate(relative_parts):
+        if part in TASKS:
+            return root.joinpath(*relative_parts[: index + 1])
+    return root / "check"
+
+
+def auto_target_for_directory(name: str) -> str | None:
+    matches = [
+        f"{category}/{name}"
+        for category, subcategories in CATEGORIES.items()
+        if name in subcategories
+    ]
+    if name in CATEGORIES:
+        matches.append(name)
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def destination_for(
+    entry: Path,
+    target: str,
+    destination_root: Path,
+    group_parts: tuple[str, ...],
+    *,
+    omit_entry_name: bool = False,
+) -> Path:
+    destination = destination_root.joinpath(*target.split("/"))
+    for part in group_parts:
+        destination /= part
+    if omit_entry_name:
+        return destination
+    return destination / entry.name
+
+
+def print_entry_preview(entry: Path, limit: int) -> None:
+    if entry.is_dir():
+        try:
+            names = sorted(
+                (child.name for child in entry.iterdir()),
+                key=lambda name: (name.casefold(), name),
+            )
+        except OSError as exc:
+            print(f"{entry} (directory, unreadable: {exc})")
+            return
+
+        print(f"{entry} (directory, {len(names)} entries)")
+        for name in names[:limit]:
+            print(f"  {name}")
+        if len(names) > limit:
+            print(f"  ... and {len(names) - limit} more")
+    else:
+        print(f"{entry} (file)")
+
+
+def load_choices(path: Path) -> dict[str, str | None]:
+    try:
+        raw = path.read_text()
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        print(f"warning: could not read {path}: {exc}", file=sys.stderr)
+        return {}
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        print(f"warning: ignoring malformed state file {path}: {exc}", file=sys.stderr)
+        return {}
+
+    if not isinstance(data, dict):
+        print(f"warning: ignoring malformed state file {path}", file=sys.stderr)
+        return {}
+
+    choices: dict[str, str | None] = {}
+    for name, value in data.items():
+        if not isinstance(name, str):
+            continue
+        if value is None:
+            choices[name] = None
+        elif isinstance(value, str):
+            try:
+                choices[name] = parse_target(value)
+            except InvalidTarget:
+                print(
+                    f"warning: ignoring stale target {value!r} for {name!r} in {path}",
+                    file=sys.stderr,
+                )
+    return choices
+
+
+def save_choices(path: Path, choices: dict[str, str | None]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    temporary.write_text(json.dumps(choices, indent=2, sort_keys=True) + "\n")
+    os.replace(temporary, path)
+
+
+def move_entry(
+    entry: Path, destination: Path, allowed_root: Path, dry_run: bool
+) -> bool:
+    resolved_root = allowed_root.resolve()
+    resolved_source_parent = entry.parent.resolve()
+    if not resolved_source_parent.is_relative_to(resolved_root):
+        print(
+            f"refusing to move from outside root {allowed_root}: {entry}",
+            file=sys.stderr,
+        )
+        return False
+    resolved_destination = destination.resolve()
+    if not resolved_destination.is_relative_to(resolved_root):
+        print(
+            f"refusing to move outside root {allowed_root}: {destination}",
+            file=sys.stderr,
+        )
+        return False
+
+    if dry_run:
+        if destination.exists() or destination.is_symlink():
+            print(f"would merge {entry} -> {destination}")
+        else:
+            print(f"would move {entry} -> {destination}")
+        return True
+
+    if destination.exists() or destination.is_symlink():
+        if entry.is_symlink():
+            print(f"destination already exists: {destination}")
+            return False
+
+        command = ["lb", "mv"]
+        if entry.is_dir():
+            command.append("-P")
+        command.extend([str(entry), str(destination.parent)])
+        try:
+            result = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        except OSError as exc:
+            print(f"could not merge {entry} -> {destination}: {exc}", file=sys.stderr)
+            return False
+        if result.stdout:
+            print(result.stdout, end="")
+        if result.stderr:
+            print(result.stderr, end="", file=sys.stderr)
+        if result.returncode != 0:
+            print(
+                f"could not merge {entry} -> {destination}: "
+                f"lb exited with {result.returncode}",
+                file=sys.stderr,
+            )
+            return False
+        if entry.exists() or entry.is_symlink():
+            print(
+                f"could not merge {entry} -> {destination}: source remains",
+                file=sys.stderr,
+            )
+            return False
+        print(f"moved {entry} -> {destination}")
+        return True
+
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(entry), str(destination))
+    except OSError as exc:
+        print(f"could not move {entry} -> {destination}: {exc}", file=sys.stderr)
+        return False
+
+    print(f"moved {entry} -> {destination}")
+    return True
+
+
+def prompt_for_entry(
+    entry: Path,
+    destination_root: Path,
+    group_parts: tuple[str, ...],
+    invocation_root: Path,
+    choices: dict[str, str | None],
+    state_path: Path,
+    preview: int,
+    dry_run: bool,
+    remember: bool,
+) -> str:
+    """Ask until entry is classified or skipped. Returns done, quit, or eof."""
+    while True:
+        print()
+        print_entry_preview(entry, preview)
+        try:
+            raw = input("target [i=ignore, rh=reverse, ?=choices, q=quit]: ")
+        except EOFError:
+            print()
+            return "eof"
+        except KeyboardInterrupt:
+            print()
+            return "quit"
+
+        answer = raw.strip()
+        lowered = answer.lower()
+        if lowered in ("q", "quit"):
+            return "quit"
+        if lowered in ("?", "help"):
+            print_allowed_targets()
+            continue
+        if lowered == "rh":
+            if not entry.is_dir():
+                print("rh only works on directories")
+                continue
+            task_root = resolve_task_root(entry, invocation_root)
+            return process_directory(
+                entry,
+                task_root,
+                (*group_parts, entry.name),
+                invocation_root,
+                choices,
+                state_path,
+                preview,
+                dry_run,
+                remember=False,
+            )
+        if not answer:
+            print(f"skipped {entry.name} (not remembered)")
+            return "done"
+
+        try:
+            target = parse_target(answer)
+        except InvalidTarget:
+            print(
+                f"invalid target {answer!r}; use a category like video, "
+                "a category/subcategory like audio/music, rh, or i"
+            )
+            continue
+
+        if target is None:
+            if remember and not dry_run:
+                choices[entry.name] = None
+                save_choices(state_path, choices)
+            print(f"ignored {entry}")
+            return "done"
+
+        omit_name = bool(
+            group_parts and entry.is_dir() and target.rsplit("/", 1)[-1] == entry.name
+        )
+        destination = destination_for(
+            entry,
+            target,
+            destination_root,
+            group_parts,
+            omit_entry_name=omit_name,
+        )
+        if not move_entry(entry, destination, invocation_root, dry_run):
+            continue
+        if remember and not dry_run:
+            choices[entry.name] = target
+            save_choices(state_path, choices)
+        return "done"
+
+
+def process_directory(
+    directory: Path,
+    destination_root: Path,
+    group_parts: tuple[str, ...],
+    invocation_root: Path,
+    choices: dict[str, str | None],
+    state_path: Path,
+    preview: int,
+    dry_run: bool,
+    remember: bool,
+) -> str:
+    structural = structural_names(directory) if not group_parts else set()
+    try:
+        entries = sorted(
+            directory.iterdir(), key=lambda path: (path.name.casefold(), path.name)
+        )
+    except OSError as exc:
+        print(f"could not list {directory}: {exc}", file=sys.stderr)
+        return "error"
+
+    for entry in entries:
+        if entry.is_dir() and entry.name in structural:
+            continue
+
+        if remember and entry.name in choices:
+            remembered = choices[entry.name]
+            if remembered is None:
+                continue
+            destination = destination_for(
+                entry, remembered, destination_root, group_parts
+            )
+            move_entry(entry, destination, invocation_root, dry_run)
+            continue
+
+        if group_parts and entry.is_dir():
+            auto_target = auto_target_for_directory(entry.name)
+            if auto_target is not None:
+                destination = destination_for(
+                    entry,
+                    auto_target,
+                    destination_root,
+                    group_parts,
+                    omit_entry_name=True,
+                )
+                if move_entry(entry, destination, invocation_root, dry_run):
+                    continue
+
+        status = prompt_for_entry(
+            entry,
+            destination_root,
+            group_parts,
+            invocation_root,
+            choices,
+            state_path,
+            preview,
+            dry_run,
+            remember,
+        )
+        if status != "done":
+            return status
+    return "done"
+
+
+def process_root(
+    root: Path,
+    choices: dict[str, str | None],
+    state_path: Path,
+    preview: int,
+    dry_run: bool,
+) -> str:
+    root = root.resolve()
+    return process_directory(
+        root, root, (), root, choices, state_path, preview, dry_run, True
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Interactively move direct children of fstree roots to mktree "
+            "category paths, remembering choices between runs."
+        )
+    )
+    parser.add_argument(
+        "roots",
+        nargs="+",
+        type=Path,
+        help="Directory roots to organize (only direct children are considered)",
+    )
+    parser.add_argument(
+        "--state-dir",
+        type=Path,
+        help="Base state directory (default: $XDG_STATE_HOME or ~/.local/state)",
+    )
+    parser.add_argument(
+        "--preview",
+        type=int,
+        default=DEFAULT_PREVIEW,
+        metavar="N",
+        help=f"Show at most N names inside each directory being classified (default: {DEFAULT_PREVIEW})",
+    )
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="Show where entries would go without moving or remembering them",
+    )
+    parser.add_argument("--version", action="version", version=VERSION)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.preview < 0:
+        parser.error("--preview must be zero or greater")
+
+    base_state = args.state_dir or Path(
+        os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")
+    )
+    state_path = Path(base_state) / "organize.fstree" / "choices.json"
+    choices = load_choices(state_path)
+
+    errors = 0
+    for root_arg in args.roots:
+        root = root_arg.expanduser()
+        if not root.is_dir():
+            print(f"not a directory: {root}", file=sys.stderr)
+            errors += 1
+            continue
+
+        status = process_root(
+            root.resolve(),
+            choices,
+            state_path,
+            args.preview,
+            args.dry_run,
+        )
+        if status in ("quit", "eof"):
+            break
+        if status == "error":
+            errors += 1
+
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
