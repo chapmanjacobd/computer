@@ -679,6 +679,46 @@ def test_symlink_conflict_preserves_link_and_existing_destination(
     assert target.read_text() == "target"
 
 
+def test_checks_root_and_first_level_task_directories(organize, tmp_path, monkeypatch):
+    root = tmp_path / "fsroot"
+    root.mkdir()
+    root_loose = root / "root-loose"
+    root_loose.write_text("data")
+    check = root / "check"
+    check.mkdir()
+    check_loose = check / "check-loose"
+    check_loose.write_text("data")
+    existing = check / "video" / "existing.mp4"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("video")
+    dump = root / "dump"
+    dump.mkdir()
+    dump_loose = dump / "dump-loose"
+    dump_loose.mkdir()
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "video\naudio/music\nimage\n",
+    )
+
+    assert rc == 0
+    assert (root / "video" / "root-loose").is_file()
+    assert not root_loose.exists()
+    assert (check / "audio" / "music" / "check-loose").is_file()
+    assert not check_loose.exists()
+    assert (dump / "image" / "dump-loose").is_dir()
+    assert not dump_loose.exists()
+    assert existing.is_file()
+    assert json.loads(choices_path(state).read_text()) == {
+        "root-loose": "video",
+        "check-loose": "audio/music",
+        "dump-loose": "image",
+    }
+
+
 def test_single_check_dir_at_root_is_structural(organize, tmp_path, monkeypatch):
     root = tmp_path / "d2"
     root.mkdir()

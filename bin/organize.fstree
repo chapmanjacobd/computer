@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """organize.fstree -- interactively sort direct children of fstree roots.
 
-Each root is a directory containing the mktree category tree (for example a
-dump/ or check/ directory). Direct children that are not part of that tree are
-classified one at a time and moved to the chosen category path under the same
-root. Answering ``rh`` on a directory reverses the hierarchy for that directory:
+Each positional root is a mountpoint or fstree root. Direct children of the
+root and direct children of its first-level task directories (such as dump/ or
+check/) that are not part of the category tree are classified one at a time
+and moved to the chosen category path under that directory. Answering ``rh``
+on a directory reverses the hierarchy for that directory:
 its direct children are classified instead and moved to
 ``<task>/<target>/<directory>/<child>``. Direct category/subcategory
 directories inside it are auto-moved to ``<task>/<target>/<directory>`` without
@@ -610,6 +611,19 @@ def process_directory(
     return "done"
 
 
+def first_level_task_dirs(root: Path) -> list[Path]:
+    if root.name in TASKS or root.name in CATEGORIES:
+        return []
+    return sorted(
+        (
+            entry
+            for entry in root.iterdir()
+            if is_real_directory(entry) and entry.name in TASKS
+        ),
+        key=lambda path: (path.name.casefold(), path.name),
+    )
+
+
 def process_root(
     root: Path,
     choices: dict[str, str | None],
@@ -619,9 +633,18 @@ def process_root(
 ) -> str:
     root = root.resolve()
     organizer = Organizer(root, choices, state_path, preview, dry_run)
-    return process_directory(
-        root, root, (), organizer, True
-    )
+    status = process_directory(root, root, (), organizer, True)
+    if status != "done":
+        return status
+
+    had_error = False
+    for task_dir in first_level_task_dirs(root):
+        status = process_directory(task_dir, task_dir, (), organizer, True)
+        if status in ("quit", "eof"):
+            return status
+        if status == "error":
+            had_error = True
+    return "error" if had_error else "done"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -635,7 +658,7 @@ def build_parser() -> argparse.ArgumentParser:
         "roots",
         nargs="+",
         type=Path,
-        help="Directory roots to organize (only direct children are considered)",
+        help="Mountpoints or fstree roots to organize (their direct children and the direct children of first-level task directories are considered)",
     )
     parser.add_argument(
         "--state-dir",
