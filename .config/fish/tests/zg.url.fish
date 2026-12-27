@@ -1,4 +1,4 @@
-# Tests for zg GitHub pull request URL support.
+# Tests for zg GitHub pull request and Actions URL support.
 # Run with: fishtape ~/.config/fish/tests/zg.url.fish
 
 source $__fish_config_dir/functions/zg.fish
@@ -65,12 +65,16 @@ end
 
 @test "parses a GitHub PR URL with query and fragment" (zg_url_parse_fields 'https://github.com/acme/widget/pull/4643?email_source=x&token=y#discussion') = 'github.com/acme/widget|4643'
 @test "parses an http PR URL with a trailing path" (zg_url_parse_fields 'http://www.github.com/acme/widget/pull/9/files') = 'github.com/acme/widget|9'
+@test "parses a GitHub Actions job URL with a PR query" (zg_url_parse_fields 'https://github.com/iiab/calibre-web/actions/runs/52179576091/job/161353551684?pr=387') = 'github.com/iiab/calibre-web|387'
+@test "parses a GitHub Actions run URL with other query parameters" (zg_url_parse_fields 'https://github.com/acme/widget/actions/runs/123?check_suite_id=9&pr=77#logs') = 'github.com/acme/widget|77'
+@test "rejects an Actions URL without a PR number" (_worktree_parse_pr_url 'https://github.com/acme/widget/actions/runs/123/job/456'; echo $status) = 1
 @test "rejects a non-pull GitHub URL" (_worktree_parse_pr_url 'https://github.com/acme/widget/issues/1'; echo $status) = 1
 @test "normalizes scp-style remotes" (_worktree_remote_url_id 'git@github.com:acme/widget.git') = 'github.com/acme/widget'
 @test "normalizes https remotes and trailing slash" (_worktree_remote_url_id 'https://github.com/ACME/Widget/') = 'github.com/acme/widget'
 @test "normalizes ssh-scheme remotes" (_worktree_remote_url_id 'ssh://git@github.com/acme/widget.git') = 'github.com/acme/widget'
 @test "finds a local repository by remote identity" (_worktree_find_repo_by_id github.com/acme/existing) = $zg_url_existing_repo
 @test "jumps to an existing PR worktree" (zg_url_case pr-existing 'https://github.com/acme/existing/pull/42?email_source=x#frag') = "0 $zg_url_existing_wt $zg_url_existing_sha"
+@test "jumps to an existing PR worktree from an Actions URL" (zg_url_case pr-existing 'https://github.com/acme/existing/actions/runs/100/job/200?pr=42') = "0 $zg_url_existing_wt $zg_url_existing_sha"
 @test "creates a missing PR worktree from the PR ref" (zg_url_case pr-created 'https://github.com/acme/created/pull/77') = "0 $zg_url_home/.git-worktrees/created/pr-created $zg_url_created_sha"
 
 git -C $zg_url_existing_repo worktree remove --force $zg_url_existing_wt

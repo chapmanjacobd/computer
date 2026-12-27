@@ -40,11 +40,12 @@ function _worktree_remote_url_id --argument-names url
     return 0
 end
 
-# Parse a GitHub pull request URL, ignoring query strings and fragments.
-# Print "host/owner/repo<TAB>number".
+# Parse a GitHub pull request or Actions run/job URL and print the PR it
+# belongs to as "host/owner/repo<TAB>number". Actions URLs carry the PR number
+# in a query string, for example ?pr=387.
 function _worktree_parse_pr_url --argument-names url
     set -l clean (string replace -r '[?#].*$' '' -- $url)
-    set -l match (string match -r '^https?://([^/]+)/([^/]+)/([^/]+)/pull/([0-9]+)(?:/.*)?$' -- $clean)
+    set -l match (string match -r '^https?://([^/]+)/([^/]+)/([^/]+)/(pull/[0-9]+|actions/runs/[0-9]+(?:/job/[0-9]+)?)(?:/.*)?$' -- $clean)
     or return 1
 
     set -l host (string lower -- $match[2])
@@ -53,8 +54,28 @@ function _worktree_parse_pr_url --argument-names url
         return 1
     end
 
+    set -l route $match[5]
+    set -l number
+    if string match -qr '^pull/' -- $route
+        set number (string replace -r '^pull/' '' -- $route)
+    else
+        set -l query ''
+        if set -l query_match (string match -r '\?([^#]*)' -- $url)
+            set query $query_match[2]
+        end
+        for param in (string split '&' -- $query)
+            if string match -qr '^pr=[0-9]+$' -- $param
+                set number (string replace -r '^pr=' '' -- $param)
+                break
+            end
+        end
+        if test -z "$number"
+            return 1
+        end
+    end
+
     set -l id (string lower -- "$host/$match[3]/$match[4]")
-    printf '%s\t%s\n' $id $match[5]
+    printf '%s\t%s\n' $id $number
 end
 
 # Print the name of the first remote in repo whose configured URL matches an

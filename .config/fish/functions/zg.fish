@@ -42,7 +42,7 @@ function _zg_open_url --argument-names url
     _worktree_ensure $repo $branch $base_ref
 end
 
-function zg --argument-names query --description 'Jump to or create a worktree for a branch or GitHub pull request URL'
+function zg --argument-names query --description 'Jump to or create a worktree for a branch or GitHub PR/Actions URL'
     if test (count $argv) -gt 1
         echo 'zg: too many arguments' >&2
         return 2
