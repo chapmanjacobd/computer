@@ -90,6 +90,32 @@ def print_allowed_targets() -> None:
         print(f"  {', '.join(choices)}")
 
 
+def completion_targets() -> list[str]:
+    targets = list(CATEGORIES)
+    for category, subcategories in CATEGORIES.items():
+        targets.extend(f"{category}/{sub}" for sub in subcategories)
+    targets.extend(["i", "ignore", "rh", "?", "help", "q", "quit"])
+    return sorted(set(targets))
+
+
+def configure_readline() -> None:
+    try:
+        import readline
+    except ModuleNotFoundError:
+        return
+
+    targets = completion_targets()
+
+    def complete(_text: str, state: int) -> str | None:
+        prefix = readline.get_line_buffer().strip().lower()
+        matches = [f"{target} " for target in targets if target.startswith(prefix)]
+        return matches[state] if 0 <= state < len(matches) else None
+
+    readline.set_completer(complete)
+    readline.set_completer_delims("\t")
+    readline.parse_and_bind("tab: complete")
+
+
 def structural_names(root: Path) -> set[str]:
     names = set(CATEGORIES)
     if root.name in CATEGORIES:
@@ -537,6 +563,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.preview < 0:
         parser.error("--preview must be zero or greater")
+
+    configure_readline()
 
     base_state = args.state_dir or Path(
         os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"

@@ -6,6 +6,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import pty
+import select
+import subprocess
 import sys
 from pathlib import Path
 
@@ -24,6 +28,51 @@ def run(organize, monkeypatch, argv: list[str], answers: str = "") -> int:
 
 def choices_path(state: Path) -> Path:
     return state / "organize.fstree" / "choices.json"
+
+
+def run_pty(organize, argv: list[str], answers: list[bytes]) -> tuple[int, str]:
+    """Run the script on a pty, feeding each answer after the target prompt."""
+    master, slave = pty.openpty()
+    process = subprocess.Popen(
+        [sys.executable, str(Path(organize.__file__)), *argv],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        close_fds=True,
+    )
+    os.close(slave)
+    output = b""
+    prompt = b"target [i=ignore, rh=reverse, ?=choices, q=quit]: "
+    try:
+        for answer in answers:
+            while prompt not in output:
+                ready, _, _ = select.select([master], [], [], 5)
+                assert ready, f"timed out waiting for prompt; output={output!r}"
+                chunk = os.read(master, 4096)
+                assert chunk, f"process exited early; output={output!r}"
+                output += chunk
+            os.write(master, answer)
+            output = output.replace(prompt, b"", 1)
+        while True:
+            ready, _, _ = select.select([master], [], [], 5)
+            if not ready:
+                if process.poll() is not None:
+                    break
+                raise AssertionError(f"timed out waiting for exit; output={output!r}")
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk
+        process.wait(timeout=5)
+    finally:
+        os.close(master)
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    return process.returncode, output.decode(errors="replace")
 
 
 def test_moves_unknown_directory_to_chosen_category(organize, tmp_path, monkeypatch):
@@ -702,3 +751,40 @@ def test_dry_run_does_not_move_or_remember(organize, tmp_path, monkeypatch):
     assert item.is_file()
     assert not (root / "video").exists()
     assert not choices_path(state).exists()
+
+
+def test_tab_completes_target_path(organize, tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "item").write_text("data")
+    state = tmp_path / "state"
+
+    rc, output = run_pty(
+        organize,
+        [str(root), "--state-dir", str(state)],
+        [b"audio/au\t\n"],
+    )
+
+    assert rc == 0, output
+    assert (root / "audio" / "audiobooks" / "item").is_file()
+    assert not (root / "item").exists()
+
+
+def test_up_arrow_repeats_previous_answer(organize, tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a-first").write_text("a")
+    (root / "b-second").write_text("b")
+    state = tmp_path / "state"
+
+    rc, output = run_pty(
+        organize,
+        [str(root), "--state-dir", str(state)],
+        [b"audio/music\n", b"\x1b[A\n"],
+    )
+
+    assert rc == 0, output
+    assert (root / "audio" / "music" / "a-first").is_file()
+    assert (root / "audio" / "music" / "b-second").is_file()
+    assert not (root / "a-first").exists()
+    assert not (root / "b-second").exists()
