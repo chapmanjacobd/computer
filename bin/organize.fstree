@@ -537,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--preview must be zero or greater")
 
     base_state = args.state_dir or Path(
-        os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")
+        os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
     )
     state_path = Path(base_state) / "organize.fstree" / "choices.json"
     choices = load_choices(state_path)

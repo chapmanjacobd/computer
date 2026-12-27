@@ -667,6 +667,23 @@ def test_default_state_is_under_xdg_state_home(organize, tmp_path, monkeypatch):
     assert json.loads(choices_path(state).read_text())["item"] == "video"
 
 
+def test_empty_xdg_state_home_uses_default_state_dir(organize, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_STATE_HOME", "")
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "item").write_text("data")
+
+    rc = run(organize, monkeypatch, [str(root)], "video\n")
+
+    assert rc == 0
+    state = home / ".local" / "state"
+    assert json.loads(choices_path(state).read_text())["item"] == "video"
+
+
 def test_dry_run_does_not_move_or_remember(organize, tmp_path, monkeypatch):
     root = tmp_path / "root"
     root.mkdir()
