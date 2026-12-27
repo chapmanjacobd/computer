@@ -434,6 +434,68 @@ def test_rh_merges_into_existing_omitted_name_destination(
     assert not choices_path(state).exists()
 
 
+def test_symlink_to_directory_is_not_previewed_or_reversed(
+    organize, tmp_path, monkeypatch, capsys
+):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.txt").write_text("secret")
+    root = tmp_path / "root"
+    root.mkdir()
+    link = root / "linked"
+    link.symlink_to(outside, target_is_directory=True)
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\nvideo\n",
+    )
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "private.txt" not in out
+    assert "rh only works on directories" in out
+    destination = root / "video" / "linked"
+    assert destination.is_symlink()
+    assert destination.resolve() == outside.resolve()
+    assert not link.exists()
+    assert not link.is_symlink()
+    assert (outside / "private.txt").read_text() == "secret"
+
+
+def test_symlink_conflict_preserves_link_and_existing_destination(
+    organize, tmp_path, monkeypatch
+):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "file.txt"
+    target.write_text("target")
+    root = tmp_path / "root"
+    root.mkdir()
+    link = root / "same-name"
+    link.symlink_to(target)
+    existing = root / "video" / "same-name"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("existing")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "video\n",
+    )
+
+    assert rc == 0
+    moved = root / "video" / "same-name"
+    assert moved.is_symlink()
+    assert moved.resolve() == target.resolve()
+    assert (root / "video" / "same-name_1").read_text() == "existing"
+    assert target.read_text() == "target"
+
+
 def test_single_check_dir_at_root_is_structural(organize, tmp_path, monkeypatch):
     root = tmp_path / "d2"
     root.mkdir()

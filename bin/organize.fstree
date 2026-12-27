@@ -145,7 +145,7 @@ def destination_for(
 
 
 def print_entry_preview(entry: Path, limit: int) -> None:
-    if entry.is_dir():
+    if entry.is_dir() and not entry.is_symlink():
         try:
             names = sorted(
                 (child.name for child in entry.iterdir()),
@@ -160,6 +160,8 @@ def print_entry_preview(entry: Path, limit: int) -> None:
             print(f"  {name}")
         if len(names) > limit:
             print(f"  ... and {len(names) - limit} more")
+    elif entry.is_symlink():
+        print(f"{entry} (symlink)")
     else:
         print(f"{entry} (file)")
 
@@ -207,6 +209,32 @@ def save_choices(path: Path, choices: dict[str, str | None]) -> None:
     os.replace(temporary, path)
 
 
+def merge_symlink(entry: Path, destination: Path) -> bool:
+    conflict = destination
+    index = 1
+    while conflict.exists() or conflict.is_symlink():
+        conflict = destination.with_name(f"{destination.name}_{index}")
+        index += 1
+
+    try:
+        os.rename(destination, conflict)
+    except OSError as exc:
+        print(f"could not merge {entry} -> {destination}: {exc}", file=sys.stderr)
+        return False
+    try:
+        os.rename(entry, destination)
+    except OSError as exc:
+        try:
+            os.rename(conflict, destination)
+        except OSError:
+            pass
+        print(f"could not merge {entry} -> {destination}: {exc}", file=sys.stderr)
+        return False
+
+    print(f"moved {entry} -> {destination}")
+    return True
+
+
 def move_entry(
     entry: Path,
     destination: Path,
@@ -240,8 +268,7 @@ def move_entry(
 
     if destination.exists() or destination.is_symlink():
         if entry.is_symlink():
-            print(f"destination already exists: {destination}")
-            return False
+            return merge_symlink(entry, destination)
 
         command = ["lb", "mv"]
         if omit_entry_name:
@@ -324,7 +351,7 @@ def prompt_for_entry(
             print_allowed_targets()
             continue
         if lowered == "rh":
-            if not entry.is_dir():
+            if not entry.is_dir() or entry.is_symlink():
                 print("rh only works on directories")
                 continue
             task_root = resolve_task_root(entry, invocation_root)
@@ -360,7 +387,10 @@ def prompt_for_entry(
             return "done"
 
         omit_name = bool(
-            group_parts and entry.is_dir() and target.rsplit("/", 1)[-1] == entry.name
+            group_parts
+            and entry.is_dir()
+            and not entry.is_symlink()
+            and target.rsplit("/", 1)[-1] == entry.name
         )
         destination = destination_for(
             entry,
@@ -404,7 +434,7 @@ def process_directory(
         return "error"
 
     for entry in entries:
-        if entry.is_dir() and entry.name in structural:
+        if entry.is_dir() and not entry.is_symlink() and entry.name in structural:
             continue
 
         if remember and entry.name in choices:
@@ -417,7 +447,7 @@ def process_directory(
             move_entry(entry, destination, invocation_root, dry_run)
             continue
 
-        if group_parts and entry.is_dir():
+        if group_parts and entry.is_dir() and not entry.is_symlink():
             auto_target = auto_target_for_directory(entry.name)
             if auto_target is not None:
                 destination = destination_for(
