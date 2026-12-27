@@ -9,8 +9,11 @@ its direct children are classified instead and moved to
 ``<task>/<target>/<directory>/<child>``. Direct category/subcategory
 directories inside it are auto-moved to ``<task>/<target>/<directory>`` without
 the extra child name. If no task directory is in the root path, ``check`` is
-used; moves are always kept inside the invocation root.
-Answers are remembered in
+used; moves are always kept inside the invocation root. When the reversed
+directory is not already inside a task folder, a target may name another task
+folder by entering a bare task folder name to choose the task before entering
+the category; task folders cannot be combined with categories in one answer.
+Folders already inside a task folder keep that task. Answers are remembered in
 
     $XDG_STATE_HOME/organize.fstree/choices.json
 
@@ -83,6 +86,11 @@ def parse_target(raw: str) -> str | None:
     raise InvalidTarget(answer)
 
 
+def parse_task_name(raw: str) -> str | None:
+    answer = raw.strip().strip("/").lower()
+    return answer if answer in TASKS else None
+
+
 def print_allowed_targets() -> None:
     print("Allowed targets (or i to ignore, rh to sort directory contents):")
     for category, subcategories in CATEGORIES.items():
@@ -90,12 +98,26 @@ def print_allowed_targets() -> None:
         print(f"  {', '.join(choices)}")
 
 
-def completion_targets() -> list[str]:
+def category_targets() -> list[str]:
     targets = list(CATEGORIES)
     for category, subcategories in CATEGORIES.items():
         targets.extend(f"{category}/{sub}" for sub in subcategories)
-    targets.extend(["i", "ignore", "rh", "?", "help", "q", "quit"])
     return sorted(set(targets))
+
+
+def completion_targets(tasks: tuple[str, ...]) -> list[str]:
+    targets = category_targets()
+    targets.extend(["i", "ignore", "rh", "?", "help", "q", "quit"])
+    targets.extend(tasks)
+    return sorted(set(targets))
+
+
+_COMPLETION_TARGETS: list[str] = completion_targets(())
+
+
+def set_completion_targets(tasks: tuple[str, ...]) -> None:
+    global _COMPLETION_TARGETS
+    _COMPLETION_TARGETS = completion_targets(tasks)
 
 
 def configure_readline() -> None:
@@ -104,11 +126,11 @@ def configure_readline() -> None:
     except ModuleNotFoundError:
         return
 
-    targets = completion_targets()
-
     def complete(_text: str, state: int) -> str | None:
         prefix = readline.get_line_buffer().strip().lower()
-        matches = [f"{target} " for target in targets if target.startswith(prefix)]
+        matches = [
+            f"{target} " for target in _COMPLETION_TARGETS if target.startswith(prefix)
+        ]
         return matches[state] if 0 <= state < len(matches) else None
 
     readline.set_completer(complete)
@@ -144,6 +166,22 @@ def resolve_task_root(directory: Path, invocation_root: Path) -> Path:
         if part in TASKS:
             return root.joinpath(*relative_parts[: index + 1])
     return root / "check"
+
+
+def task_roots_for(directory: Path, invocation_root: Path) -> dict[str, Path]:
+    """Return task folders selectable when reverse-sorting directory."""
+    root = invocation_root.resolve()
+    directory = directory.resolve()
+    if root.name in TASKS:
+        return {root.name: root}
+    try:
+        relative_parts = directory.relative_to(root).parts
+    except ValueError:
+        return {}
+    for index, part in enumerate(relative_parts):
+        if part in TASKS:
+            return {part: root.joinpath(*relative_parts[: index + 1])}
+    return {task: root / task for task in TASKS}
 
 
 def auto_target_for_directory(name: str) -> str | None:
@@ -387,13 +425,17 @@ def prompt_for_entry(
     group_parts: tuple[str, ...],
     organizer: Organizer,
     remember: bool,
+    task_roots: dict[str, Path] | None = None,
 ) -> str:
     """Ask until entry is classified or skipped. Returns done, quit, or eof."""
+    set_completion_targets(tuple(task_roots) if task_roots else ())
+    pending_task: str | None = None
     while True:
         print()
         print_entry_preview(entry, organizer.preview)
+        label = f"target in {pending_task}" if pending_task else "target"
         try:
-            raw = input("target [i=ignore, rh=reverse, ?=choices, q=quit]: ")
+            raw = input(f"{label} [i=ignore, rh=reverse, ?=choices, q=quit]: ")
         except EOFError:
             print()
             return "eof"
@@ -412,24 +454,40 @@ def prompt_for_entry(
             if not is_real_directory(entry):
                 print("rh only works on directories")
                 continue
-            task_root = resolve_task_root(entry, organizer.invocation_root)
+            if pending_task and task_roots:
+                task_root = task_roots[pending_task]
+            else:
+                task_root = resolve_task_root(entry, organizer.invocation_root)
             return process_directory(
                 entry,
                 task_root,
                 (*group_parts, entry.name),
                 organizer,
                 remember=False,
+                task_roots=task_roots_for(entry, organizer.invocation_root),
             )
         if not answer:
             print(f"skipped {entry.name} (not remembered)")
             return "done"
 
+        if task_roots:
+            task_name = parse_task_name(answer)
+            if task_name is not None:
+                if task_name not in task_roots:
+                    current = ", ".join(sorted(task_roots))
+                    print(f"already inside task folder {current}; not changing task")
+                    continue
+                pending_task = task_name
+                print(f"task folder set to {task_name}; enter target category")
+                continue
+
         try:
             target = parse_target(answer)
         except InvalidTarget:
+            task_hint = "a task folder like archive, " if task_roots else ""
             print(
                 f"invalid target {answer!r}; use a category like video, "
-                "a category/subcategory like audio/music, rh, or i"
+                f"a category/subcategory like audio/music, {task_hint}rh, or i"
             )
             continue
 
@@ -439,6 +497,11 @@ def prompt_for_entry(
             print(f"ignored {entry}")
             return "done"
 
+        effective_root = (
+            task_roots[pending_task]
+            if pending_task and task_roots
+            else destination_root
+        )
         omit_name = bool(
             group_parts
             and is_real_directory(entry)
@@ -447,7 +510,7 @@ def prompt_for_entry(
         destination = destination_for(
             entry,
             target,
-            destination_root,
+            effective_root,
             group_parts,
             omit_entry_name=omit_name,
         )
@@ -464,6 +527,7 @@ def process_directory(
     group_parts: tuple[str, ...],
     organizer: Organizer,
     remember: bool,
+    task_roots: dict[str, Path] | None = None,
 ) -> str:
     structural = structural_names(directory) if not group_parts else set()
     try:
@@ -502,7 +566,12 @@ def process_directory(
                     continue
 
         status = prompt_for_entry(
-            entry, destination_root, group_parts, organizer, remember
+            entry,
+            destination_root,
+            group_parts,
+            organizer,
+            remember,
+            task_roots=task_roots,
         )
         if status != "done":
             return status

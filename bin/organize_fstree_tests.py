@@ -42,7 +42,7 @@ def run_pty(organize, argv: list[str], answers: list[bytes]) -> tuple[int, str]:
     )
     os.close(slave)
     output = b""
-    prompt = b"target [i=ignore, rh=reverse, ?=choices, q=quit]: "
+    prompt = b"[i=ignore, rh=reverse, ?=choices, q=quit]: "
     try:
         for answer in answers:
             while prompt not in output:
@@ -329,6 +329,74 @@ def test_rh_moves_child_into_check_task_grouped_under_original_folder(
     assert not child.exists()
     assert broken.is_dir()
     assert not choices_path(state).exists()
+
+
+def test_rh_rejects_task_folder_combined_with_category(
+    organize, tmp_path, monkeypatch, capsys
+):
+    root = tmp_path / "root"
+    root.mkdir()
+    broken = root / "broken"
+    broken.mkdir()
+    child = broken / "release"
+    child.mkdir()
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\narchive/text\nq\n",
+    )
+
+    assert rc == 0
+    assert "invalid target 'archive/text'" in capsys.readouterr().out
+    assert child.is_dir()
+    assert not (root / "archive").exists()
+    assert not (root / "check").exists()
+
+
+def test_rh_bare_task_folder_then_category(organize, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    broken = root / "broken"
+    broken.mkdir()
+    child = broken / "release"
+    child.mkdir()
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\narchive\ntext\n",
+    )
+
+    assert rc == 0
+    assert (root / "archive" / "text" / "broken" / "release").is_dir()
+    assert not (root / "check").exists()
+
+
+def test_rh_inside_task_folder_keeps_existing_task(organize, tmp_path, monkeypatch):
+    dump = tmp_path / "d2" / "dump"
+    dump.mkdir(parents=True)
+    broken = dump / "broken"
+    broken.mkdir()
+    child = broken / "release"
+    child.mkdir()
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(dump), "--state-dir", str(state)],
+        "rh\narchive\nvideo\n",
+    )
+
+    assert rc == 0
+    assert (dump / "video" / "broken" / "release").is_dir()
+    assert not (tmp_path / "d2" / "archive").exists()
+    assert not (dump / "archive").exists()
 
 
 def test_rh_uses_task_already_present_in_root_path(organize, tmp_path, monkeypatch):
@@ -768,6 +836,25 @@ def test_tab_completes_target_path(organize, tmp_path):
     assert rc == 0, output
     assert (root / "audio" / "audiobooks" / "item").is_file()
     assert not (root / "item").exists()
+
+
+def test_tab_completes_bare_task_folder(organize, tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    broken = root / "broken"
+    broken.mkdir()
+    (broken / "release").mkdir()
+    state = tmp_path / "state"
+
+    rc, output = run_pty(
+        organize,
+        [str(root), "--state-dir", str(state)],
+        [b"rh\n", b"arch\t\n", b"text\n"],
+    )
+
+    assert rc == 0, output
+    assert "task folder set to archive" in output
+    assert (root / "archive" / "text" / "broken" / "release").is_dir()
 
 
 def test_up_arrow_repeats_previous_answer(organize, tmp_path):
