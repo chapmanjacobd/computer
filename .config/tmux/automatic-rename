@@ -63,6 +63,20 @@ unwrap_command() {
     printf '%s\n' "$command"
 }
 
+is_shell_exec() {
+    last_command=$(
+        printf '%s\n' "$1" |
+            sed -E 's/.*(;|&&)[[:space:]]*//'
+    )
+    [ "$(command_name "$last_command")" = exec ] || return 1
+    shell_word=$(printf '%s\n' "$last_command" | awk '{print $2}')
+    [ -n "$shell_word" ] || return 1
+    case "$shell_word" in
+        "\$SHELL") return 0 ;;
+    esac
+    [ "$(command_name "$shell_word")" = "$(command_name "$default_shell")" ]
+}
+
 is_ignored() {
     awk -v command="$1" '
         /^[[:space:]]*(#|$)/ { next }
@@ -90,6 +104,10 @@ set_name() {
 }
 
 start_command=$(unwrap_command "$pane_start_command")
+if is_shell_exec "$start_command"; then
+    set_name "$default_shell" off
+    exit 0
+fi
 start_name=$(command_name "$start_command")
 if [ "$start_name" = "\$SHELL" ]; then
     start_name=$default_shell
