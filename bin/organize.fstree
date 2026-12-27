@@ -208,7 +208,12 @@ def save_choices(path: Path, choices: dict[str, str | None]) -> None:
 
 
 def move_entry(
-    entry: Path, destination: Path, allowed_root: Path, dry_run: bool
+    entry: Path,
+    destination: Path,
+    allowed_root: Path,
+    dry_run: bool,
+    *,
+    omit_entry_name: bool = False,
 ) -> bool:
     resolved_root = allowed_root.resolve()
     resolved_source_parent = entry.parent.resolve()
@@ -239,9 +244,13 @@ def move_entry(
             return False
 
         command = ["lb", "mv"]
-        if entry.is_dir():
-            command.append("-P")
-        command.extend([str(entry), str(destination.parent)])
+        if omit_entry_name:
+            merge_target = destination
+        else:
+            if entry.is_dir():
+                command.append("-P")
+            merge_target = destination.parent
+        command.extend([str(entry), str(merge_target)])
         try:
             result = subprocess.run(
                 command,
@@ -360,7 +369,13 @@ def prompt_for_entry(
             group_parts,
             omit_entry_name=omit_name,
         )
-        if not move_entry(entry, destination, invocation_root, dry_run):
+        if not move_entry(
+            entry,
+            destination,
+            invocation_root,
+            dry_run,
+            omit_entry_name=omit_name,
+        ):
             continue
         if remember and not dry_run:
             choices[entry.name] = target
@@ -412,7 +427,13 @@ def process_directory(
                     group_parts,
                     omit_entry_name=True,
                 )
-                if move_entry(entry, destination, invocation_root, dry_run):
+                if move_entry(
+                    entry,
+                    destination,
+                    invocation_root,
+                    dry_run,
+                    omit_entry_name=True,
+                ):
                     continue
 
         status = prompt_for_entry(

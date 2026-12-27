@@ -404,6 +404,36 @@ def test_rh_auto_moves_unambiguous_category_directories_under_full_category_grou
     assert not (broken / "music").exists()
 
 
+def test_rh_merges_into_existing_omitted_name_destination(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "d2"
+    root.mkdir()
+    broken = root / "broken"
+    broken.mkdir()
+    audio = broken / "audio"
+    audio.mkdir()
+    (audio / "song.mp3").write_text("audio")
+    existing = root / "check" / "audio" / "broken"
+    existing.mkdir(parents=True)
+    (existing / "existing.txt").write_text("existing")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\naudio\n",
+    )
+
+    assert rc == 0
+    assert (existing / "song.mp3").is_file()
+    assert (existing / "existing.txt").is_file()
+    assert not audio.exists()
+    assert not (root / "check" / "audio" / "audio").exists()
+    assert not choices_path(state).exists()
+
+
 def test_single_check_dir_at_root_is_structural(organize, tmp_path, monkeypatch):
     root = tmp_path / "d2"
     root.mkdir()
