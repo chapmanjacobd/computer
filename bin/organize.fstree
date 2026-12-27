@@ -29,6 +29,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 VERSION = "1.2"
@@ -62,6 +63,10 @@ CATEGORIES = {
 
 class InvalidTarget(ValueError):
     pass
+
+
+def is_real_directory(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink()
 
 
 def parse_target(raw: str) -> str | None:
@@ -136,16 +141,14 @@ def destination_for(
     *,
     omit_entry_name: bool = False,
 ) -> Path:
-    destination = destination_root.joinpath(*target.split("/"))
-    for part in group_parts:
-        destination /= part
-    if omit_entry_name:
-        return destination
-    return destination / entry.name
+    parts = [*target.split("/"), *group_parts]
+    if not omit_entry_name:
+        parts.append(entry.name)
+    return destination_root.joinpath(*parts)
 
 
 def print_entry_preview(entry: Path, limit: int) -> None:
-    if entry.is_dir() and not entry.is_symlink():
+    if is_real_directory(entry):
         try:
             names = sorted(
                 (child.name for child in entry.iterdir()),
@@ -235,6 +238,38 @@ def merge_symlink(entry: Path, destination: Path) -> bool:
     return True
 
 
+@dataclass
+class Organizer:
+    """Runtime state for organizing one invocation root."""
+
+    invocation_root: Path
+    choices: dict[str, str | None]
+    state_path: Path
+    preview: int
+    dry_run: bool
+
+    def move(
+        self,
+        entry: Path,
+        destination: Path,
+        *,
+        omit_entry_name: bool = False,
+    ) -> bool:
+        return move_entry(
+            entry,
+            destination,
+            self.invocation_root,
+            self.dry_run,
+            omit_entry_name=omit_entry_name,
+        )
+
+    def remember(self, name: str, target: str | None) -> None:
+        if self.dry_run:
+            return
+        self.choices[name] = target
+        save_choices(self.state_path, self.choices)
+
+
 def move_entry(
     entry: Path,
     destination: Path,
@@ -259,14 +294,15 @@ def move_entry(
         )
         return False
 
+    destination_exists = destination.exists() or destination.is_symlink()
     if dry_run:
-        if destination.exists() or destination.is_symlink():
+        if destination_exists:
             print(f"would merge {entry} -> {destination}")
         else:
             print(f"would move {entry} -> {destination}")
         return True
 
-    if destination.exists() or destination.is_symlink():
+    if destination_exists:
         if entry.is_symlink():
             return merge_symlink(entry, destination)
 
@@ -323,17 +359,13 @@ def prompt_for_entry(
     entry: Path,
     destination_root: Path,
     group_parts: tuple[str, ...],
-    invocation_root: Path,
-    choices: dict[str, str | None],
-    state_path: Path,
-    preview: int,
-    dry_run: bool,
+    organizer: Organizer,
     remember: bool,
 ) -> str:
     """Ask until entry is classified or skipped. Returns done, quit, or eof."""
     while True:
         print()
-        print_entry_preview(entry, preview)
+        print_entry_preview(entry, organizer.preview)
         try:
             raw = input("target [i=ignore, rh=reverse, ?=choices, q=quit]: ")
         except EOFError:
@@ -351,19 +383,15 @@ def prompt_for_entry(
             print_allowed_targets()
             continue
         if lowered == "rh":
-            if not entry.is_dir() or entry.is_symlink():
+            if not is_real_directory(entry):
                 print("rh only works on directories")
                 continue
-            task_root = resolve_task_root(entry, invocation_root)
+            task_root = resolve_task_root(entry, organizer.invocation_root)
             return process_directory(
                 entry,
                 task_root,
                 (*group_parts, entry.name),
-                invocation_root,
-                choices,
-                state_path,
-                preview,
-                dry_run,
+                organizer,
                 remember=False,
             )
         if not answer:
@@ -380,16 +408,14 @@ def prompt_for_entry(
             continue
 
         if target is None:
-            if remember and not dry_run:
-                choices[entry.name] = None
-                save_choices(state_path, choices)
+            if remember:
+                organizer.remember(entry.name, None)
             print(f"ignored {entry}")
             return "done"
 
         omit_name = bool(
             group_parts
-            and entry.is_dir()
-            and not entry.is_symlink()
+            and is_real_directory(entry)
             and target.rsplit("/", 1)[-1] == entry.name
         )
         destination = destination_for(
@@ -399,17 +425,10 @@ def prompt_for_entry(
             group_parts,
             omit_entry_name=omit_name,
         )
-        if not move_entry(
-            entry,
-            destination,
-            invocation_root,
-            dry_run,
-            omit_entry_name=omit_name,
-        ):
+        if not organizer.move(entry, destination, omit_entry_name=omit_name):
             continue
-        if remember and not dry_run:
-            choices[entry.name] = target
-            save_choices(state_path, choices)
+        if remember:
+            organizer.remember(entry.name, target)
         return "done"
 
 
@@ -417,11 +436,7 @@ def process_directory(
     directory: Path,
     destination_root: Path,
     group_parts: tuple[str, ...],
-    invocation_root: Path,
-    choices: dict[str, str | None],
-    state_path: Path,
-    preview: int,
-    dry_run: bool,
+    organizer: Organizer,
     remember: bool,
 ) -> str:
     structural = structural_names(directory) if not group_parts else set()
@@ -434,20 +449,20 @@ def process_directory(
         return "error"
 
     for entry in entries:
-        if entry.is_dir() and not entry.is_symlink() and entry.name in structural:
+        if is_real_directory(entry) and entry.name in structural:
             continue
 
-        if remember and entry.name in choices:
-            remembered = choices[entry.name]
+        if remember and entry.name in organizer.choices:
+            remembered = organizer.choices[entry.name]
             if remembered is None:
                 continue
             destination = destination_for(
                 entry, remembered, destination_root, group_parts
             )
-            move_entry(entry, destination, invocation_root, dry_run)
+            organizer.move(entry, destination)
             continue
 
-        if group_parts and entry.is_dir() and not entry.is_symlink():
+        if group_parts and is_real_directory(entry):
             auto_target = auto_target_for_directory(entry.name)
             if auto_target is not None:
                 destination = destination_for(
@@ -457,25 +472,11 @@ def process_directory(
                     group_parts,
                     omit_entry_name=True,
                 )
-                if move_entry(
-                    entry,
-                    destination,
-                    invocation_root,
-                    dry_run,
-                    omit_entry_name=True,
-                ):
+                if organizer.move(entry, destination, omit_entry_name=True):
                     continue
 
         status = prompt_for_entry(
-            entry,
-            destination_root,
-            group_parts,
-            invocation_root,
-            choices,
-            state_path,
-            preview,
-            dry_run,
-            remember,
+            entry, destination_root, group_parts, organizer, remember
         )
         if status != "done":
             return status
@@ -490,8 +491,9 @@ def process_root(
     dry_run: bool,
 ) -> str:
     root = root.resolve()
+    organizer = Organizer(root, choices, state_path, preview, dry_run)
     return process_directory(
-        root, root, (), root, choices, state_path, preview, dry_run, True
+        root, root, (), organizer, True
     )
 
 
