@@ -76,7 +76,7 @@ def run_pty(organize, argv: list[str], answers: list[bytes]) -> tuple[int, str]:
 
 
 def test_moves_unknown_directory_to_chosen_category(organize, tmp_path, monkeypatch):
-    root = tmp_path / "root"
+    root = tmp_path / "dump"
     root.mkdir()
     incoming = root / "incoming-release"
     incoming.mkdir()
@@ -199,7 +199,7 @@ def test_remembered_target_moves_matching_entry_in_another_root(
         )
         == 0
     )
-    assert (first_root / "video" / "shared-folder").is_dir()
+    assert (first_root / "check" / "video" / "shared-folder").is_dir()
 
     second_root = tmp_path / "second"
     second_root.mkdir()
@@ -209,7 +209,7 @@ def test_remembered_target_moves_matching_entry_in_another_root(
         run(organize, monkeypatch, [str(second_root), "--state-dir", str(state)], "")
         == 0
     )
-    assert (second_root / "video" / "shared-folder").is_dir()
+    assert (second_root / "check" / "video" / "shared-folder").is_dir()
     assert not (second_root / "shared-folder").exists()
 
 
@@ -224,7 +224,7 @@ def test_remembered_target_moves_matching_entry_in_another_root(
     ],
 )
 def test_accepts_mktree_category_targets(organize, tmp_path, monkeypatch, target):
-    root = tmp_path / "root"
+    root = tmp_path / "dump"
     root.mkdir()
     item = root / "item"
     item.write_text("data")
@@ -243,7 +243,7 @@ def test_accepts_mktree_category_targets(organize, tmp_path, monkeypatch, target
 
 
 def test_rejects_answers_outside_mktree_constraints(organize, tmp_path, monkeypatch):
-    root = tmp_path / "root"
+    root = tmp_path / "dump"
     root.mkdir()
     item = root / "mystery"
     item.write_text("data")
@@ -623,7 +623,7 @@ def test_symlink_to_directory_is_not_previewed_or_reversed(
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "private.txt").write_text("secret")
-    root = tmp_path / "root"
+    root = tmp_path / "dump"
     root.mkdir()
     link = root / "linked"
     link.symlink_to(outside, target_is_directory=True)
@@ -655,7 +655,7 @@ def test_symlink_conflict_preserves_link_and_existing_destination(
     outside.mkdir()
     target = outside / "file.txt"
     target.write_text("target")
-    root = tmp_path / "root"
+    root = tmp_path / "dump"
     root.mkdir()
     link = root / "same-name"
     link.symlink_to(target)
@@ -705,7 +705,7 @@ def test_checks_root_and_first_level_task_directories(organize, tmp_path, monkey
     )
 
     assert rc == 0
-    assert (root / "video" / "root-loose").is_file()
+    assert (root / "check" / "video" / "root-loose").is_file()
     assert not root_loose.exists()
     assert (check / "audio" / "music" / "check-loose").is_file()
     assert not check_loose.exists()
@@ -741,7 +741,7 @@ def test_single_check_dir_at_root_is_structural(organize, tmp_path, monkeypatch)
 def test_query_lists_targets_then_accepts_answer(
     organize, tmp_path, monkeypatch, capsys
 ):
-    root = tmp_path / "root"
+    root = tmp_path / "dump"
     root.mkdir()
     (root / "item").write_text("data")
     state = tmp_path / "state"
@@ -763,7 +763,7 @@ def test_query_lists_targets_then_accepts_answer(
 def test_conflicting_destination_is_merged_without_prompt(
     organize, tmp_path, monkeypatch
 ):
-    root = tmp_path / "root"
+    root = tmp_path / "dump"
     root.mkdir()
     source = root / "same-name"
     source.write_text("source")
@@ -789,7 +789,7 @@ def test_conflicting_destination_is_merged_without_prompt(
 def test_conflicting_directory_destination_is_merged_with_parent_mode(
     organize, tmp_path, monkeypatch
 ):
-    root = tmp_path / "root"
+    root = tmp_path / "dump"
     root.mkdir()
     source = root / "same-name"
     source.mkdir()
@@ -857,7 +857,7 @@ def test_rh_prompts_for_ambiguous_category_name(organize, tmp_path, monkeypatch)
 
 
 def test_quit_stops_after_remembering_previous_answers(organize, tmp_path, monkeypatch):
-    root = tmp_path / "root"
+    root = tmp_path / "dump"
     root.mkdir()
     (root / "a-first").write_text("a")
     later = root / "b-second"
@@ -928,7 +928,7 @@ def test_dry_run_does_not_move_or_remember(organize, tmp_path, monkeypatch):
 
 
 def test_tab_completes_target_path(organize, tmp_path):
-    root = tmp_path / "root"
+    root = tmp_path / "dump"
     root.mkdir()
     (root / "item").write_text("data")
     state = tmp_path / "state"
@@ -965,7 +965,7 @@ def test_tab_completes_bare_task_folder(organize, tmp_path):
 
 
 def test_up_arrow_repeats_previous_answer(organize, tmp_path):
-    root = tmp_path / "root"
+    root = tmp_path / "dump"
     root.mkdir()
     (root / "a-first").write_text("a")
     (root / "b-second").write_text("b")

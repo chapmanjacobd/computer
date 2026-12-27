@@ -2,10 +2,11 @@
 """organize.fstree -- interactively sort direct children of fstree roots.
 
 Each positional root is a mountpoint or fstree root. Direct children of the
-root and direct children of its first-level task directories (such as dump/ or
-check/) that are not part of the category tree are classified one at a time
-and moved to the chosen category path under that directory. Answering ``rh``
-on a directory reverses the hierarchy for that directory:
+root that are not task directories are classified into the root's default
+task directory (``check`` unless the root itself is a task directory), while
+direct children of first-level task directories (such as dump/ or check/) that
+are not part of the category tree are classified under that task directory.
+Answering ``rh`` on a directory reverses the hierarchy for that directory:
 its direct children are classified instead and moved to
 ``<task>/<target>/<directory>/<child>``. Direct category/subcategory
 directories inside it are auto-moved to ``<task>/<target>/<directory>`` without
@@ -633,7 +634,8 @@ def process_root(
 ) -> str:
     root = root.resolve()
     organizer = Organizer(root, choices, state_path, preview, dry_run)
-    status = process_directory(root, root, (), organizer, True)
+    root_destination = resolve_task_root(root, root)
+    status = process_directory(root, root_destination, (), organizer, True)
     if status != "done":
         return status
 
@@ -658,7 +660,7 @@ def build_parser() -> argparse.ArgumentParser:
         "roots",
         nargs="+",
         type=Path,
-        help="Mountpoints or fstree roots to organize (their direct children and the direct children of first-level task directories are considered)",
+        help="Mountpoints or fstree roots to organize (their direct children and the direct children of first-level task directories are considered; root-level entries go to the default task directory)",
     )
     parser.add_argument(
         "--state-dir",
