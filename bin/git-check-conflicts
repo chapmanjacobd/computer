@@ -401,6 +401,7 @@ def check_repository(
     pull_requests: Sequence[PullRequest],
     login: str,
     fetch: bool,
+    verbose: bool = False,
 ) -> int:
     fetched_refs: set[str] = set()
     try:
@@ -428,6 +429,12 @@ def check_repository(
             )
             if remote_status == "CONFLICT" or local.startswith("CONFLICT"):
                 conflicts += 1
+            if (
+                not verbose
+                and remote_status == "CLEAN"
+                and local.startswith("clean")
+            ):
+                continue
             print(
                 f"  #{pull_request.number} {remote_status:<10} "
                 f"{pull_request.head_ref} -> {pull_request.base_ref}: "
@@ -441,7 +448,7 @@ def check_repository(
         remove_temporary_refs(sorted(fetched_refs))
 
 
-def check_owner(owner: str, login: str, fetch: bool) -> int:
+def check_owner(owner: str, login: str, fetch: bool, verbose: bool = False) -> int:
     local_branches_by_name = local_branches()
     repository = current_repository()
     repository_name = repository.split("/", 1)[1]
@@ -458,7 +465,9 @@ def check_owner(owner: str, login: str, fetch: bool) -> int:
         f"{target_repository}: matched {len(pull_requests)} local branch(es) "
         f"from {repository}"
     )
-    return check_repository(target_repository, pull_requests, login, fetch)
+    return check_repository(
+        target_repository, pull_requests, login, fetch, verbose
+    )
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -468,6 +477,12 @@ def parse_arguments() -> argparse.Namespace:
             "Check open GitHub pull requests authored by you for repository "
             "or owner targets."
         ),
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="also show pull requests that are clean on GitHub and locally",
     )
     parser.add_argument(
         "--no-fetch",
@@ -512,10 +527,18 @@ def main() -> int:
                         list_pull_requests_for_repository(target, login),
                         login,
                         not arguments.no_fetch,
+                        arguments.verbose,
                     )
                 )
             else:
-                statuses.append(check_owner(target, login, not arguments.no_fetch))
+                statuses.append(
+                    check_owner(
+                        target,
+                        login,
+                        not arguments.no_fetch,
+                        arguments.verbose,
+                    )
+                )
     except CommandError as error:
         print(f"git check-conflicts: {error}", file=sys.stderr)
         return 2
