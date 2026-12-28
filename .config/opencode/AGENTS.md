@@ -16,7 +16,7 @@
 - Keep each logical change in its own commit; don't mix unrelated edits.
 - Credit anyone who helped review or contributed ideas or code with a `Co-authored-by:` trailer.
 - Keep changes local. Push only when explicitly told to.
-- Don't amend unless explicitly told to. `git commit --fixup=<hash>` is allowed only for minor mechanical fixes to unpushed commits. Changes that reflect a new requirement or design decision get a standard commit whose message explains the decision.
+- Don't amend unless explicitly told to. `git commit --fixup=<hash>` is allowed only for minor mechanical fixes to unpushed commits. Changes that reflect a new requirement or design decision get a standard commit whose message explains the decision to act as a decision log.
 
 ## Worktrees
 
