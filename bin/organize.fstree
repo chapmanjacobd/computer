@@ -11,12 +11,12 @@ its direct children are classified instead and moved to
 ``<task>/<target>/<directory>/<child>``. Direct category/subcategory
 directories inside it are auto-moved to ``<task>/<target>/<directory>`` without
 the extra child name. If no task directory is in the root path, ``check`` is
-used; moves are always kept inside the invocation root. When the reversed
-directory is not already inside a task folder, a directory target may name a
-task folder such as ``archive``; its category-named children are blended into
-that task's categories, for example ``text`` goes to
-``<task>/text/<directory>``. Folders already inside a task folder keep that
-task. Answers are remembered in
+used; moves are always kept inside the invocation root. A directory target may
+name any task folder inside the invocation root, such as ``archive``, even
+when the entry is inside another task folder; its category-named children are
+blended into that task's categories, for example ``text`` goes to
+``<task>/text/<directory>``. When the invocation root itself is a task folder,
+only that task is available. Answers are remembered in
 
     $XDG_STATE_HOME/organize.fstree/choices.json
 
@@ -171,19 +171,11 @@ def resolve_task_root(directory: Path, invocation_root: Path) -> Path:
     return root / "check"
 
 
-def task_roots_for(directory: Path, invocation_root: Path) -> dict[str, Path]:
-    """Return task folders selectable when reverse-sorting directory."""
+def task_roots_for(invocation_root: Path) -> dict[str, Path]:
+    """Return task folders selectable inside invocation_root."""
     root = invocation_root.resolve()
-    directory = directory.resolve()
     if root.name in TASKS:
         return {root.name: root}
-    try:
-        relative_parts = directory.relative_to(root).parts
-    except ValueError:
-        return {}
-    for index, part in enumerate(relative_parts):
-        if part in TASKS:
-            return {part: root.joinpath(*relative_parts[: index + 1])}
     return {task: root / task for task in TASKS}
 
 
@@ -435,7 +427,9 @@ def prompt_for_entry(
     task_roots: dict[str, Path] | None = None,
 ) -> str:
     """Ask until entry is classified or skipped. Returns done, quit, or eof."""
-    set_completion_targets(tuple(task_roots) if task_roots else ())
+    if task_roots is None:
+        task_roots = task_roots_for(organizer.invocation_root)
+    set_completion_targets(tuple(task_roots))
     while True:
         print()
         print_entry_preview(entry, organizer.preview)
@@ -466,7 +460,7 @@ def prompt_for_entry(
                 (*group_parts, entry.name),
                 organizer,
                 remember=remember,
-                task_roots=task_roots_for(entry, organizer.invocation_root),
+                task_roots=task_roots_for(organizer.invocation_root),
             )
         if not answer:
             print(f"skipped {entry.name} (not remembered)")
@@ -494,7 +488,7 @@ def prompt_for_entry(
                     child_group_parts,
                     organizer,
                     remember,
-                    task_roots={task_name: task_root},
+                    task_roots=task_roots,
                     prefer_categories=True,
                 )
                 if status == "done":

@@ -982,3 +982,97 @@ def test_up_arrow_repeats_previous_answer(organize, tmp_path):
     assert (root / "audio" / "music" / "b-second").is_file()
     assert not (root / "a-first").exists()
     assert not (root / "b-second").exists()
+
+
+def test_task_folder_answer_can_switch_task_from_inside_another_task(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "d4"
+    root.mkdir()
+    archive = root / "check" / "broken" / "archive"
+    for category in ("projects", "self", "text"):
+        (archive / category).mkdir(parents=True)
+        (archive / category / "item.txt").write_text(category)
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\narchive\n",
+    )
+
+    assert rc == 0
+    for category in ("projects", "self", "text"):
+        moved = root / "archive" / category / "broken" / "item.txt"
+        assert moved.read_text() == category
+    assert not archive.exists()
+
+
+def test_task_folder_answer_works_without_rh(organize, tmp_path, monkeypatch):
+    root = tmp_path / "d4"
+    root.mkdir()
+    broken = root / "check" / "broken"
+    text = broken / "text"
+    text.mkdir(parents=True)
+    (text / "article.pdf").write_text("text")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "archive\n",
+    )
+
+    assert rc == 0
+    assert (root / "archive" / "text" / "broken" / "article.pdf").is_file()
+    assert not broken.exists()
+
+
+def test_task_folder_answer_works_for_root_level_directory(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "root"
+    root.mkdir()
+    box = root / "box"
+    text = box / "text"
+    text.mkdir(parents=True)
+    (text / "article.pdf").write_text("text")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "archive\n",
+    )
+
+    assert rc == 0
+    assert (root / "archive" / "text" / "box" / "article.pdf").is_file()
+    assert not box.exists()
+
+
+def test_task_folder_answer_switches_task_inside_rh_directory(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "d4"
+    root.mkdir()
+    broken = root / "check" / "broken"
+    release = broken / "release"
+    text = release / "text"
+    text.mkdir(parents=True)
+    (text / "article.pdf").write_text("text")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\narchive\n",
+    )
+
+    assert rc == 0
+    moved = root / "archive" / "text" / "broken" / "release" / "article.pdf"
+    assert moved.is_file()
+    assert not release.exists()
