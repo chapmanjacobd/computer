@@ -487,6 +487,20 @@ url-prefix("file://") {
     }
 }
 
+/* I Still Don't Care About Cookies hides AO3's terms prompt, but AO3's page
+ * script still sets the main wrapper to visibility: hidden and locks body
+ * scrolling after load, leaving only the body background. Keep the wrapper
+ * visible and the page scrollable whenever the terms prompt is present. */
+@-moz-document domain("archiveofourown.org") {
+    body:has(> div [role="main"]):has(input#tos_agree) {
+        overflow: auto !important;
+    }
+
+    body > div:has([role="main"]) {
+        visibility: visible !important;
+    }
+}
+
 /* Documents the web-page block above does not cover keep the old global root
  * paint. about:blank matches both blocks, but the web-page html rule is more
  * specific and wins. */
