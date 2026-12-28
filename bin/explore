@@ -1,0 +1,931 @@
+#!/usr/bin/env python3
+"""Browse directory files with a native viewer per file type.
+
+Keys common to all viewers:
+    Delete / Ctrl+Delete   trash current file and advance
+    Right                  keep current file and advance
+    Left                   previous file
+    q / Esc                quit
+
+mpv also accepts n (delete) and o (keep); less leaves n/o alone.
+zathura uses x (or Ctrl+x) for delete because it has no Delete binding.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib
+import mimetypes
+import os
+import queue
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+from concurrent.futures import Future
+from pathlib import Path
+
+ACTION_QUIT = 0
+ACTION_DELETE = 100
+ACTION_NEXT = 107
+ACTION_PREV = 112
+
+EXIT_ACTIONS = {
+    ACTION_DELETE: "delete",
+    ACTION_NEXT: "next",
+    ACTION_PREV: "prev",
+}
+
+OFFICE_EXTS = {
+    ".doc",
+    ".docm",
+    ".docx",
+    ".dot",
+    ".dotx",
+    ".key",
+    ".numbers",
+    ".odg",
+    ".odp",
+    ".ods",
+    ".odt",
+    ".ott",
+    ".pages",
+    ".pot",
+    ".potx",
+    ".pps",
+    ".ppsx",
+    ".ppt",
+    ".pptm",
+    ".pptx",
+    ".rtf",
+    ".xls",
+    ".xlsb",
+    ".xlsm",
+    ".xlsx",
+    ".xlt",
+    ".xltx",
+}
+
+DOCUMENT_EXTS = {
+    ".cbr",
+    ".cbt",
+    ".cbz",
+    ".cb7",
+    ".djvu",
+    ".epub",
+    ".fb2",
+    ".mobi",
+    ".oxps",
+    ".pdf",
+    ".xps",
+}
+
+IMAGE_EXTS = {
+    ".avif",
+    ".bmp",
+    ".gif",
+    ".heic",
+    ".ico",
+    ".jpeg",
+    ".jpg",
+    ".jxl",
+    ".png",
+    ".pnm",
+    ".ppm",
+    ".tga",
+    ".tif",
+    ".tiff",
+    ".webp",
+}
+
+VIDEO_EXTS = {
+    ".3g2",
+    ".3gp",
+    ".avi",
+    ".flv",
+    ".m2ts",
+    ".m4v",
+    ".mkv",
+    ".mov",
+    ".mp4",
+    ".mpeg",
+    ".mpg",
+    ".ogv",
+    ".webm",
+    ".wmv",
+}
+
+AUDIO_EXTS = {
+    ".aac",
+    ".aiff",
+    ".ape",
+    ".flac",
+    ".m4a",
+    ".mka",
+    ".mp3",
+    ".oga",
+    ".ogg",
+    ".opus",
+    ".wav",
+    ".wma",
+}
+
+TEXT_EXTS = {
+    ".bash",
+    ".bib",
+    ".c",
+    ".cfg",
+    ".cjs",
+    ".conf",
+    ".cpp",
+    ".css",
+    ".csv",
+    ".diff",
+    ".fish",
+    ".go",
+    ".h",
+    ".hpp",
+    ".htm",
+    ".html",
+    ".ini",
+    ".java",
+    ".js",
+    ".json",
+    ".jsonl",
+    ".jsx",
+    ".kt",
+    ".log",
+    ".lua",
+    ".mjs",
+    ".md",
+    ".markdown",
+    ".nfo",
+    ".org",
+    ".patch",
+    ".php",
+    ".pl",
+    ".py",
+    ".rb",
+    ".rst",
+    ".rs",
+    ".scss",
+    ".sh",
+    ".sql",
+    ".svg",
+    ".toml",
+    ".ts",
+    ".tsv",
+    ".tsx",
+    ".txt",
+    ".vim",
+    ".xml",
+    ".yaml",
+    ".yml",
+    ".zsh",
+}
+
+TEXT_MIMES = {
+    "application/javascript",
+    "application/json",
+    "application/sql",
+    "application/toml",
+    "application/x-shellscript",
+    "application/xml",
+    "application/yaml",
+    "inode/x-empty",
+}
+
+ROOT = Path(__file__).resolve().parent.parent
+MPV_EXPLORE_SCRIPT = ROOT / ".config" / "mpv" / "explore.lua"
+
+LESSKEY = r"""#command
+\kx quit d
+\k^x quit d
+\kr quit k
+\kl quit p
+\e[C quit k
+\eOC quit k
+\e[D quit p
+\eOD quit p
+"""
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    default_preload = os.environ.get("EXPLORE_PRELOAD", "3")
+    try:
+        preload = max(0, int(default_preload))
+    except ValueError:
+        preload = 3
+    parser = argparse.ArgumentParser(
+        prog="explore",
+        description="Browse directory files with a viewer per file type.",
+    )
+    parser.add_argument("paths", nargs="*", help="files or directories (default: .)")
+    parser.add_argument(
+        "-n",
+        "--preload",
+        type=int,
+        default=preload,
+        metavar="N",
+        help=f"pre-convert up to N upcoming office documents (default: {preload})",
+    )
+    return parser.parse_args(argv)
+
+
+def build_playlist(inputs: list[str]) -> list[Path]:
+    if not inputs:
+        inputs = ["."]
+    files: list[Path] = []
+    for raw in inputs:
+        try:
+            target = Path(raw).expanduser().resolve(strict=True)
+        except OSError as exc:
+            print(f"explore: no such path: {raw}", file=sys.stderr)
+            raise FileNotFoundError(raw) from exc
+        if target.is_dir():
+            for entry in sorted(target.iterdir(), key=lambda item: item.name):
+                if entry.is_file():
+                    files.append(entry)
+        else:
+            files.append(target)
+    return files
+
+
+def mime_type(path: Path) -> str:
+    file_cmd = shutil.which("file")
+    if file_cmd is not None:
+        try:
+            result = subprocess.run(
+                [file_cmd, "-L", "--mime-type", "-b", "--", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if result.returncode == 0:
+                value = result.stdout.strip().split(";", 1)[0]
+                if value:
+                    return value
+        except (OSError, subprocess.SubprocessError):
+            pass
+    guessed, _ = mimetypes.guess_type(path.name)
+    return guessed or "application/octet-stream"
+
+
+def classify(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in OFFICE_EXTS:
+        return "office"
+    if ext in DOCUMENT_EXTS:
+        return "document"
+    if ext in IMAGE_EXTS:
+        return "image"
+    if ext in VIDEO_EXTS:
+        return "video"
+    if ext in AUDIO_EXTS:
+        return "audio"
+    if ext in TEXT_EXTS:
+        return "text"
+
+    mime = mime_type(path)
+    if mime in {
+        "application/pdf",
+        "application/epub+zip",
+        "application/x-mobipocket-ebook",
+    }:
+        return "document"
+    if (
+        mime
+        in {
+            "application/msword",
+            "application/rtf",
+            "application/vnd.apple.pages",
+            "application/vnd.apple.numbers",
+            "application/vnd.apple.keynote",
+            "application/vnd.ms-excel",
+            "application/vnd.ms-powerpoint",
+        }
+        or "opendocument" in mime
+        or "officedocument" in mime
+    ):
+        return "office"
+    if mime == "application/x-cbz" or mime.startswith("image/vnd.djvu"):
+        return "document"
+    if mime == "image/svg+xml":
+        return "text"
+    if mime.startswith("image/"):
+        return "image"
+    if mime.startswith("video/"):
+        return "video"
+    if mime.startswith("audio/"):
+        return "audio"
+    if mime.startswith("text/") or mime in TEXT_MIMES:
+        return "text"
+    return "binary"
+
+
+def action_from_returncode(rc: int, viewer: str) -> str:
+    if rc == 0:
+        return "quit"
+    if rc in EXIT_ACTIONS:
+        return EXIT_ACTIONS[rc]
+    if rc < 0:
+        return "quit"
+    print(f"explore: {viewer} exited with status {rc}", file=sys.stderr)
+    return "quit"
+
+
+def zathura_has_pdf_plugin() -> bool:
+    if shutil.which("zathura") is None:
+        return False
+    dirs: list[str] = []
+    env_dirs = os.environ.get("ZATHURA_PLUGINS_PATH")
+    if env_dirs:
+        dirs.extend(part for part in env_dirs.split(os.pathsep) if part)
+    dirs.extend(
+        [
+            "/usr/lib64/zathura",
+            "/usr/lib/zathura",
+            "/usr/local/lib64/zathura",
+            "/usr/local/lib/zathura",
+            str(Path.home() / ".local/lib/zathura"),
+            str(Path.home() / ".local/lib64/zathura"),
+        ]
+    )
+    for directory in dirs:
+        plugin_dir = Path(directory).expanduser()
+        if not plugin_dir.is_dir():
+            continue
+        for plugin in plugin_dir.iterdir():
+            if (
+                plugin.is_file()
+                and "pdf" in plugin.name
+                and plugin.name.endswith(".so")
+            ):
+                return True
+    return False
+
+
+class ZathuraAdapter:
+    def __init__(self, session_dir: Path) -> None:
+        self.marker = session_dir / "zathura-action"
+        self.hook = session_dir / "zathura-hook.sh"
+        self.hook.write_text(
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$1" > "$2.tmp" && mv "$2.tmp" "$2"\n'
+            "if command -v gdbus >/dev/null 2>&1; then\n"
+            '  gdbus call --session --dest "$3" --object-path /org/pwmt/zathura '
+            "--method org.pwmt.zathura.ExecuteCommand quit >/dev/null 2>&1\n"
+            "elif command -v dbus-send >/dev/null 2>&1; then\n"
+            '  dbus-send --session --type=method_call --dest="$3" '
+            "/org/pwmt/zathura org.pwmt.zathura.ExecuteCommand "
+            "string:quit >/dev/null 2>&1\n"
+            "fi\n",
+            encoding="utf-8",
+        )
+        self.hook.chmod(0o755)
+        self.config_dir = session_dir / "zathura-config"
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        lines: list[str] = []
+        user_config = Path.home() / ".config" / "zathura" / "zathurarc"
+        if user_config.is_file():
+            lines.append(f"include {user_config}")
+        for binding, action in (
+            ("x", "delete"),
+            ("<C-x>", "delete"),
+            ("<Right>", "next"),
+            ("<Left>", "prev"),
+        ):
+            lines.append(
+                f'map {binding} exec "{self.hook} {action} {self.marker} $DBUS"'
+            )
+        (self.config_dir / "zathurarc").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8"
+        )
+
+    def view(self, path: Path) -> str:
+        try:
+            self.marker.unlink()
+        except FileNotFoundError:
+            pass
+        result = subprocess.run(
+            ["zathura", "-c", str(self.config_dir), str(path)],
+            check=False,
+        )
+        if self.marker.exists():
+            try:
+                action = self.marker.read_text(encoding="utf-8").strip()
+            except OSError:
+                action = ""
+            if action in {"delete", "next", "prev"}:
+                return action
+        if result.returncode not in (0, -signal.SIGTERM):
+            print(
+                f"explore: zathura exited with status {result.returncode}",
+                file=sys.stderr,
+            )
+        return "quit"
+
+
+class DocumentViewer:
+    def __init__(self, session_dir: Path) -> None:
+        self.zathura = ZathuraAdapter(session_dir) if zathura_has_pdf_plugin() else None
+
+    def view(self, path: Path) -> str:
+        if self.zathura is not None:
+            return self.zathura.view(path)
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--mupdf-view", str(path)],
+            check=False,
+        )
+        return action_from_returncode(result.returncode, "MuPDF")
+
+
+class OfficeConverter:
+    def __init__(self, cache_dir: Path | None = None) -> None:
+        cache_home = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
+        self.cache_dir = (
+            (cache_dir or cache_home / "explore" / "office").expanduser().resolve()
+        )
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.profile_dir = self.cache_dir / "lo-profile"
+        self.profile_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._futures: dict[str, Future[Path]] = {}
+        self._queue: queue.Queue[tuple[str, Path, Path, Future[Path]] | None] = (
+            queue.Queue()
+        )
+        self._process: subprocess.Popen[bytes] | None = None
+        self._worker = threading.Thread(
+            target=self._run,
+            name="explore-office-converter",
+            daemon=True,
+        )
+        self._worker.start()
+
+    def _targets(self, path: Path) -> tuple[str, Path]:
+        stat = path.stat()
+        seed = f"{path}\0{stat.st_size}\0{stat.st_mtime_ns}".encode()
+        key = hashlib.sha256(seed).hexdigest()[:24]
+        target = self.cache_dir / key / f"{path.stem}.pdf"
+        return key, target
+
+    def is_ready(self, path: Path) -> bool:
+        try:
+            _, target = self._targets(path)
+        except OSError:
+            return False
+        return target.is_file()
+
+    def _ensure_async(self, path: Path) -> Future[Path] | None:
+        try:
+            key, target = self._targets(path)
+        except OSError:
+            return None
+        if target.is_file():
+            return None
+        with self._lock:
+            future = self._futures.get(key)
+            if future is not None:
+                if not future.done():
+                    return future
+                if not future.cancelled() and future.exception() is None:
+                    return None
+                self._futures.pop(key, None)
+            if not self._worker.is_alive():
+                return None
+            future = Future()
+            self._futures[key] = future
+            self._queue.put((key, path, target, future))
+        return future
+
+    def prefetch(self, paths: list[Path]) -> None:
+        for path in paths:
+            try:
+                self._ensure_async(path)
+            except OSError:
+                continue
+
+    def get(self, path: Path) -> Path:
+        _, target = self._targets(path)
+        if target.is_file():
+            return target
+        future = self._ensure_async(path)
+        if future is None:
+            if target.is_file():
+                return target
+            raise RuntimeError("conversion worker is not running")
+        try:
+            result = future.result()
+        except Exception:
+            key, _ = self._targets(path)
+            with self._lock:
+                self._futures.pop(key, None)
+            raise
+        return result
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            key, path, target, future = item
+            if future.cancelled():
+                continue
+            try:
+                result = self._convert(path, target)
+            except (
+                OSError,
+                RuntimeError,
+                subprocess.SubprocessError,
+                ValueError,
+            ) as exc:
+                future.set_exception(exc)
+            else:
+                future.set_result(result)
+            finally:
+                with self._lock:
+                    if self._futures.get(key) is future and future.done():
+                        self._futures.pop(key, None)
+
+    def _convert(self, path: Path, target: Path) -> Path:
+        soffice = shutil.which("soffice") or shutil.which("libreoffice")
+        if soffice is None:
+            raise RuntimeError("LibreOffice (soffice) not found")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            dir=self.cache_dir, prefix="convert-"
+        ) as tmpdir:
+            cmd = [
+                soffice,
+                "--headless",
+                "--norestore",
+                "--invisible",
+                f"-env:UserInstallation={self.profile_dir.as_uri()}",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                tmpdir,
+                str(path),
+            ]
+            process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            with self._lock:
+                self._process = process
+            try:
+                _, stderr = process.communicate(timeout=120)
+            finally:
+                with self._lock:
+                    self._process = None
+            if process.returncode != 0:
+                detail = stderr.decode(errors="replace").strip()
+                raise RuntimeError(
+                    f"LibreOffice exited with status {process.returncode}: {detail}"
+                )
+            outputs = list(Path(tmpdir).glob("*.pdf"))
+            if not outputs:
+                raise RuntimeError("LibreOffice produced no PDF")
+            os.replace(outputs[0], target)
+        return target
+
+    def close(self) -> None:
+        with self._lock:
+            process = self._process
+            futures = list(self._futures.values())
+        if process is not None and process.poll() is None:
+            process.terminate()
+        for future in futures:
+            future.cancel()
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            if item is not None:
+                item[3].cancel()
+        self._queue.put(None)
+
+
+def view_mpv(path: Path, kind: str) -> str:
+    if MPV_EXPLORE_SCRIPT.is_file():
+        script_arg = f"--script={MPV_EXPLORE_SCRIPT}"
+    else:
+        print(
+            f"explore: missing mpv keymap script: {MPV_EXPLORE_SCRIPT}",
+            file=sys.stderr,
+        )
+        return "quit"
+    cmd = ["mpv", script_arg]
+    if kind == "image":
+        cmd.append("--profile=image")
+    elif kind == "audio":
+        cmd.append("--profile=audio")
+    cmd.append(str(path))
+    result = subprocess.run(cmd, check=False)
+    return action_from_returncode(result.returncode, "mpv")
+
+
+def view_text(path: Path, kind: str) -> str:
+    less = shutil.which("less")
+    if less is None:
+        print("explore: less not found", file=sys.stderr)
+        return "quit"
+    bat = shutil.which("bat")
+    use_bat = (
+        bat is not None and kind != "binary" and path.stat().st_size <= 5 * 1024 * 1024
+    )
+    if use_bat:
+        bat_proc = subprocess.Popen(
+            [
+                bat,
+                "--paging=never",
+                "--style=header,numbers",
+                "--color=always",
+                "--",
+                str(path),
+            ],
+            stdout=subprocess.PIPE,
+        )
+        assert bat_proc.stdout is not None
+        less_proc = subprocess.Popen(
+            [less, "-R", f"--lesskey-content={LESSKEY}"],
+            stdin=bat_proc.stdout,
+        )
+        bat_proc.stdout.close()
+        rc = less_proc.wait()
+        bat_proc.terminate()
+        try:
+            bat_proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            bat_proc.kill()
+            bat_proc.wait()
+        return action_from_returncode(rc, "less")
+
+    cmd = [less, "-R", f"--lesskey-content={LESSKEY}"]
+    if kind == "binary":
+        cmd.append("-f")
+    cmd.append(str(path))
+    result = subprocess.run(cmd, check=False)
+    return action_from_returncode(result.returncode, "less")
+
+
+def mupdf_view(path: Path) -> int:
+    try:
+        pymupdf = importlib.import_module("pymupdf")
+        from PyQt6.QtCore import Qt, QTimer
+        from PyQt6.QtGui import QImage, QKeyEvent, QPixmap, QResizeEvent
+        from PyQt6.QtWidgets import (
+            QApplication,
+            QLabel,
+            QMainWindow,
+            QScrollArea,
+        )
+    except ImportError as exc:
+        print(f"explore: MuPDF viewer unavailable: {exc}", file=sys.stderr)
+        return 1
+    try:
+        document = pymupdf.open(str(path))
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"explore: cannot open {path}: {exc}", file=sys.stderr)
+        return 1
+    if getattr(document, "needs_pass", False):
+        print(f"explore: {path} is password-protected", file=sys.stderr)
+        return 1
+    if getattr(document, "is_reflowable", False):
+        try:
+            document.layout(width=900, height=1200)
+        except (RuntimeError, ValueError) as exc:
+            print(f"explore: layout warning for {path}: {exc}", file=sys.stderr)
+    if document.page_count == 0:
+        print(f"explore: {path} has no pages", file=sys.stderr)
+        return 1
+
+    class Viewer(QMainWindow):
+        def __init__(self) -> None:
+            super().__init__()
+            self.exit_code = 0
+            self.page_number = 0
+            self.zoom = 1.0
+            self.label = QLabel()
+            self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.scroll_area = QScrollArea()
+            self.scroll_area.setWidget(self.label)
+            self.scroll_area.setWidgetResizable(False)
+            self.scroll_area.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.setCentralWidget(self.scroll_area)
+            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self._resize_timer = QTimer(self)
+            self._resize_timer.setSingleShot(True)
+            self._resize_timer.timeout.connect(self.render_page)
+            self.resize(1100, 900)
+            self.show()
+            self.setFocus()
+            QTimer.singleShot(0, self.render_page)
+
+        def render_page(self) -> None:
+            page = document[self.page_number]
+            viewport = self.scroll_area.viewport()
+            viewport_width = viewport.width() if viewport is not None else 900
+            target_width = max(300, viewport_width - 24 if viewport_width > 1 else 900)
+            scale = max(0.1, target_width / max(1.0, page.rect.width)) * self.zoom
+            pixmap = page.get_pixmap(
+                matrix=pymupdf.Matrix(scale, scale),
+                alpha=False,
+            )
+            image = QImage(
+                pixmap.samples,
+                pixmap.width,
+                pixmap.height,
+                pixmap.stride,
+                QImage.Format.Format_RGB888,
+            ).copy()
+            self.label.setPixmap(QPixmap.fromImage(image))
+            self.label.adjustSize()
+            self.setWindowTitle(
+                f"{path.name} — {self.page_number + 1}/{document.page_count}"
+            )
+
+        def resizeEvent(self, a0: QResizeEvent | None) -> None:
+            super().resizeEvent(a0)
+            self._resize_timer.start(120)
+
+        def keyPressEvent(self, a0: QKeyEvent | None) -> None:
+            if a0 is None:
+                return
+            key = a0.key()
+            ctrl = bool(a0.modifiers() & Qt.KeyboardModifier.ControlModifier)
+            if key == Qt.Key.Key_Delete or (ctrl and key == Qt.Key.Key_X):
+                self.exit_code = ACTION_DELETE
+                self.close()
+            elif key == Qt.Key.Key_Right:
+                self.exit_code = ACTION_NEXT
+                self.close()
+            elif key == Qt.Key.Key_Left:
+                self.exit_code = ACTION_PREV
+                self.close()
+            elif key in (Qt.Key.Key_Q, Qt.Key.Key_Escape):
+                self.exit_code = ACTION_QUIT
+                self.close()
+            elif key in (Qt.Key.Key_Space, Qt.Key.Key_PageDown, Qt.Key.Key_J):
+                if self.page_number + 1 < document.page_count:
+                    self.page_number += 1
+                    self.render_page()
+            elif key in (
+                Qt.Key.Key_Backspace,
+                Qt.Key.Key_PageUp,
+                Qt.Key.Key_K,
+            ):
+                if self.page_number > 0:
+                    self.page_number -= 1
+                    self.render_page()
+            elif key == Qt.Key.Key_Home:
+                self.page_number = 0
+                self.render_page()
+            elif key == Qt.Key.Key_End:
+                self.page_number = document.page_count - 1
+                self.render_page()
+            elif key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+                self.zoom += 0.1
+                self.render_page()
+            elif key == Qt.Key.Key_Minus:
+                self.zoom = max(0.2, self.zoom - 0.1)
+                self.render_page()
+            elif key == Qt.Key.Key_0:
+                self.zoom = 1.0
+                self.render_page()
+            elif key == Qt.Key.Key_Up:
+                bar = self.scroll_area.verticalScrollBar()
+                if bar is not None:
+                    bar.setValue(bar.value() - 80)
+            elif key == Qt.Key.Key_Down:
+                bar = self.scroll_area.verticalScrollBar()
+                if bar is not None:
+                    bar.setValue(bar.value() + 80)
+            else:
+                super().keyPressEvent(a0)
+
+    app = QApplication(["explore-viewer"])
+    viewer = Viewer()
+    app.exec()
+    exit_code = viewer.exit_code
+    document.close()
+    return exit_code
+
+
+def trash_path(path: Path) -> bool:
+    candidates: list[list[str]] = []
+    for name in ("trash", "trash-put"):
+        executable = shutil.which(name)
+        if executable is not None:
+            candidates.append([executable, str(path)])
+    gio = shutil.which("gio")
+    if gio is not None:
+        candidates.append([gio, "trash", str(path)])
+    for cmd in candidates:
+        try:
+            result = subprocess.run(cmd, capture_output=True, check=False)
+        except OSError:
+            continue
+        if result.returncode == 0 and not os.path.lexists(path):
+            return True
+    return False
+
+
+def run_session(playlist: list[Path], preload: int) -> int:
+    with tempfile.TemporaryDirectory(prefix="explore-") as tmp:
+        session_dir = Path(tmp)
+        documents = DocumentViewer(session_dir)
+        converter = OfficeConverter()
+        kinds: dict[Path, str] = {}
+
+        def kind_of(path: Path) -> str:
+            if path not in kinds:
+                kinds[path] = classify(path)
+            return kinds[path]
+
+        index = 0
+        try:
+            while 0 <= index < len(playlist):
+                current = playlist[index]
+                upcoming = playlist[index + 1 : index + 1 + preload]
+                converter.prefetch(
+                    [path for path in upcoming if kind_of(path) == "office"]
+                )
+
+                kind = kind_of(current)
+                viewer_path = current
+                if kind == "office":
+                    if not converter.is_ready(current):
+                        print(
+                            f"explore: converting {current.name}…",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                    try:
+                        viewer_path = converter.get(current)
+                    except (
+                        OSError,
+                        RuntimeError,
+                        subprocess.SubprocessError,
+                        ValueError,
+                    ) as exc:
+                        print(
+                            f"explore: failed to convert {current}: {exc}",
+                            file=sys.stderr,
+                        )
+                        index += 1
+                        continue
+
+                if kind in {"image", "video", "audio"}:
+                    action = view_mpv(current, kind)
+                elif kind in {"text", "binary"}:
+                    action = view_text(current, kind)
+                elif kind in {"document", "office"}:
+                    action = documents.view(viewer_path)
+                else:
+                    action = view_text(current, "binary")
+
+                if action == "quit":
+                    return 0
+                if action == "delete":
+                    if trash_path(current):
+                        playlist.pop(index)
+                    else:
+                        print(
+                            f"explore: failed to trash {current}",
+                            file=sys.stderr,
+                        )
+                        index += 1
+                elif action == "next":
+                    index += 1
+                elif action == "prev":
+                    index = max(0, index - 1)
+            return 0
+        finally:
+            converter.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    args_list = sys.argv[1:] if argv is None else argv
+    if len(args_list) >= 2 and args_list[0] == "--mupdf-view":
+        return mupdf_view(Path(args_list[1]))
+
+    args = parse_args(args_list)
+    try:
+        playlist = build_playlist(args.paths)
+    except FileNotFoundError:
+        return 1
+    if not playlist:
+        print("explore: no files to view", file=sys.stderr)
+        return 1
+    return run_session(playlist, max(0, args.preload))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
