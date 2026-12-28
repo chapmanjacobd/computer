@@ -90,7 +90,6 @@ title="mpi - ${?media-title:${media-title}}${!media-title:No file}"
 image-display-duration=inf
 loop-file=yes
 audio=no
-speed=0.5
 
 [explore]
 profile-desc=Browse a directory playlist; n trashes, o keeps, arrows navigate
