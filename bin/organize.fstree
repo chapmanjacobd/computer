@@ -16,7 +16,9 @@ name any task folder inside the invocation root, such as ``archive``, even
 when the entry is inside another task folder; its category-named children are
 blended into that task's categories, for example ``text`` goes to
 ``<task>/text/<directory>``. When the invocation root itself is a task folder,
-only that task is available. Answers are remembered in
+only that task is available. Direct children named ``seeding`` or
+``downloading`` at the invocation root and empty directories are skipped.
+Answers are remembered in
 
     $XDG_STATE_HOME/organize.fstree/choices.json
 
@@ -42,6 +44,7 @@ VERSION = "1.2"
 DEFAULT_PREVIEW = 20
 
 TASKS = ("dump", "check", "library", "archive")
+ROOT_IGNORED_DIRS = frozenset({"seeding", "downloading"})
 CATEGORIES = {
     "self": [
         "metadata",
@@ -73,6 +76,15 @@ class InvalidTarget(ValueError):
 
 def is_real_directory(path: Path) -> bool:
     return path.is_dir() and not path.is_symlink()
+
+
+def is_empty_directory(path: Path) -> bool:
+    if not is_real_directory(path):
+        return False
+    try:
+        return next(path.iterdir(), None) is None
+    except OSError:
+        return False
 
 
 def parse_target(raw: str) -> str | None:
@@ -541,6 +553,7 @@ def process_directory(
     remember: bool,
     task_roots: dict[str, Path] | None = None,
     prefer_categories: bool = False,
+    ignored_names: frozenset[str] = frozenset(),
 ) -> str:
     structural = (
         structural_names(directory)
@@ -556,8 +569,11 @@ def process_directory(
         return "error"
 
     for entry in entries:
-        if is_real_directory(entry) and entry.name in structural:
-            continue
+        if is_real_directory(entry):
+            if entry.name in structural or entry.name in ignored_names:
+                continue
+            if is_empty_directory(entry):
+                continue
 
         if remember and entry.name in organizer.choices:
             remembered = organizer.choices[entry.name]
@@ -629,7 +645,14 @@ def process_root(
     root = root.resolve()
     organizer = Organizer(root, choices, state_path, preview, dry_run)
     root_destination = resolve_task_root(root, root)
-    status = process_directory(root, root_destination, (), organizer, True)
+    status = process_directory(
+        root,
+        root_destination,
+        (),
+        organizer,
+        True,
+        ignored_names=ROOT_IGNORED_DIRS,
+    )
     if status != "done":
         return status
 

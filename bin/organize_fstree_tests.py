@@ -156,7 +156,9 @@ def test_ignored_folder_name_is_reused_in_another_root(organize, tmp_path, monke
     state = tmp_path / "state"
     first_root = tmp_path / "first"
     first_root.mkdir()
-    (first_root / "ignored-folder").mkdir()
+    ignored = first_root / "ignored-folder"
+    ignored.mkdir()
+    (ignored / "keep.txt").write_text("data")
 
     assert (
         run(
@@ -173,6 +175,7 @@ def test_ignored_folder_name_is_reused_in_another_root(organize, tmp_path, monke
     second_root.mkdir()
     reused = second_root / "ignored-folder"
     reused.mkdir()
+    (reused / "keep.txt").write_text("data")
 
     assert (
         run(organize, monkeypatch, [str(second_root), "--state-dir", str(state)], "")
@@ -189,6 +192,7 @@ def test_remembered_target_moves_matching_entry_in_another_root(
     first_root = tmp_path / "first"
     first_root.mkdir()
     (first_root / "shared-folder").mkdir()
+    (first_root / "shared-folder" / "file.txt").write_text("data")
 
     assert (
         run(
@@ -204,6 +208,7 @@ def test_remembered_target_moves_matching_entry_in_another_root(
     second_root = tmp_path / "second"
     second_root.mkdir()
     (second_root / "shared-folder").mkdir()
+    (second_root / "shared-folder" / "file.txt").write_text("data")
 
     assert (
         run(organize, monkeypatch, [str(second_root), "--state-dir", str(state)], "")
@@ -291,6 +296,7 @@ def test_entry_named_like_task_is_classified_inside_task_root(
     root = tmp_path / "dump"
     root.mkdir()
     (root / "archive").mkdir()
+    (root / "archive" / "file.txt").write_text("data")
     state = tmp_path / "state"
 
     rc = run(
@@ -409,6 +415,7 @@ def test_rh_inside_task_folder_keeps_existing_task(organize, tmp_path, monkeypat
     broken.mkdir()
     child = broken / "release"
     child.mkdir()
+    (child / "file.txt").write_text("data")
     state = tmp_path / "state"
 
     rc = run(
@@ -431,6 +438,7 @@ def test_rh_uses_task_already_present_in_root_path(organize, tmp_path, monkeypat
     broken.mkdir()
     child = broken / "release"
     child.mkdir()
+    (child / "file.txt").write_text("data")
     state = tmp_path / "state"
 
     rc = run(
@@ -453,6 +461,7 @@ def test_rh_uses_remembered_choice_for_child_name(organize, tmp_path, monkeypatc
     broken = root / "broken"
     broken.mkdir()
     (broken / "release").mkdir()
+    (broken / "release" / "file.txt").write_text("data")
     state = tmp_path / "state"
     choices_path(state).parent.mkdir(parents=True)
     choices_path(state).write_text(json.dumps({"release": "video"}))
@@ -479,6 +488,7 @@ def test_rh_never_moves_outside_root_when_ancestor_looks_like_task(
     broken.mkdir()
     child = broken / "item"
     child.mkdir()
+    (child / "file.txt").write_text("data")
     state = tmp_path / "state"
 
     rc = run(
@@ -527,6 +537,7 @@ def test_rh_auto_moves_unambiguous_category_directories_under_full_category_grou
     (broken / "music" / "track.mp3").write_text("audio")
     child = broken / "item"
     child.mkdir()
+    (child / "file.txt").write_text("data")
     state = tmp_path / "state"
 
     rc = run(
@@ -606,7 +617,7 @@ def test_rh_reuses_omitted_name_for_remembered_choice(
             organize,
             monkeypatch,
             [str(root), "--state-dir", str(state)],
-            "\nrh\n",
+            "rh\n",
         )
         == 0
     )
@@ -695,6 +706,7 @@ def test_checks_root_and_first_level_task_directories(organize, tmp_path, monkey
     dump.mkdir()
     dump_loose = dump / "dump-loose"
     dump_loose.mkdir()
+    (dump_loose / "file.txt").write_text("data")
     state = tmp_path / "state"
 
     rc = run(
@@ -1076,3 +1088,78 @@ def test_task_folder_answer_switches_task_inside_rh_directory(
     moved = root / "archive" / "text" / "broken" / "release" / "article.pdf"
     assert moved.is_file()
     assert not release.exists()
+
+
+def test_root_level_seeding_and_downloading_folders_are_ignored(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "d4"
+    root.mkdir()
+    seeding = root / "seeding"
+    seeding.mkdir()
+    (seeding / "active.txt").write_text("seeding")
+    downloading = root / "downloading"
+    downloading.mkdir()
+    (downloading / "active.txt").write_text("downloading")
+    loose = root / "loose"
+    loose.write_text("data")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "video\n",
+    )
+
+    assert rc == 0
+    assert (seeding / "active.txt").read_text() == "seeding"
+    assert (downloading / "active.txt").read_text() == "downloading"
+    assert (root / "check" / "video" / "loose").read_text() == "data"
+    assert json.loads(choices_path(state).read_text()) == {"loose": "video"}
+
+
+def test_empty_folders_are_skipped(organize, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    empty = root / "empty"
+    empty.mkdir()
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "video\n",
+    )
+
+    assert rc == 0
+    assert empty.is_dir()
+    assert not (root / "check").exists()
+    assert not choices_path(state).exists()
+
+
+def test_empty_folders_inside_reversed_directory_are_skipped(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "root"
+    root.mkdir()
+    broken = root / "broken"
+    empty = broken / "empty"
+    empty.mkdir(parents=True)
+    item = broken / "item"
+    item.mkdir()
+    (item / "file.txt").write_text("data")
+    state = tmp_path / "state"
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "rh\nvideo\n",
+    )
+
+    assert rc == 0
+    assert empty.is_dir()
+    assert (root / "check" / "video" / "broken" / "item" / "file.txt").is_file()
+    assert json.loads(choices_path(state).read_text()) == {"item": "video"}
