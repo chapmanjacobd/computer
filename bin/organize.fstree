@@ -580,7 +580,7 @@ def process_directory(
             if remembered is None:
                 continue
             omit_name = bool(
-                group_parts
+                (group_parts or prefer_categories)
                 and is_real_directory(entry)
                 and remembered.rsplit("/", 1)[-1] == entry.name
             )

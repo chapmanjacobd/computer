@@ -1021,6 +1021,40 @@ def test_task_folder_answer_can_switch_task_from_inside_another_task(
     assert not archive.exists()
 
 
+def test_task_folder_reuses_remembered_category_without_duplicating_name(
+    organize, tmp_path, monkeypatch
+):
+    root = tmp_path / "d4"
+    root.mkdir()
+    archive = root / "check" / "archive"
+    for category in ("audio", "text", "video"):
+        (archive / category).mkdir(parents=True)
+        (archive / category / "incoming.txt").write_text(category)
+    existing_audio = root / "archive" / "audio"
+    existing_audio.mkdir(parents=True)
+    (existing_audio / "existing.txt").write_text("existing")
+    state = tmp_path / "state"
+    choices_path(state).parent.mkdir(parents=True)
+    choices_path(state).write_text(
+        json.dumps({"audio": "audio", "text": "text", "video": "video"})
+    )
+
+    rc = run(
+        organize,
+        monkeypatch,
+        [str(root), "--state-dir", str(state)],
+        "archive\n",
+    )
+
+    assert rc == 0
+    for category in ("audio", "text", "video"):
+        destination = root / "archive" / category
+        assert (destination / "incoming.txt").read_text() == category
+        assert not (destination / category).exists()
+    assert (existing_audio / "existing.txt").read_text() == "existing"
+    assert not archive.exists()
+
+
 def test_task_folder_answer_works_without_rh(organize, tmp_path, monkeypatch):
     root = tmp_path / "d4"
     root.mkdir()
