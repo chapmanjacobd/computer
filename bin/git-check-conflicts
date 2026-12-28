@@ -431,7 +431,7 @@ def check_repository(
                 conflicts += 1
             if (
                 not verbose
-                and remote_status == "CLEAN"
+                and remote_status in {"CLEAN", "MERGEABLE"}
                 and local.startswith("clean")
             ):
                 continue
@@ -482,7 +482,7 @@ def parse_arguments() -> argparse.Namespace:
         "-v",
         "--verbose",
         action="store_true",
-        help="also show pull requests that are clean on GitHub and locally",
+        help="also show pull requests that are clean or mergeable on GitHub and locally",
     )
     parser.add_argument(
         "--no-fetch",
