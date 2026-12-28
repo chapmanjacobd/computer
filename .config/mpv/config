@@ -92,6 +92,10 @@ loop-file=yes
 audio=no
 speed=0.5
 
+[explore]
+profile-desc=Browse a directory playlist; n trashes, o keeps, arrows navigate
+profile=image
+
 [extension.gif]
 interpolation=no
 
