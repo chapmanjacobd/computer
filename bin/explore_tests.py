@@ -89,3 +89,140 @@ def test_zathura_bindings_avoid_n_and_o(explore, tmp_path: Path) -> None:
     assert "delete" in bindings["x"] and "$DBUS" in bindings["x"]
     assert "next" in bindings["<Right>"]
     assert "prev" in bindings["<Left>"]
+
+
+def _viewer(explore, monkeypatch, actions: list[str]) -> list[str]:
+    pending = list(actions)
+    shown: list[str] = []
+
+    def fake_view(path: Path, kind: str) -> str:
+        shown.append(path.name)
+        return pending.pop(0) if pending else "quit"
+
+    monkeypatch.setattr(explore, "view_text", fake_view)
+    return shown
+
+
+@pytest.fixture
+def state_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    state = tmp_path / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    return state
+
+
+def _directory(tmp_path: Path, *names: str) -> Path:
+    directory = tmp_path / "files"
+    directory.mkdir()
+    for name in names:
+        (directory / name).write_text(name)
+    return directory
+
+
+def test_quit_keeps_file_pending_and_next_run_resumes_it(
+    explore, monkeypatch, tmp_path: Path, state_home: Path
+) -> None:
+    directory = _directory(tmp_path, "a.txt", "b.txt")
+
+    shown = _viewer(explore, monkeypatch, ["next", "quit"])
+    assert explore.main([str(directory)]) == 0
+    assert shown == ["a.txt", "b.txt"]
+
+    shown = _viewer(explore, monkeypatch, ["next"])
+    assert explore.main([str(directory)]) == 0
+    assert shown == ["b.txt"]
+
+    shown = _viewer(explore, monkeypatch, [])
+    assert explore.main([str(directory)]) == 1
+    assert shown == []
+
+
+def test_new_file_before_saved_cursor_is_viewed_after_wrap(
+    explore, monkeypatch, tmp_path: Path, state_home: Path
+) -> None:
+    directory = _directory(tmp_path, "b.txt", "c.txt")
+
+    _viewer(explore, monkeypatch, ["next", "quit"])
+    assert explore.main([str(directory)]) == 0
+    (directory / "a.txt").write_text("a")
+
+    shown = _viewer(explore, monkeypatch, ["next", "next"])
+    assert explore.main([str(directory)]) == 0
+    assert shown == ["c.txt", "a.txt"]
+
+
+def test_state_is_under_xdg_state_home_with_relative_names(
+    explore, monkeypatch, tmp_path: Path, state_home: Path
+) -> None:
+    directory = _directory(tmp_path, "a.txt", "b.txt")
+
+    _viewer(explore, monkeypatch, ["next"])
+    assert explore.main([str(directory)]) == 0
+
+    paths = explore.Paths.for_root(directory)
+    assert paths.dir.is_relative_to(state_home / "explore")
+    assert paths.root_file.read_text().strip() == str(directory.resolve())
+    assert paths.seen.read_text().splitlines() == ["a.txt"]
+
+
+def test_reset_forgets_progress(
+    explore, monkeypatch, tmp_path: Path, state_home: Path
+) -> None:
+    directory = _directory(tmp_path, "a.txt", "b.txt")
+
+    _viewer(explore, monkeypatch, ["next", "next"])
+    assert explore.main([str(directory)]) == 0
+    assert explore.main([str(directory), "--reset"]) == 0
+
+    shown = _viewer(explore, monkeypatch, ["quit"])
+    assert explore.main([str(directory)]) == 0
+    assert shown == ["a.txt"]
+
+
+def test_delete_marks_removed_file_as_done(
+    explore, monkeypatch, tmp_path: Path, state_home: Path
+) -> None:
+    directory = _directory(tmp_path, "a.txt", "b.txt", "c.txt")
+    monkeypatch.setattr(
+        explore,
+        "trash_path",
+        lambda path: bool(path.unlink()) or True,
+    )
+
+    shown = _viewer(explore, monkeypatch, ["delete", "next", "next"])
+    assert explore.main([str(directory)]) == 0
+    assert shown == ["a.txt", "b.txt", "c.txt"]
+    assert not (directory / "a.txt").exists()
+    assert explore.Paths.for_root(directory).seen.read_text().splitlines() == [
+        "b.txt",
+        "c.txt",
+    ]
+
+    shown = _viewer(explore, monkeypatch, ["quit"])
+    assert explore.main([str(directory)]) == 1
+    assert shown == []
+
+
+def test_missing_seen_file_is_pruned(
+    explore, monkeypatch, tmp_path: Path, state_home: Path
+) -> None:
+    directory = _directory(tmp_path, "a.txt", "b.txt")
+
+    _viewer(explore, monkeypatch, ["next", "next"])
+    assert explore.main([str(directory)]) == 0
+    (directory / "a.txt").unlink()
+
+    assert explore.main([str(directory)]) == 1
+    assert explore.Paths.for_root(directory).seen.read_text().splitlines() == ["b.txt"]
+
+
+def test_explicit_file_does_not_create_state(
+    explore, monkeypatch, tmp_path: Path, state_home: Path
+) -> None:
+    target = tmp_path / "one.txt"
+    target.write_text("one")
+
+    shown = _viewer(explore, monkeypatch, ["next"])
+    assert explore.main([str(target)]) == 0
+    assert shown == ["one.txt"]
+    assert not state_home.exists()

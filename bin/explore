@@ -7,6 +7,12 @@ Keys common to all viewers:
     Left                   previous file
     q / Esc                quit
 
+Progress for a single directory is saved under
+$XDG_STATE_HOME/explore/<name>-<hash>/ so a later run resumes on the first
+file not yet viewed. Right and Delete mark a file viewed; quitting leaves the
+current file pending at the saved cursor. Once every file has been viewed,
+`--reset` starts the directory over.
+
 mpv also accepts n (delete) and o (keep); less leaves n/o alone.
 zathura uses x (or Ctrl+x) for delete because it has no Delete binding.
 """
@@ -14,18 +20,23 @@ zathura uses x (or Ctrl+x) for delete because it has no Delete binding.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import importlib
 import mimetypes
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
+from collections.abc import Collection, Generator, Sequence
 from concurrent.futures import Future
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 ACTION_QUIT = 0
@@ -232,13 +243,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         metavar="N",
         help=f"pre-convert up to N upcoming office documents (default: {preload})",
     )
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="forget viewed files for the directory and exit",
+    )
     return parser.parse_args(argv)
 
 
-def build_playlist(inputs: list[str]) -> list[Path]:
+def build_playlist_with_root(inputs: list[str]) -> tuple[list[Path], Path | None]:
     if not inputs:
         inputs = ["."]
     files: list[Path] = []
+    root: Path | None = None
     for raw in inputs:
         try:
             target = Path(raw).expanduser().resolve(strict=True)
@@ -249,9 +266,166 @@ def build_playlist(inputs: list[str]) -> list[Path]:
             for entry in sorted(target.iterdir(), key=lambda item: item.name):
                 if entry.is_file():
                     files.append(entry)
+            if len(inputs) == 1:
+                root = target
         else:
             files.append(target)
-    return files
+    return files, root
+
+
+def build_playlist(inputs: list[str]) -> list[Path]:
+    return build_playlist_with_root(inputs)[0]
+
+
+def _slug(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-")
+    return cleaned or "root"
+
+
+def _state_base() -> Path:
+    raw = os.environ.get("XDG_STATE_HOME")
+    if raw:
+        candidate = Path(raw).expanduser()
+        if candidate.is_absolute():
+            return candidate
+    return Path.home() / ".local" / "state"
+
+
+@dataclass(frozen=True)
+class Paths:
+    """Filesystem locations for one directory's viewing progress."""
+
+    dir: Path
+    root_file: Path
+    seen: Path
+    cursor: Path
+    lock: Path
+
+    @classmethod
+    def for_root(cls, root: Path, state_home: Path | None = None) -> Paths:
+        root = root.resolve()
+        base = state_home if state_home is not None else _state_base()
+        digest = hashlib.sha256(str(root).encode()).hexdigest()[:12]
+        directory = Path(base).expanduser() / "explore" / f"{_slug(root.name)}-{digest}"
+        return cls(
+            dir=directory,
+            root_file=directory / "root",
+            seen=directory / "seen",
+            cursor=directory / "cursor",
+            lock=directory / "lock",
+        )
+
+
+@contextmanager
+def _locked(path: Path) -> Generator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _write_lines(path: Path, lines: Sequence[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    tmp.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+@dataclass
+class State:
+    """Remembered progress for a single directory."""
+
+    paths: Paths
+    root: Path
+    seen: list[str]
+    cursor: str | None = None
+
+    @classmethod
+    def load(cls, paths: Paths, root: Path) -> State:
+        seen: list[str] = []
+        cursor: str | None = None
+        try:
+            seen = [line for line in paths.seen.read_text().splitlines() if line]
+        except FileNotFoundError:
+            pass
+        try:
+            value = paths.cursor.read_text().strip()
+            cursor = value or None
+        except FileNotFoundError:
+            pass
+        return cls(paths=paths, root=root, seen=seen, cursor=cursor)
+
+    def _write(self, *, include_seen: bool = True) -> None:
+        with _locked(self.paths.lock):
+            _write_lines(self.paths.root_file, [str(self.root)])
+            if include_seen:
+                _write_lines(self.paths.seen, self.seen)
+            _write_lines(
+                self.paths.cursor, [self.cursor] if self.cursor is not None else []
+            )
+
+    def set_cursor(self, rel: str | None) -> None:
+        if rel == self.cursor:
+            return
+        self.cursor = rel
+        self._write(include_seen=False)
+
+    def mark_seen(self, rel: str) -> None:
+        self.cursor = None
+        if rel not in self.seen:
+            self.seen.append(rel)
+        self._write()
+
+    def discard(self, rel: str) -> None:
+        if rel in self.seen:
+            self.seen.remove(rel)
+        if self.cursor == rel:
+            self.cursor = None
+        self._write()
+
+    def prune(self, root: Path) -> None:
+        """Drop entries whose files vanished, but only while the root exists."""
+        if not root.is_dir():
+            return
+        kept = [rel for rel in self.seen if (root / rel).is_file()]
+        cursor_gone = self.cursor is not None and not (root / self.cursor).is_file()
+        if len(kept) == len(self.seen) and not cursor_gone:
+            return
+        self.seen = kept
+        if cursor_gone:
+            self.cursor = None
+        self._write()
+
+    def reset(self) -> None:
+        self.seen = []
+        self.cursor = None
+        self._write()
+
+
+def choose_start(
+    paths: Sequence[str], seen: Collection[str], cursor: str | None
+) -> int | None:
+    if cursor is not None and cursor in paths and cursor not in seen:
+        return paths.index(cursor)
+    for index, rel in enumerate(paths):
+        if rel not in seen:
+            return index
+    return None
+
+
+def next_unviewed(
+    paths: Sequence[str], start: int, seen: Collection[str]
+) -> int | None:
+    """Return the first unviewed index at or after start, wrapping around."""
+    total = len(paths)
+    for offset in range(total):
+        index = (start + offset) % total
+        if paths[index] not in seen:
+            return index
+    return None
 
 
 def mime_type(path: Path) -> str:
@@ -837,7 +1011,28 @@ def trash_path(path: Path) -> bool:
     return False
 
 
-def run_session(playlist: list[Path], preload: int) -> int:
+def run_session(playlist: list[Path], preload: int, state: State | None = None) -> int:
+    root = state.root if state is not None else None
+    rels = [
+        path.relative_to(root).as_posix() if root is not None else str(path)
+        for path in playlist
+    ]
+    seen: set[str] = set()
+    if state is not None:
+        state.prune(state.root)
+        seen.update(state.seen)
+        start = choose_start(rels, seen, state.cursor)
+        if start is None:
+            print(
+                f"explore: everything in {state.root} has been viewed "
+                "(use --reset to start over)",
+                file=sys.stderr,
+            )
+            return 1
+        index = start
+    else:
+        index = 0
+
     with tempfile.TemporaryDirectory(prefix="explore-") as tmp:
         session_dir = Path(tmp)
         documents = DocumentViewer(session_dir)
@@ -849,10 +1044,12 @@ def run_session(playlist: list[Path], preload: int) -> int:
                 kinds[path] = classify(path)
             return kinds[path]
 
-        index = 0
         try:
             while 0 <= index < len(playlist):
                 current = playlist[index]
+                rel = rels[index]
+                if state is not None:
+                    state.set_cursor(rel)
                 upcoming = playlist[index + 1 : index + 1 + preload]
                 converter.prefetch(
                     [path for path in upcoming if kind_of(path) == "office"]
@@ -896,6 +1093,17 @@ def run_session(playlist: list[Path], preload: int) -> int:
                 if action == "delete":
                     if trash_path(current):
                         playlist.pop(index)
+                        rels.pop(index)
+                        if state is not None:
+                            seen.discard(rel)
+                            state.discard(rel)
+                            next_index = next_unviewed(rels, index, seen)
+                            if next_index is None:
+                                state.set_cursor(None)
+                                return 0
+                            index = next_index
+                        elif index >= len(playlist):
+                            break
                     else:
                         print(
                             f"explore: failed to trash {current}",
@@ -903,7 +1111,16 @@ def run_session(playlist: list[Path], preload: int) -> int:
                         )
                         index += 1
                 elif action == "next":
-                    index += 1
+                    if state is not None:
+                        seen.add(rel)
+                        state.mark_seen(rel)
+                        next_index = next_unviewed(rels, index + 1, seen)
+                        if next_index is None:
+                            state.set_cursor(None)
+                            return 0
+                        index = next_index
+                    else:
+                        index += 1
                 elif action == "prev":
                     index = max(0, index - 1)
             return 0
@@ -918,13 +1135,24 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parse_args(args_list)
     try:
-        playlist = build_playlist(args.paths)
+        playlist, root = build_playlist_with_root(args.paths)
     except FileNotFoundError:
         return 1
+    if args.reset:
+        if root is None:
+            print("explore: --reset requires a single directory", file=sys.stderr)
+            return 1
+        state = State.load(Paths.for_root(root), root)
+        state.reset()
+        print(f"explore: reset progress for {root}", file=sys.stderr)
+        return 0
+    state: State | None = None
+    if root is not None:
+        state = State.load(Paths.for_root(root), root)
     if not playlist:
         print("explore: no files to view", file=sys.stderr)
         return 1
-    return run_session(playlist, max(0, args.preload))
+    return run_session(playlist, max(0, args.preload), state)
 
 
 if __name__ == "__main__":
