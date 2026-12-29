@@ -43,6 +43,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from natsort import natsorted
+
 ACTION_QUIT = 0
 ACTION_DELETE = 100
 ACTION_NEXT = 107
@@ -280,14 +282,6 @@ def build_playlist_with_root(inputs: list[str]) -> tuple[list[Path], Path | None
     return order_by_type_groups(files), root
 
 
-def natural_key(text: str) -> tuple[tuple[int, int | str], ...]:
-    """Sort key where ch2 comes before ch10, and digits compare numerically."""
-    parts = re.split(r"(\d+)", text)
-    return tuple(
-        (0, int(part)) if part.isdigit() else (1, part.casefold()) for part in parts
-    )
-
-
 def order_by_type_groups(files: Sequence[Path]) -> list[Path]:
     """Group by type (most common first), natural-sorted within each group."""
     groups: dict[str, list[Path]] = {}
@@ -295,7 +289,7 @@ def order_by_type_groups(files: Sequence[Path]) -> list[Path]:
         groups.setdefault(classify(path), []).append(path)
     ordered: list[Path] = []
     for kind in sorted(groups, key=lambda name: (-len(groups[name]), name)):
-        ordered.extend(sorted(groups[kind], key=lambda path: natural_key(path.name)))
+        ordered.extend(natsorted(groups[kind], key=lambda path: path.name))
     return ordered
 
 
