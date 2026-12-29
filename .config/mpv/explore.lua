@@ -83,18 +83,19 @@ if event_log and event_log ~= "" then
         end
     end)
 
+    local repeatable = { repeatable = true }
     mp.add_forced_key_binding("DEL", "explore-delete-del", delete_current)
     mp.add_forced_key_binding("ctrl+DEL", "explore-delete-ctrl-del", delete_current)
     mp.add_forced_key_binding("n", "explore-delete-n", delete_current)
-    mp.add_forced_key_binding("o", "explore-next-o", function() advance("next") end)
-    mp.add_forced_key_binding("RIGHT", "explore-next-right", function() advance("next") end)
-    mp.add_forced_key_binding("LEFT", "explore-prev-left", previous)
-    mp.add_forced_key_binding("ENTER", "explore-next-enter", function() advance("next") end)
+    mp.add_forced_key_binding("o", "explore-next-o", function() advance("next") end, repeatable)
+    mp.add_forced_key_binding("RIGHT", "explore-next-right", function() advance("next") end, repeatable)
+    mp.add_forced_key_binding("LEFT", "explore-prev-left", previous, repeatable)
+    mp.add_forced_key_binding("ENTER", "explore-next-enter", function() advance("next") end, repeatable)
     mp.add_forced_key_binding("q", "explore-quit-q", leave)
     mp.add_forced_key_binding("ESC", "explore-quit-esc", leave)
     if batch_kind == "image" then
-        mp.add_forced_key_binding("SPACE", "explore-next-space", function() advance("next") end)
-        mp.add_forced_key_binding("BS", "explore-prev-bs", previous)
+        mp.add_forced_key_binding("SPACE", "explore-next-space", function() advance("next") end, repeatable)
+        mp.add_forced_key_binding("BS", "explore-prev-bs", previous, repeatable)
     end
 else
     -- Single-file mode: exit with an action code for explore to interpret.
