@@ -28,6 +28,51 @@ def test_build_playlist_sorts_directory_files(explore, tmp_path: Path) -> None:
     assert all(path.is_absolute() for path in result)
 
 
+def test_build_playlist_groups_by_frequency_then_natural_name(
+    explore, tmp_path: Path
+) -> None:
+    directory = tmp_path / "files"
+    directory.mkdir()
+    for name in (
+        "image10.png",
+        "image2.png",
+        "image1.png",
+        "notes10.txt",
+        "notes2.txt",
+        "clip.mp4",
+    ):
+        (directory / name).write_bytes(b"")
+
+    result = explore.build_playlist([str(directory)])
+
+    assert [path.name for path in result] == [
+        "image1.png",
+        "image2.png",
+        "image10.png",
+        "notes2.txt",
+        "notes10.txt",
+        "clip.mp4",
+    ]
+
+
+def test_build_playlist_breaks_type_count_ties_by_type_name(
+    explore, tmp_path: Path
+) -> None:
+    directory = tmp_path / "files"
+    directory.mkdir()
+    for name in ("b.txt", "a.txt", "photo2.png", "photo1.png"):
+        (directory / name).write_bytes(b"")
+
+    result = explore.build_playlist([str(directory)])
+
+    assert [path.name for path in result] == [
+        "photo1.png",
+        "photo2.png",
+        "a.txt",
+        "b.txt",
+    ]
+
+
 def test_build_playlist_keeps_explicit_file(explore, tmp_path: Path) -> None:
     target = tmp_path / "one.txt"
     target.write_text("one")
