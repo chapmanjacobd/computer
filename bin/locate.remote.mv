@@ -12,6 +12,8 @@ from library.utils import arggroups, devices, path_utils, printing, processes, r
 from library.utils.iterables import flatten
 from library.utils.log_utils import log
 
+SFTP_TIMEOUT_SECONDS = 10
+
 
 def locate_remote(args, hostname):
     import paramiko
@@ -28,12 +30,16 @@ def locate_remote(args, hostname):
 
         files = []
         with ssh.open_sftp() as sftp:
+            sftp.get_channel().settimeout(SFTP_TIMEOUT_SECONDS)
             for path in paths:
                 try:
                     file_stat = sftp.lstat(path)
                 except FileNotFoundError:
                     log.debug('%s not found. Skipping!', path)
                     continue
+                except TimeoutError:
+                    log.warning('Timed out checking %s on %s. Skipping host!', path, hostname)
+                    return
 
                 exclude_cond = all if args.strict_exclude else any
                 if args.exclude and exclude_cond(ex in path.lower() for ex in args.exclude):
