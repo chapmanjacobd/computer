@@ -1472,3 +1472,4 @@ abbr -a -- mvparent lb mv -P
 abbr -a -- squash 'git amend (git rev-list --first-parent "@{u}..HEAD" | tail -n1) HEAD'
 abbr -a -- unpush git push-until --force HEAD^
 abbr -a -- ps.waiting.io "ps -eo pid,ppid,stat,wchan:32,comm,args | awk 'NR==1 ||  ~ /D/'"
+abbr -a -- unmounted blockdevices.py --unmounted
