@@ -65,29 +65,34 @@ end
 
 set -l rref "refs/remotes/$remote/$branch"
 set -l rsha (git rev-parse --verify --quiet $rref)
-set -l range "$rref..$commit"
+set -l rewind 0
+set -l range
 if test -z "$rsha"
     set range $commit
-end
-
-set -l commits (git rev-list --reverse $range)
-if test (count $commits) -eq 0
-    echo "$name: $remote/$branch already has everything reachable from $rev" >&2
+else if test "$rsha" = "$commit"
+    echo "$name: $remote/$branch is already at $rev" >&2
     exit 0
-end
-
-if test -n "$rsha"
-    if not git merge-base --is-ancestor $rsha $commit
-        if not set -q _flag_force
-            echo "$name: $remote/$branch has commits that $rev does not contain" >&2
-            echo "$name: pushing $rev would rewind that branch; re-run with --force to do it anyway" >&2
-            exit 1
-        end
+else if git merge-base --is-ancestor $rsha $commit
+    set range "$rref..$commit"
+else
+    # Target is not ahead of the remote: rewinding or diverging.
+    if not set -q _flag_force
+        echo "$name: $remote/$branch has commits that $rev does not contain" >&2
+        echo "$name: pushing $rev would rewind that branch; re-run with --force to do it anyway" >&2
+        exit 1
     end
+    set rewind 1
 end
 
-echo "Pushing "(count $commits)" commit(s) to $remote/$branch:" >&2
-git log --oneline --no-decorate --reverse $range >&2
+if test $rewind -eq 1
+    set -l removed (git rev-list --reverse "$commit..$rref")
+    echo "Rewinding $remote/$branch to $rev, removing "(count $removed)" commit(s):" >&2
+    git log --oneline --no-decorate --reverse "$commit..$rref" >&2
+else
+    set -l commits (git rev-list --reverse $range)
+    echo "Pushing "(count $commits)" commit(s) to $remote/$branch:" >&2
+    git log --oneline --no-decorate --reverse $range >&2
+end
 
 set -l push_args $remote "$commit:refs/heads/$branch"
 if test -n "$rsha"
