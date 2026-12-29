@@ -271,3 +271,129 @@ def test_explicit_file_does_not_create_state(
     assert explore.main([str(target)]) == 0
     assert shown == ["one.txt"]
     assert not state_home.exists()
+
+
+def _mpv_batch_result(explore, action: str, events: list[tuple[str, Path]]) -> object:
+    return explore.MpvBatchResult(
+        action=action,
+        events=tuple(explore.MpvEvent(action=name, path=path) for name, path in events),
+    )
+
+
+def test_media_group_is_sent_to_one_mpv_batch(
+    explore, monkeypatch, tmp_path: Path, state_home: Path
+) -> None:
+    directory = _directory(tmp_path, "photo10.png", "photo2.png", "photo1.png", "z.txt")
+
+    calls: list[list[str]] = []
+
+    def fake_batch(paths, kind, log_path):
+        calls.append([path.name for path in paths])
+        events: list[tuple[str, Path]] = []
+        for path in paths:
+            events.extend([("show", path), ("next", path)])
+        return _mpv_batch_result(explore, "complete", [*events, ("finish", paths[-1])])
+
+    monkeypatch.setattr(explore, "view_mpv_batch", fake_batch)
+    shown = _viewer(explore, monkeypatch, ["quit"])
+
+    assert explore.main([str(directory)]) == 0
+    assert calls == [["photo1.png", "photo2.png", "photo10.png"]]
+    assert shown == ["z.txt"]
+    paths = explore.Paths.for_root(directory)
+    assert paths.seen.read_text().splitlines() == [
+        "photo1.png",
+        "photo2.png",
+        "photo10.png",
+    ]
+
+
+def test_mpv_batches_are_capped_at_128_files(
+    explore, monkeypatch, tmp_path: Path, state_home: Path
+) -> None:
+    directory = tmp_path / "files"
+    directory.mkdir()
+    for number in range(1, 131):
+        (directory / f"image{number}.png").write_bytes(b"")
+
+    calls: list[list[str]] = []
+
+    def fake_batch(paths, kind, log_path):
+        calls.append([path.name for path in paths])
+        events: list[tuple[str, Path]] = []
+        for path in paths:
+            events.extend([("show", path), ("next", path)])
+        return _mpv_batch_result(explore, "complete", [*events, ("finish", paths[-1])])
+
+    monkeypatch.setattr(explore, "view_mpv_batch", fake_batch)
+
+    assert explore.main([str(directory)]) == 0
+    assert [len(call) for call in calls] == [128, 2]
+    assert calls[0][0] == "image1.png"
+    assert calls[0][-1] == "image128.png"
+    assert calls[1] == ["image129.png", "image130.png"]
+
+
+def test_mpv_quit_keeps_batch_cursor_and_earlier_views(
+    explore, monkeypatch, tmp_path: Path, state_home: Path
+) -> None:
+    directory = _directory(tmp_path, "one.png", "two.png", "three.png")
+
+    def fake_batch(paths, kind, log_path):
+        assert [path.name for path in paths] == ["one.png", "three.png", "two.png"]
+        return _mpv_batch_result(
+            explore,
+            "quit",
+            [
+                ("show", paths[0]),
+                ("next", paths[0]),
+                ("show", paths[1]),
+                ("quit", paths[1]),
+            ],
+        )
+
+    monkeypatch.setattr(explore, "view_mpv_batch", fake_batch)
+
+    assert explore.main([str(directory)]) == 0
+    paths = explore.Paths.for_root(directory)
+    assert paths.seen.read_text().splitlines() == ["one.png"]
+    assert paths.cursor.read_text().strip() == "three.png"
+
+
+def test_mpv_delete_event_trashes_files(
+    explore, monkeypatch, tmp_path: Path, state_home: Path
+) -> None:
+    directory = _directory(tmp_path, "one.png", "two.png")
+    monkeypatch.setattr(explore, "trash_path", lambda path: bool(path.unlink()) or True)
+
+    def fake_batch(paths, kind, log_path):
+        return _mpv_batch_result(
+            explore,
+            "complete",
+            [
+                ("show", paths[0]),
+                ("delete", paths[0]),
+                ("show", paths[1]),
+                ("delete", paths[1]),
+                ("finish", paths[1]),
+            ],
+        )
+
+    monkeypatch.setattr(explore, "view_mpv_batch", fake_batch)
+
+    assert explore.main([str(directory)]) == 0
+    assert not (directory / "one.png").exists()
+    assert not (directory / "two.png").exists()
+    assert explore.Paths.for_root(directory).seen.read_text() == ""
+
+
+def test_read_mpv_events_parses_nul_records(explore, tmp_path: Path) -> None:
+    log = tmp_path / "events"
+    log.write_bytes(b"show\0/a b.png\0next\0/a b.png\0")
+
+    events = explore.read_mpv_events(log)
+
+    assert events == (
+        explore.MpvEvent("show", Path("/a b.png")),
+        explore.MpvEvent("next", Path("/a b.png")),
+    )

@@ -15,6 +15,10 @@ current file pending at the saved cursor. Once every file has been viewed,
 
 mpv also accepts n (delete) and o (keep); less leaves n/o alone.
 zathura uses x (or Ctrl+x) for delete because it has no Delete binding.
+
+Directory files are grouped by type, most common type first, with natural name
+order inside each group. Media groups open in one persistent mpv playlist
+(batched to 128 files per process) and report navigation back to explore.
 """
 
 from __future__ import annotations
@@ -43,6 +47,9 @@ ACTION_QUIT = 0
 ACTION_DELETE = 100
 ACTION_NEXT = 107
 ACTION_PREV = 112
+
+MPV_BATCH_SIZE = 128
+MEDIA_KINDS = {"image", "video", "audio"}
 
 EXIT_ACTIONS = {
     ACTION_DELETE: "delete",
@@ -824,6 +831,72 @@ def view_mpv(path: Path, kind: str) -> str:
     return action_from_returncode(result.returncode, "mpv")
 
 
+@dataclass(frozen=True)
+class MpvEvent:
+    action: str
+    path: Path
+
+
+@dataclass(frozen=True)
+class MpvBatchResult:
+    action: str
+    events: tuple[MpvEvent, ...]
+
+
+def read_mpv_events(log_path: Path) -> tuple[MpvEvent, ...]:
+    try:
+        data = log_path.read_bytes()
+    except FileNotFoundError:
+        return ()
+    parts = data.split(b"\0")
+    events: list[MpvEvent] = []
+    for offset in range(0, len(parts) - 1, 2):
+        action = parts[offset].decode("ascii", errors="ignore")
+        if not action or not parts[offset + 1]:
+            continue
+        path = os.fsdecode(parts[offset + 1])
+        events.append(MpvEvent(action=action, path=Path(path)))
+    return tuple(events)
+
+
+def view_mpv_batch(paths: Sequence[Path], kind: str, log_path: Path) -> MpvBatchResult:
+    if MPV_EXPLORE_SCRIPT.is_file():
+        script_arg = f"--script={MPV_EXPLORE_SCRIPT}"
+    else:
+        print(
+            f"explore: missing mpv keymap script: {MPV_EXPLORE_SCRIPT}",
+            file=sys.stderr,
+        )
+        return MpvBatchResult(action="quit", events=())
+    cmd = ["mpv", script_arg]
+    if kind == "image":
+        cmd.append("--profile=image")
+    elif kind == "audio":
+        cmd.append("--profile=audio")
+    cmd.extend(str(path) for path in paths)
+    try:
+        log_path.unlink()
+    except FileNotFoundError:
+        pass
+    env = os.environ.copy()
+    env["EXPLORE_EVENT_LOG"] = str(log_path)
+    env["EXPLORE_BATCH_KIND"] = kind
+    result = subprocess.run(cmd, check=False, env=env)
+    events = read_mpv_events(log_path)
+    if result.returncode == ACTION_PREV:
+        action = "prev"
+    elif result.returncode == 0 and events and events[-1].action == "finish":
+        action = "complete"
+    else:
+        if result.returncode != 0:
+            print(
+                f"explore: mpv exited with status {result.returncode}",
+                file=sys.stderr,
+            )
+        action = "quit"
+    return MpvBatchResult(action=action, events=events)
+
+
 def view_text(path: Path, kind: str) -> str:
     less = shutil.which("less")
     if less is None:
@@ -1057,11 +1130,20 @@ def run_session(playlist: list[Path], preload: int, state: State | None = None) 
         documents = DocumentViewer(session_dir)
         converter = OfficeConverter()
         kinds: dict[Path, str] = {}
+        batch_number = 0
 
         def kind_of(path: Path) -> str:
             if path not in kinds:
                 kinds[path] = classify(path)
             return kinds[path]
+
+        def rel_of(path: Path) -> str:
+            if root is not None:
+                try:
+                    return path.relative_to(root).as_posix()
+                except ValueError:
+                    pass
+            return str(path)
 
         try:
             while 0 <= index < len(playlist):
@@ -1075,6 +1157,90 @@ def run_session(playlist: list[Path], preload: int, state: State | None = None) 
                 )
 
                 kind = kind_of(current)
+                if kind in MEDIA_KINDS:
+                    start_index = index
+                    batch_paths = [current]
+                    scan = index + 1
+                    while scan < len(playlist) and len(batch_paths) < MPV_BATCH_SIZE:
+                        candidate = playlist[scan]
+                        if kind_of(candidate) != kind:
+                            break
+                        if state is None or rels[scan] not in seen:
+                            batch_paths.append(candidate)
+                        scan += 1
+                    batch_number += 1
+                    log_path = session_dir / f"mpv-{batch_number}.log"
+                    result = view_mpv_batch(batch_paths, kind, log_path)
+                    deleted_rels: set[str] = set()
+                    delete_failed_rels: set[str] = set()
+                    prev_exit: Path | None = None
+                    for event in result.events:
+                        event_rel = rel_of(event.path)
+                        if event.action == "show":
+                            if state is not None:
+                                state.set_cursor(event_rel)
+                        elif event.action == "next":
+                            if state is not None:
+                                seen.add(event_rel)
+                                state.mark_seen(event_rel)
+                        elif event.action == "delete":
+                            if trash_path(event.path):
+                                deleted_rels.add(event_rel)
+                                seen.discard(event_rel)
+                                if state is not None:
+                                    state.discard(event_rel)
+                            else:
+                                delete_failed_rels.add(event_rel)
+                                print(
+                                    f"explore: failed to trash {event.path}",
+                                    file=sys.stderr,
+                                )
+                        elif event.action == "prev-exit":
+                            prev_exit = event.path
+                        elif event.action == "quit" and state is not None:
+                            state.set_cursor(event_rel)
+                    new_after = sum(
+                        1 for existing in rels[:scan] if existing not in deleted_rels
+                    )
+                    start_position = sum(
+                        1
+                        for existing in rels[:start_index]
+                        if existing not in deleted_rels
+                    )
+                    if deleted_rels:
+                        kept = [
+                            (path, existing)
+                            for path, existing in zip(playlist, rels)
+                            if existing not in deleted_rels
+                        ]
+                        playlist[:] = [path for path, _ in kept]
+                        rels[:] = [existing for _, existing in kept]
+                    if result.action == "quit":
+                        return 0
+                    if result.action == "prev":
+                        anchor = start_position
+                        if prev_exit is not None:
+                            try:
+                                anchor = rels.index(rel_of(prev_exit))
+                            except ValueError:
+                                pass
+                        index = max(0, anchor - 1)
+                        continue
+                    if state is not None:
+                        next_index = next_unviewed(rels, new_after, seen)
+                        if next_index is None or (
+                            delete_failed_rels
+                            and rels[next_index] in delete_failed_rels
+                        ):
+                            state.set_cursor(None)
+                            return 0
+                        index = next_index
+                    elif new_after >= len(playlist):
+                        return 0
+                    else:
+                        index = new_after
+                    continue
+
                 viewer_path = current
                 if kind == "office":
                     if not converter.is_ready(current):
@@ -1098,9 +1264,7 @@ def run_session(playlist: list[Path], preload: int, state: State | None = None) 
                         index += 1
                         continue
 
-                if kind in {"image", "video", "audio"}:
-                    action = view_mpv(current, kind)
-                elif kind in {"text", "binary"}:
+                if kind in {"text", "binary"}:
                     action = view_text(current, kind)
                 elif kind in {"document", "office"}:
                     action = documents.view(viewer_path)
