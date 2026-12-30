@@ -398,3 +398,4 @@
 /.github/firefox/userscripts
 /.config/cloudflare
 /.config/systemd/user/unli-*
+/bin/savings.toml
