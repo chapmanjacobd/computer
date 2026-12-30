@@ -13,7 +13,8 @@ emergency_fund_return = 0.03
 
 roth_ira_limit = 7000
 employee_401k_limit = 23500
-solo_401k_limit = 23500
+solo_401k_limit = 70000
+solo_401k_employer_rate = 0.20
 roth_401k_limit = 23500
 
 stock_return = 0.07
