@@ -37,8 +37,8 @@ Keys:
     d       drop the displayed commit from local history
     p       push the oldest run of approved commits
     ]       next commit             [  previous commit
-    e       edit the displayed commit with git edit
-    E       selectively edit files and hunks with git edit
+    e       edit the displayed commit's tree with git edit
+    E       edit the displayed commit's index with git edit
     A       amend the displayed commit into its parent, approve the result,
             and move to the next commit
     o       edit the displayed commit with OpenCode
@@ -83,8 +83,8 @@ u       unapprove the displayed commit
 d       drop the displayed commit from local history
 p       push the oldest run of approved commits
 ]       next commit                [  previous commit
-e       edit the displayed commit with git edit
-E       selectively edit files and hunks with git edit
+e       edit the displayed commit's tree with git edit
+E       edit the displayed commit's index with git edit
 A       amend the displayed commit into its parent, approve the result,
         and move to the next commit
 o       edit the displayed commit with OpenCode
@@ -98,7 +98,7 @@ def key_legend():
     """Return the compact key footer shown under the displayed commit."""
     return (
         " [y]/[a]pprove   [u]napprove   [p]ush approved   [i] rebase\n"
-        " [e]dit   [E]dit hunks   [d]rop   [A]mend   [o] OpenCode"
+        " [e]dit tree   [E]dit index   [d]rop   [A]mend   [o] OpenCode"
         "   [c] Copilot   [ ] commit   [?] help   [q]uit"
     )
 
@@ -1254,9 +1254,9 @@ class Reviewer:
             if pending.action == "assistant":
                 action = "start the assistant"
             elif pending.require_selection:
-                action = "start the selective edit"
+                action = "edit the index"
             else:
-                action = "edit the commit"
+                action = "edit the tree"
             return (
                 "\n"
                 + self.style.marker(

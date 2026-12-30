@@ -673,10 +673,10 @@ def test_e_edits_the_whole_commit(gr, git_repo: GitRepo, tmp_path: Path, monkeyp
     assert calls == [sha]
 
 
-def test_E_selectively_edits_the_displayed_commit(
+def test_E_edits_the_displayed_commit_index(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """E invokes git edit in selective file/hunk mode."""
+    """E invokes git edit in index mode."""
     pushed_base(git_repo, tmp_path)
     sha = git_repo.commit_file("file.txt", "one\n", "change the file")
     calls: list[tuple[str, bool]] = []
@@ -690,12 +690,12 @@ def test_E_selectively_edits_the_displayed_commit(
     assert review(gr, monkeypatch, "E\nq\n") == 0
 
     assert calls == [(sha, True)]
-    assert "[E]dit hunks" in gr.key_legend()
+    assert "[E]dit index" in gr.key_legend()
     assert "[d]rop" in gr.key_legend()
 
 
 @pytest.mark.parametrize(
-    ("key", "require_selection"), [("e", False), ("E", True)], ids=["edit", "selective"]
+    ("key", "require_selection"), [("e", False), ("E", True)], ids=["tree", "index"]
 )
 def test_edit_warns_when_later_commits_touch_the_same_lines(
     gr,
