@@ -18,7 +18,7 @@ Examples::
 
     cmd.info git
     cmd.info git.largestblobs
-    cmd.info /home/xk/bin/git-originhead
+    cmd.info /usr/bin/git
     cmd.info --which -a python3
     cmd.info --no-version --no-source ls
 
