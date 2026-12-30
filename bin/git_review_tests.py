@@ -681,8 +681,8 @@ def test_E_edits_the_displayed_commit_index(
     sha = git_repo.commit_file("file.txt", "one\n", "change the file")
     calls: list[tuple[str, bool]] = []
 
-    def fake_edit(root, commit, require_selection=False):
-        calls.append((commit, require_selection))
+    def fake_edit(root, commit, preserve_tree=False):
+        calls.append((commit, preserve_tree))
         return 0
 
     monkeypatch.setattr(gr, "edit_commit", fake_edit)
@@ -695,7 +695,7 @@ def test_E_edits_the_displayed_commit_index(
 
 
 @pytest.mark.parametrize(
-    ("key", "require_selection"), [("e", False), ("E", True)], ids=["tree", "index"]
+    ("key", "edit_index"), [("e", False), ("E", True)], ids=["tree", "index"]
 )
 def test_edit_warns_when_later_commits_touch_the_same_lines(
     gr,
@@ -704,15 +704,15 @@ def test_edit_warns_when_later_commits_touch_the_same_lines(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     key: str,
-    require_selection: bool,
+    edit_index: bool,
 ) -> None:
     """Risky edits ask for a second press before rewriting history."""
     lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
     sha = git_repo.output("rev-parse", "HEAD^")
     calls: list[tuple[str, bool]] = []
 
-    def fake_edit(root, commit, require_selection=False):
-        calls.append((commit, require_selection))
+    def fake_edit(root, commit, preserve_tree=False):
+        calls.append((commit, preserve_tree))
         return 0
 
     monkeypatch.setattr(gr, "edit_commit", fake_edit)
@@ -727,7 +727,7 @@ def test_edit_warns_when_later_commits_touch_the_same_lines(
 
     assert review(gr, monkeypatch, f"{key}\n{key}\nq\n") == 0
 
-    assert calls == [(sha, require_selection)]
+    assert calls == [(sha, edit_index)]
 
 
 @pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])

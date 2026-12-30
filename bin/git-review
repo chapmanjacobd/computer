@@ -343,11 +343,11 @@ def sequence_editor(root):
     return "vi"
 
 
-def edit_commit(root, sha, require_selection=False):
+def edit_commit(root, sha, preserve_tree=False):
     """Run git edit for *sha*."""
     args = ["git", "edit"]
-    if require_selection:
-        args.append("--require-selection")
+    if preserve_tree:
+        args.append("--preserve-tree")
     args.append(sha)
     return subprocess.call(args, cwd=root)
 
@@ -1148,7 +1148,7 @@ class PendingStart:
     action: str
     touching: list[str]
     assistant: str | None = None
-    require_selection: bool = False
+    edit_index: bool = False
 
 
 @dataclass
@@ -1253,7 +1253,7 @@ class Reviewer:
             )
             if pending.action == "assistant":
                 action = "start the assistant"
-            elif pending.require_selection:
+            elif pending.edit_index:
                 action = "edit the index"
             else:
                 action = "edit the tree"
@@ -1435,7 +1435,7 @@ class Reviewer:
         return True
 
     def edit_current(
-        self, require_selection=False, *, key=None, confirmed=False
+        self, edit_index=False, *, key=None, confirmed=False
     ):
         """Edit the displayed commit with git edit."""
         try:
@@ -1461,16 +1461,16 @@ class Reviewer:
                         key,
                         "edit",
                         touching,
-                        require_selection=require_selection,
+                        edit_index=edit_index,
                     )
                     return True
 
         approved_subjects = {self.subject(sha) for sha in self.approved}
-        if require_selection:
+        if edit_index:
             result = edit_commit(
                 self.root,
                 self.current,
-                require_selection=True,
+                preserve_tree=True,
             )
         else:
             result = edit_commit(self.root, self.current)
@@ -1714,7 +1714,7 @@ class Reviewer:
                         self.start_assistant(pending.assistant)
                     else:
                         self.edit_current(
-                            pending.require_selection,
+                            edit_index=pending.edit_index,
                             key=pending.key,
                             confirmed=True,
                         )
@@ -1774,7 +1774,7 @@ class Reviewer:
             elif key == "e":
                 redraw = self.edit_current(key="e")
             elif key == "E":
-                redraw = self.edit_current(require_selection=True, key="E")
+                redraw = self.edit_current(edit_index=True, key="E")
             elif key == "A":
                 last = self.index + 1 == len(self.commits)
                 redraw = self.amend_current()

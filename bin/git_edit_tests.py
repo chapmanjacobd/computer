@@ -397,10 +397,10 @@ def test_skip_worktree_path_is_refused(git_repo, capsys: pytest.CaptureFixture[s
     repo.assert_no_transient_state()
 
 
-def test_require_selection_leaves_an_older_commit_unchanged(
+def test_preserve_tree_leaves_an_older_commit_unchanged(
     git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """With --require-selection, declining every hunk changes nothing."""
+    """With --preserve-tree, declining every hunk changes nothing."""
     repo = git_repo
     repo.commit_file("file.txt", numbered(), "base")
     target = repo.commit_file("file.txt", two_hunks(), "target")
@@ -408,7 +408,7 @@ def test_require_selection_leaves_an_older_commit_unchanged(
     before = repo.rev_parse()
 
     answer_add_p(monkeypatch, "n\nn\nn\n")
-    assert ge.main([target, "--require-selection"]) == 0
+    assert ge.main([target, "--preserve-tree"]) == 0
 
     assert repo.rev_parse() == before
     assert repo.output("log", "--format=%s", "--reverse").splitlines() == [
@@ -421,16 +421,16 @@ def test_require_selection_leaves_an_older_commit_unchanged(
     repo.assert_no_transient_state()
 
 
-def test_require_selection_leaves_head_unchanged(
+def test_preserve_tree_leaves_head_unchanged(
     git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """With --require-selection, declining every hunk in HEAD is a no-op."""
+    """With --preserve-tree, declining every hunk in HEAD is a no-op."""
     repo = git_repo
     repo.commit_file("file.txt", numbered(), "base")
     target = repo.commit_file("file.txt", two_hunks(), "target")
 
     answer_add_p(monkeypatch, "n\nn\nn\n")
-    assert ge.main(["HEAD", "--require-selection"]) == 0
+    assert ge.main(["HEAD", "--preserve-tree"]) == 0
 
     assert repo.rev_parse() == target
     assert repo.output("status", "--porcelain") == ""
@@ -438,7 +438,7 @@ def test_require_selection_leaves_head_unchanged(
     repo.assert_no_transient_state()
 
 
-def test_require_selection_restores_unselected_hunks_and_marks_path_skip_worktree(
+def test_preserve_tree_restores_unselected_hunks_and_marks_path_skip_worktree(
     git_repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Selected hunks become the commit while the original file stays on disk."""
@@ -447,7 +447,7 @@ def test_require_selection_restores_unselected_hunks_and_marks_path_skip_worktre
     target = repo.commit_file("file.txt", two_hunks(), "target")
 
     answer_add_p(monkeypatch, "y\nn\n")
-    assert ge.main([target, "--require-selection"]) == 0
+    assert ge.main([target, "--preserve-tree"]) == 0
 
     assert repo.run_git("show", "HEAD:file.txt").stdout == first_hunk_only()
     assert repo.file("file.txt").read_text() == two_hunks()
@@ -455,7 +455,7 @@ def test_require_selection_restores_unselected_hunks_and_marks_path_skip_worktre
     assert repo.output("ls-files", "-t", "--", "file.txt") == "S file.txt"
 
 
-def test_require_selection_preserves_unselected_hunks_across_replayed_commits(
+def test_preserve_tree_preserves_unselected_hunks_across_replayed_commits(
     git_repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Selective editing of an older commit restores the original tree."""
@@ -465,7 +465,7 @@ def test_require_selection_preserves_unselected_hunks_across_replayed_commits(
     repo.commit_file("later.txt", "later\n", "later")
 
     answer_add_p(monkeypatch, "y\nn\n")
-    assert ge.main([target, "--require-selection"]) == 0
+    assert ge.main([target, "--preserve-tree"]) == 0
 
     assert repo.run_git("show", "HEAD^:file.txt").stdout == first_hunk_only()
     assert repo.file("file.txt").read_text() == two_hunks()
@@ -473,7 +473,7 @@ def test_require_selection_preserves_unselected_hunks_across_replayed_commits(
     assert repo.output("ls-files", "-t", "--", "file.txt") == "S file.txt"
 
 
-def test_require_selection_ignores_an_unselected_added_file(
+def test_preserve_tree_ignores_an_unselected_added_file(
     git_repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An added file excluded from the replacement commit becomes local-only."""
@@ -488,7 +488,7 @@ def test_require_selection_ignores_an_unselected_added_file(
     monkeypatch.setenv("HOME", str(repo.path.parent))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(repo.path.parent / ".config"))
     answer_add_p(monkeypatch, "y\nn\n")
-    assert ge.main([target, "--require-selection"]) == 0
+    assert ge.main([target, "--preserve-tree"]) == 0
 
     assert repo.run_git("show", "HEAD:new.txt", check=False).returncode != 0
     assert repo.file("new.txt").read_text() == "new\n"
@@ -519,7 +519,7 @@ def test_preserve_unselected_keeps_stash_when_apply_would_conflict(
     assert repo.run_git("show", "HEAD:file.txt", check=False).returncode != 0
 
 
-def test_require_selection_resolves_rebase_conflict_with_git_conflicts(
+def test_preserve_tree_resolves_rebase_conflict_with_git_conflicts(
     git_repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An interactive conflict is resolved and the rebase continues automatically."""
@@ -544,7 +544,7 @@ def test_require_selection_resolves_rebase_conflict_with_git_conflicts(
     monkeypatch.setattr(ge, "interactive_terminal", lambda: True)
     monkeypatch.setattr(ge, "run_conflicts", resolve)
     answer_add_p(monkeypatch, "y\nn\n")
-    assert ge.main([target, "--require-selection"]) == 0
+    assert ge.main([target, "--preserve-tree"]) == 0
 
     assert len(calls) == 1
     assert repo.run_git("show", "HEAD^:file.txt").stdout == first_hunk_only()
@@ -554,7 +554,7 @@ def test_require_selection_resolves_rebase_conflict_with_git_conflicts(
     assert repo.output("ls-files", "-t", "--", "file.txt") == "S file.txt"
 
 
-def test_require_selection_leaves_conflicted_rebase_resumable(
+def test_preserve_tree_leaves_conflicted_rebase_resumable(
     git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Without an interactive resolver the conflict remains for a later continue."""
@@ -568,7 +568,7 @@ def test_require_selection_leaves_conflicted_rebase_resumable(
 
     monkeypatch.setattr(ge, "interactive_terminal", lambda: False)
     answer_add_p(monkeypatch, "y\nn\n")
-    assert ge.main([target, "--require-selection"]) == 1
+    assert ge.main([target, "--preserve-tree"]) == 1
 
     err = capsys.readouterr().err
     assert "rebase stopped" in err
@@ -577,7 +577,7 @@ def test_require_selection_leaves_conflicted_rebase_resumable(
     repo.run_git("rebase", "--abort")
 
 
-def test_require_selection_ignores_literal_glob_named_file_in_worktree(
+def test_preserve_tree_ignores_literal_glob_named_file_in_worktree(
     git_repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """An unselected added file with glob characters is excluded literally."""
@@ -594,7 +594,7 @@ def test_require_selection_ignores_literal_glob_named_file_in_worktree(
     monkeypatch.chdir(linked)
 
     answer_add_p(monkeypatch, "n\ny\n")
-    assert ge.main([target, "--require-selection"]) == 0
+    assert ge.main([target, "--preserve-tree"]) == 0
 
     assert linked_repo.run_git("show", "HEAD:base.txt").stdout == "changed\n"
     assert "*.txt" not in linked_repo.output(
@@ -605,7 +605,7 @@ def test_require_selection_ignores_literal_glob_named_file_in_worktree(
     assert linked_repo.git_path("info/exclude").read_text().splitlines()[-1] == r"\*.txt"
 
 
-def test_require_selection_handles_unselected_rename_paths(
+def test_preserve_tree_handles_unselected_rename_paths(
     git_repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Both sides of an unselected rename are restored and hidden."""
@@ -623,7 +623,7 @@ def test_require_selection_handles_unselected_rename_paths(
 
     # Unselect the rename's addition and deletion, keep the unrelated edit.
     answer_add_p(monkeypatch, "n\nn\ny\n")
-    assert ge.main([target, "--require-selection"]) == 0
+    assert ge.main([target, "--preserve-tree"]) == 0
 
     assert repo.run_git("show", "HEAD:old.txt").stdout == numbered()
     assert "new.txt" not in repo.output(

@@ -15,10 +15,10 @@ from git_io import configure_stdio
 configure_stdio()
 
 PROG = "git edit"
-USAGE = f"""usage: {PROG} [--require-selection] [<commit>[:<path>]]
-       {PROG} [--require-selection] <commit> <path>
-       {PROG} [--require-selection] <path>
-       {PROG} [--require-selection] -- <path>"""
+USAGE = f"""usage: {PROG} [--preserve-tree] [<commit>[:<path>]]
+       {PROG} [--preserve-tree] <commit> <path>
+       {PROG} [--preserve-tree] <path>
+       {PROG} [--preserve-tree] -- <path>"""
 
 HELP = f"""{USAGE}
 
@@ -29,7 +29,7 @@ version (deleted if the commit added it). Selecting no hunks therefore
 drops that path's changes, or the whole commit's changes when no <path>
 is given; the dropped changes are saved in a stash.
 
-With --require-selection, selecting no hunks leaves the commit unchanged
+With --preserve-tree, selecting no hunks leaves the commit unchanged
 instead. After a successful rewrite, unselected changes in tracked paths
 are restored and those whole paths are marked skip-worktree; paths absent
 from the replacement commit are added to .git/info/exclude.
@@ -551,14 +551,14 @@ def main(argv):
         print(HELP)
         return 0
 
-    require_selection = False
+    preserve_tree = False
     operands = []
     literal = False
     for arg in argv:
         if arg == "--":
             literal = True
-        elif not literal and arg == "--require-selection":
-            require_selection = True
+        elif not literal and arg == "--preserve-tree":
+            preserve_tree = True
         elif not literal and arg.startswith("-"):
             print(USAGE, file=sys.stderr)
             return 2
@@ -942,7 +942,7 @@ def main(argv):
         unselected = _git(unchanged, env=temp_env, capture=True, check=False)
         dropped = unselected.returncode == 0
         if dropped:
-            if require_selection:
+            if preserve_tree:
                 if rebasing:
                     abort_rebase(real_env)
                     rebasing = False
@@ -998,7 +998,7 @@ def main(argv):
                 real_env,
                 f"{PROG}: unselected changes from {target[:12]}",
             )
-            if require_selection:
+            if preserve_tree:
                 preserve_unselected(real_env, stash_sha, affected)
                 stash_sha = None
             if stash_sha:
@@ -1077,7 +1077,7 @@ def main(argv):
                 print(f"{PROG}: unselected changes remain in stash {stash_sha}", file=sys.stderr)
             return 1
 
-        if require_selection:
+        if preserve_tree:
             preserve_unselected(real_env, stash_sha, affected)
             stash_sha = None
         elif stash_sha:
