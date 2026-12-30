@@ -692,6 +692,8 @@ def test_E_edits_the_displayed_commit_index(
     assert calls == [(sha, True)]
     assert "[E]dit index" in gr.key_legend()
     assert "[d]rop" in gr.key_legend()
+    assert "[a]mend" in gr.key_legend()
+    assert "[A]bsorb" in gr.key_legend()
 
 
 @pytest.mark.parametrize(
@@ -922,10 +924,10 @@ def test_ai_assistant_preserves_unrelated_worktree_changes(
     assert "?? unrelated.txt" in git_repo.output("status", "--short")
 
 
-def test_A_amends_the_displayed_commit_into_its_parent(
+def test_A_absorbs_the_displayed_commit_into_its_parent(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A folds the displayed commit into its parent, keeping the parent's message."""
+    """A absorbs the displayed commit into its parent."""
     _, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("a.txt", "a\n", "A")
     git_repo.commit_file("b.txt", "b\n", "B")
@@ -938,10 +940,26 @@ def test_A_amends_the_displayed_commit_into_its_parent(
     git_repo.assert_no_transient_state()
 
 
-def test_A_replays_the_later_commits_onto_the_amended_parent(
+def test_a_amends_the_displayed_commit_into_its_parent(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Amending an older commit leaves the commits after it on top."""
+    """a amends the displayed commit into its parent."""
+    _, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+
+    assert review(gr, monkeypatch, "]\na\nq\n") == 0
+
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines() == ["A"]
+    assert git_repo.file("a.txt").read_text() == "a\n"
+    assert git_repo.file("b.txt").read_text() == "b\n"
+    git_repo.assert_no_transient_state()
+
+
+def test_A_replays_the_later_commits_onto_the_absorbed_parent(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Absorbing an older commit leaves the commits after it on top."""
     _, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("a.txt", "a\n", "A")
     second = git_repo.commit_file("b.txt", "b\n", "B")
@@ -950,19 +968,19 @@ def test_A_replays_the_later_commits_onto_the_amended_parent(
     assert review(gr, monkeypatch, "]\nA\nq\n") == 0
 
     assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines() == ["A", "C"]
-    # The amended parent has the tree of the commit that was folded into it.
+    # The absorbed parent has the tree of the commit that was folded into it.
     assert git_repo.output("diff", "--stat", second, "HEAD^") == ""
     assert git_repo.file("c.txt").read_text() == "c\n"
 
 
-def test_A_refuses_the_oldest_commit(
+def test_A_absorb_refuses_the_oldest_commit(
     gr,
     git_repo: GitRepo,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The oldest unpushed commit has no parent in the review to amend into."""
+    """The oldest unpushed commit has no parent in the review to absorb into."""
     _, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("a.txt", "a\n", "A")
     git_repo.commit_file("b.txt", "b\n", "B")
@@ -973,10 +991,10 @@ def test_A_refuses_the_oldest_commit(
     assert "no parent" in capsys.readouterr().out.lower()
 
 
-def test_A_keeps_an_approved_parent_in_the_push_queue(
+def test_A_absorb_keeps_an_approved_parent_in_the_push_queue(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Folding the next commit into an approved parent pushes the amended parent."""
+    """Absorbing the next commit into an approved parent pushes the result."""
     remote, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("a.txt", "a\n", "A")
     git_repo.commit_file("b.txt", "b\n", "B")
@@ -987,14 +1005,14 @@ def test_A_keeps_an_approved_parent_in_the_push_queue(
     assert remote_head(remote) == git_repo.rev_parse()
 
 
-def test_A_approves_the_amended_commit_and_shows_the_next_commit(
+def test_A_approves_the_absorbed_commit_and_shows_the_next_commit(
     gr,
     git_repo: GitRepo,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The folded commit is already approved, so the review moves past it."""
+    """The absorbed commit is already approved, so the review moves past it."""
     pushed_base(git_repo, tmp_path)
     git_repo.commit_file("a.txt", "a\n", "A")
     git_repo.commit_file("b.txt", "b\n", "B")
@@ -1004,15 +1022,15 @@ def test_A_approves_the_amended_commit_and_shows_the_next_commit(
 
     amended = git_repo.rev_parse("HEAD^")
     assert gr.load_approvals(git_repo.path) == {amended}
-    after_amend = capsys.readouterr().out.split("amended ", 1)[1]
-    assert "commit 2/2" in after_amend
-    assert "  C" in after_amend
+    after_absorb = capsys.readouterr().out.split("absorbed ", 1)[1]
+    assert "commit 2/2" in after_absorb
+    assert "  C" in after_absorb
 
 
-def test_A_on_the_last_commit_pushes_the_amended_queue(
+def test_A_absorb_on_the_last_commit_pushes_the_queue(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Amending the last commit ends the review the way approving it does."""
+    """Absorbing the last commit ends the review the way approving it does."""
     remote, base = pushed_base(git_repo, tmp_path)
     git_repo.commit_file("a.txt", "a\n", "A")
     git_repo.commit_file("b.txt", "b\n", "B")
@@ -1024,10 +1042,10 @@ def test_A_on_the_last_commit_pushes_the_amended_queue(
     assert not gr.approvals_path(git_repo.path).exists()
 
 
-def test_A_preserves_unrelated_worktree_changes(
+def test_A_absorb_preserves_unrelated_worktree_changes(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Uncommitted changes outside the amend survive the history rewrite."""
+    """Uncommitted changes outside the absorb survive the history rewrite."""
     pushed_base(git_repo, tmp_path)
     git_repo.commit_file("a.txt", "a\n", "A")
     git_repo.commit_file("b.txt", "b\n", "B")
