@@ -1910,6 +1910,1191 @@ def _simulate_plan(
     return terminal
 
 
+class _YearPlan:
+    __slots__ = (
+        "age",
+        "brackets",
+        "conversion_amount",
+        "employee_limits",
+        "employers",
+        "expenses",
+        "fifteen_limit",
+        "hsa_limits",
+        "income",
+        "infl",
+        "owner_before_tax",
+        "owner_income",
+        "rmd_factor",
+        "roth_401k_limits",
+        "roth_limits",
+        "savings",
+        "solo_total_limits",
+        "total_before_tax",
+        "year",
+        "zero_limit",
+    )
+
+
+class _PlanContext:
+    __slots__ = (
+        "account_kinds",
+        "account_owner",
+        "accounts",
+        "args",
+        "bases",
+        "brokerage_indices",
+        "continue_contributing",
+        "disc_month",
+        "disc_year_end",
+        "dividend_monthly_yield",
+        "emergency_indices",
+        "emergency_monthly_return",
+        "emergency_target",
+        "harvest_bracket",
+        "harvest_mode",
+        "harvest_value",
+        "hsa_indices",
+        "hsa_penalty_age",
+        "hsa_penalty_rate",
+        "hsa_qualified",
+        "hsa_shared",
+        "hsa_withdrawal_tax_rate",
+        "ltcg_fifteen_rate",
+        "ltcg_state_rate",
+        "ltcg_twenty_rate",
+        "ltcg_zero_rate",
+        "owner_counts",
+        "owner_index",
+        "owners",
+        "penalty_age",
+        "penalty_rate",
+        "restrict_early",
+        "retirement_expense_mode",
+        "retirement_expense_value",
+        "retirement_start_age",
+        "rmd_reinvest",
+        "roth_401k_indices",
+        "roth_ira_indices",
+        "social_security_benefit",
+        "social_security_claim_age",
+        "solo_indices",
+        "start_age",
+        "state_ded",
+        "state_rate",
+        "std_ded",
+        "tax_pay_brokerage",
+        "tax_pay_emergency",
+        "withdraw_indices",
+        "year_plans",
+        "years",
+    )
+
+
+def _fast_income_tax(
+    income: float,
+    pretax: float,
+    brackets,
+    std_ded: float,
+    state_ded: float,
+    state_rate: float,
+) -> float:
+    taxable = income - std_ded - pretax
+    taxable = max(taxable, 0.0)
+    tax = ordinary_income_tax(taxable, brackets)
+    state_taxable = income - state_ded - pretax
+    if state_taxable > 0.0:
+        tax += state_taxable * state_rate
+    return tax
+
+
+def _fast_pretax_cost(
+    ctx: "_PlanContext",
+    year_plan: _YearPlan,
+    income: float,
+    before_tax: float,
+    contribution: float,
+) -> float:
+    contribution = max(0.0, contribution)
+    if contribution == 0.0:
+        return 0.0
+    after = _fast_income_tax(
+        income,
+        contribution,
+        year_plan.brackets,
+        ctx.std_ded * year_plan.infl,
+        ctx.state_ded * year_plan.infl,
+        ctx.state_rate,
+    )
+    saving = before_tax - after
+    saving = max(saving, 0.0)
+    return contribution - saving
+
+
+def _fast_gross_contribution(
+    ctx: "_PlanContext",
+    year_plan: _YearPlan,
+    income: float,
+    before_tax: float,
+    cash: float,
+    maximum: float,
+) -> float:
+    cash = max(0.0, cash)
+    maximum = max(0.0, maximum)
+    if cash == 0.0 or maximum == 0.0:
+        return 0.0
+    brackets = year_plan.brackets
+    std_ded = ctx.std_ded * year_plan.infl
+    state_ded = ctx.state_ded * year_plan.infl
+    state_rate = ctx.state_rate
+    target = cash + before_tax
+
+    def combined(contribution: float) -> float:
+        return contribution + _fast_income_tax(
+            income, contribution, brackets, std_ded, state_ded, state_rate
+        )
+
+    if combined(maximum) <= target:
+        return maximum
+    points = [0.0, maximum]
+    fed_base = income - std_ded
+    for upper, _ in brackets:
+        point = fed_base - upper
+        if 0.0 < point < maximum:
+            points.append(point)
+    if 0.0 < fed_base < maximum:
+        points.append(fed_base)
+    state_base = income - state_ded
+    if 0.0 < state_base < maximum:
+        points.append(state_base)
+    points = sorted(set(points))
+    previous = points[0]
+    previous_value = combined(previous)
+    for point in points[1:]:
+        value = combined(point)
+        if value >= target:
+            if value == previous_value:
+                return point
+            return previous + (target - previous_value) * (point - previous) / (
+                value - previous_value
+            )
+        previous = point
+        previous_value = value
+    return maximum
+
+
+def _fast_ltcg_tax(
+    ctx: "_PlanContext",
+    year_plan: _YearPlan,
+    gain: float,
+    ordinary: float,
+) -> float:
+    if gain <= 0.0:
+        return 0.0
+    ordinary = max(ordinary, 0.0)
+    zero_limit = year_plan.zero_limit
+    fifteen_limit = year_plan.fifteen_limit
+    zero_room = zero_limit - ordinary
+    if zero_room <= 0.0:
+        zero_amount = 0.0
+    elif gain < zero_room:
+        zero_amount = gain
+    else:
+        zero_amount = zero_room
+    remaining = gain - zero_amount
+    fifteen_base = max(zero_limit, ordinary)
+    fifteen_room = fifteen_limit - fifteen_base
+    if fifteen_room <= 0.0:
+        fifteen_amount = 0.0
+    elif remaining < fifteen_room:
+        fifteen_amount = remaining
+    else:
+        fifteen_amount = fifteen_room
+    twenty_amount = remaining - fifteen_amount
+    return (
+        zero_amount * ctx.ltcg_zero_rate
+        + fifteen_amount * ctx.ltcg_fifteen_rate
+        + twenty_amount * ctx.ltcg_twenty_rate
+        + gain * ctx.ltcg_state_rate
+    )
+
+
+def _fast_incremental_ordinary_tax(
+    ctx: "_PlanContext",
+    year_plan: _YearPlan,
+    distribution: float,
+    taxable_income: float,
+) -> float:
+    distribution = max(0.0, distribution)
+    taxable_income = max(0.0, taxable_income)
+    brackets = year_plan.brackets
+    federal = ordinary_income_tax(
+        taxable_income + distribution, brackets
+    ) - ordinary_income_tax(taxable_income, brackets)
+    tax = federal + distribution * ctx.state_rate
+    return max(0.0, tax)
+
+
+def _prepare_plan(args: dict) -> _PlanContext:
+    args = _config_with_defaults(args)
+    ctx = _PlanContext()
+    ctx.args = args
+    ctx.years = int(args["projection_years"])
+    ctx.start_age = _starting_age(args)
+    ctx.owners = _owners(args)
+    ctx.owner_index = {owner: index for index, owner in enumerate(ctx.owners)}
+    ctx.accounts = _account_names(args)
+    bases = []
+    account_owner = []
+    for name in ctx.accounts:
+        base, owner = _base_account(name)
+        bases.append(base)
+        account_owner.append(ctx.owner_index[owner])
+    ctx.bases = tuple(bases)
+    ctx.account_owner = tuple(account_owner)
+    kind_by_base = {
+        "emergency_fund": 0,
+        "brokerage": 1,
+        "roth_ira": 3,
+        "roth_401k": 3,
+    }
+    ctx.account_kinds = tuple(kind_by_base.get(base, 2) for base in bases)
+    ctx.owner_counts = len(ctx.owners)
+    groups = {name: [] for name in ACCOUNT_NAMES}
+    for index, base in enumerate(bases):
+        groups[base].append(index)
+    ctx.emergency_indices = tuple(groups["emergency_fund"])
+    ctx.brokerage_indices = tuple(groups["brokerage"])
+    ctx.roth_ira_indices = tuple(groups["roth_ira"])
+    ctx.solo_indices = tuple(groups["solo_401k"])
+    ctx.roth_401k_indices = tuple(groups["roth_401k"])
+    ctx.hsa_indices = tuple(groups["hsa"])
+    ctx.tax_pay_brokerage = tuple(
+        sorted(ctx.brokerage_indices, key=lambda index: ctx.accounts[index])
+    )
+    ctx.tax_pay_emergency = tuple(
+        sorted(ctx.emergency_indices, key=lambda index: ctx.accounts[index])
+    )
+    ctx.std_ded = float(args.get("standard_deduction", 0.0))
+    ctx.state_ded = float(args.get("state_standard_deduction", 0.0))
+    ctx.state_rate = float(args.get("state_tax_rate", 0.0))
+    ctx.ltcg_zero_rate = float(args["ltcg_bracket0_rate"])
+    ctx.ltcg_fifteen_rate = float(args["ltcg_bracket1_rate"])
+    ctx.ltcg_twenty_rate = float(args["ltcg_bracket2_rate"])
+    ctx.ltcg_state_rate = _state_capital_gains_rate(args)
+
+    status = _single_or_mfj_status(args)
+    setting = args["ltcg_harvesting"]
+    harvest_mode = "none"
+    harvest_value = 0.0
+    harvest_bracket = ""
+    if setting == "none":
+        pass
+    elif isinstance(setting, int) and not isinstance(setting, bool):
+        harvest_mode = "fixed"
+        harvest_value = float(setting)
+    elif isinstance(setting, float):
+        harvest_mode = "rate"
+        harvest_value = setting
+    elif isinstance(setting, str):
+        match = re.fullmatch(r"(\d+(?:\.\d+)?)%(?:(\d+(?:\.\d+)?))?", setting)
+        if match is None:
+            raise ValueError(
+                "ltcg_harvesting must be none, a non-negative integer, a rate from "
+                "0 to 1, or a bracket target such as 0% or 0%70"
+            )
+        target_rate = float(match.group(1)) / 100.0
+        harvest_mode = "bracket"
+        harvest_value = (
+            1.0 if match.group(2) is None else float(match.group(2)) / 100.0
+        )
+        if math.isclose(target_rate, ctx.ltcg_zero_rate):
+            harvest_bracket = "zero"
+        elif math.isclose(target_rate, ctx.ltcg_fifteen_rate):
+            harvest_bracket = "fifteen"
+        elif math.isclose(target_rate, ctx.ltcg_twenty_rate):
+            harvest_bracket = "twenty"
+        else:
+            raise ValueError(
+                "ltcg_harvesting bracket target must be 0%, "
+                f"{ctx.ltcg_fifteen_rate:.0%}, or {ctx.ltcg_twenty_rate:.0%}"
+            )
+    else:
+        raise ValueError(
+            "ltcg_harvesting must be none, a non-negative integer, a rate from "
+            "0 to 1, or a bracket target such as 0% or 0%70"
+        )
+    ctx.harvest_mode = harvest_mode
+    ctx.harvest_value = harvest_value
+    ctx.harvest_bracket = harvest_bracket
+
+    order = args.get("retirement_withdrawal_order") or [
+        "emergency_fund",
+        "brokerage",
+        "roth_ira",
+        "hsa",
+        "roth_401k",
+        "solo_401k",
+    ]
+    _validate_withdrawal_order(order)
+    expanded_order = [
+        f"{base}_{owner}" for base in order for owner in ctx.owners
+    ]
+    account_lookup = {
+        name: index for index, name in enumerate(ctx.accounts)
+    }
+    ctx.withdraw_indices = tuple(account_lookup[name] for name in expanded_order)
+    ctx.restrict_early = bool(args.get("restrict_early_withdrawals", False))
+    ctx.penalty_age = float(args.get("early_withdrawal_penalty_age", 59.5))
+    ctx.penalty_rate = _early_withdrawal_penalty_rate(args)
+    ctx.hsa_qualified = bool(args.get("hsa_qualified_withdrawals", True))
+    ctx.hsa_penalty_age = float(args.get("hsa_penalty_age", 65))
+    ctx.hsa_penalty_rate = float(args.get("hsa_penalty_rate", 0.20))
+    ctx.hsa_withdrawal_tax_rate = float(
+        args.get("hsa_withdrawal_tax_rate", 0.20)
+    )
+
+    ctx.retirement_start_age = _retirement_start_age(args)
+    ctx.continue_contributing = bool(
+        args.get("continue_contributing_after_retirement", False)
+    )
+    if args.get("retirement_monthly_expenses") is not None:
+        ctx.retirement_expense_mode = "monthly"
+        ctx.retirement_expense_value = float(args["retirement_monthly_expenses"])
+    elif args.get("retirement_annual_expenses") is not None:
+        ctx.retirement_expense_mode = "annual"
+        ctx.retirement_expense_value = float(args["retirement_annual_expenses"])
+    else:
+        ctx.retirement_expense_mode = "default"
+        ctx.retirement_expense_value = 0.0
+    ctx.social_security_claim_age = float(
+        args.get("social_security_claim_age", 67)
+    )
+    ctx.social_security_benefit = max(
+        0.0, float(args.get("social_security_annual_benefit", 0.0))
+    )
+    ctx.rmd_reinvest = bool(args.get("rmd_reinvest_after_tax", True))
+    ctx.hsa_shared = bool(
+        args.get("hsa_shared_limit", args.get("hsa_family", False))
+    )
+    ctx.emergency_target = float(args["emergency_fund_target"])
+
+    emer_rate = float(args["emergency_fund_return"])
+    ctx.emergency_monthly_return = (1.0 + emer_rate) ** (1.0 / 12.0) - 1.0
+    div_rate = float(args["brokerage_dividend_yield"])
+    ctx.dividend_monthly_yield = (1.0 + div_rate) ** (1.0 / 12.0) - 1.0
+    discount_rate = _discount_rate(args)
+    months = ctx.years * 12
+    ctx.disc_month = tuple(
+        (1.0 + discount_rate) ** (month / 12.0) for month in range(months + 1)
+    )
+    ctx.disc_year_end = (1.0 + discount_rate) ** max(0.0, float(ctx.years))
+
+    year_plans = []
+    for year in range(ctx.years):
+        year_plan = _YearPlan()
+        year_plan.year = year
+        year_plan.age = ctx.start_age + year
+        year_plan.infl = _inflation_factor(args, year)
+        year_plan.brackets = tuple(federal_brackets(args, year_plan.infl))
+        year_plan.income = _annual_income(args, year)
+        owner_income = tuple(
+            _annual_income(args, year, owner) for owner in ctx.owners
+        )
+        year_plan.owner_income = owner_income
+        year_plan.expenses = _annual_expenses(args, year)
+        year_plan.savings = _annual_savings(args, year)
+        std_ded = ctx.std_ded * year_plan.infl
+        state_ded = ctx.state_ded * year_plan.infl
+        year_plan.total_before_tax = _fast_income_tax(
+            year_plan.income, 0.0, year_plan.brackets, std_ded, state_ded, ctx.state_rate
+        )
+        year_plan.owner_before_tax = tuple(
+            _fast_income_tax(
+                income,
+                0.0,
+                year_plan.brackets,
+                std_ded,
+                state_ded,
+                ctx.state_rate,
+            )
+            for income in owner_income
+        )
+        year_plan.roth_limits = tuple(
+            roth_ira_limit(
+                args, year_plan.age, year_plan.infl, owner, year
+            )
+            for owner in ctx.owners
+        )
+        year_plan.employee_limits = tuple(
+            _employee_401k_limit(args, year_plan.age, year_plan.infl, owner)
+            for owner in ctx.owners
+        )
+        year_plan.solo_total_limits = tuple(
+            _solo_401k_total_limit(args, year_plan.age, year_plan.infl, owner)
+            for owner in ctx.owners
+        )
+        year_plan.roth_401k_limits = tuple(
+            max(
+                0.0,
+                _owner_limit(args, "roth_401k_limit", owner, year_plan.infl)
+                + _catchup(
+                    args, "employee_401k_catchup", year_plan.age, year_plan.infl
+                ),
+            )
+            for owner in ctx.owners
+        )
+        year_plan.hsa_limits = tuple(
+            hsa_limit(args, year_plan.age, year_plan.infl, owner)
+            for owner in ctx.owners
+        )
+        year_plan.employers = tuple(
+            _solo_401k_employer_contribution(
+                args, year_plan.age, year_plan.infl, year, owner
+            )
+            for owner in ctx.owners
+        )
+        year_plan.zero_limit = _status_value(
+            args, "ltcg_bracket0_limit", status, year_plan.infl
+        )
+        year_plan.fifteen_limit = _status_value(
+            args, "ltcg_bracket1_limit", status, year_plan.infl
+        )
+        year_plan.conversion_amount = _roth_conversion_amount(args, year)
+        year_plan.rmd_factor = _rmd_factor(args, year_plan.age)
+        year_plans.append(year_plan)
+    ctx.year_plans = tuple(year_plans)
+    return ctx
+
+
+def _fast_harvest_request(
+    ctx: "_PlanContext",
+    year_plan: _YearPlan,
+    unrealized_gain: float,
+    taxable_income: float,
+) -> float:
+    mode = ctx.harvest_mode
+    if mode == "none":
+        return 0.0
+    if mode == "fixed":
+        return min(unrealized_gain, ctx.harvest_value)
+    if mode == "rate":
+        return unrealized_gain * ctx.harvest_value
+    bracket = ctx.harvest_bracket
+    if bracket == "zero":
+        room = year_plan.zero_limit - taxable_income
+    elif bracket == "fifteen":
+        room = year_plan.fifteen_limit - taxable_income
+    else:
+        room = unrealized_gain
+    room = max(room, 0.0)
+    amount = unrealized_gain * ctx.harvest_value
+    return min(room, amount)
+
+
+def _fast_withdraw(
+    ctx: "_PlanContext",
+    year_plan: _YearPlan,
+    balances: list[float],
+    basis: list[float],
+    need: float,
+    age: float,
+    taxable_income: float,
+) -> tuple[float, float, int]:
+    if need <= 0.0:
+        return 0.0, 0.0, 0
+    tax = 0.0
+    raised = 0.0
+    warning_count = 0
+    penalty_age = ctx.penalty_age
+    penalty_rate = ctx.penalty_rate
+    restrict_early = ctx.restrict_early
+    hsa_qualified = ctx.hsa_qualified
+    hsa_penalty_age = ctx.hsa_penalty_age
+    hsa_penalty_rate = ctx.hsa_penalty_rate
+    hsa_withdrawal_tax_rate = ctx.hsa_withdrawal_tax_rate
+    bases = ctx.bases
+    for index in ctx.withdraw_indices:
+        if raised >= need - 1e-9:
+            break
+        base = bases[index]
+        available = balances[index]
+        if available <= 0.0:
+            continue
+        if restrict_early and base == "solo_401k" and age < penalty_age:
+            warning_count += 1
+            continue
+        if (
+            restrict_early
+            and base == "hsa"
+            and not hsa_qualified
+            and age < hsa_penalty_age
+        ):
+            warning_count += 1
+            continue
+        if (
+            restrict_early
+            and (base == "roth_ira" or base == "roth_401k")
+            and age < penalty_age
+        ):
+            basis_value = basis[index]
+            if basis_value < available:
+                available = max(0.0, basis_value)
+        amount = need - raised
+        amount = min(amount, available)
+        if amount <= 0.0:
+            continue
+        account_tax = 0.0
+        if base == "solo_401k":
+            account_tax = _fast_incremental_ordinary_tax(
+                ctx, year_plan, amount, taxable_income
+            )
+        elif base == "brokerage":
+            gain_ratio = max(0.0, available - basis[index]) / available
+            account_tax = _fast_ltcg_tax(
+                ctx, year_plan, amount * gain_ratio, taxable_income
+            )
+            new_basis = basis[index] - amount * gain_ratio
+            basis[index] = max(0.0, new_basis)
+        elif base == "roth_ira" or base == "roth_401k":
+            taxable_part = amount - basis[index]
+            taxable_part = max(taxable_part, 0.0)
+            if age < penalty_age:
+                account_tax += taxable_part * penalty_rate
+                warning_count += 1
+            new_basis = basis[index] - amount
+            basis[index] = max(0.0, new_basis)
+        elif base == "hsa" and not hsa_qualified:
+            account_tax = amount * hsa_withdrawal_tax_rate
+            if age < hsa_penalty_age:
+                account_tax += amount * hsa_penalty_rate
+        if base == "solo_401k" and age < penalty_age:
+            account_tax += amount * penalty_rate
+            warning_count += 1
+        remaining = available - amount
+        balances[index] = max(0.0, remaining)
+        net = amount - account_tax
+        raised += max(0.0, net)
+        tax += account_tax
+    if raised < need - 1e-9:
+        warning_count += 1
+    return raised, tax, warning_count
+
+
+def _fast_allocate_year(
+    ctx: _PlanContext,
+    year_plan: _YearPlan,
+    weights_list: list[float],
+    balances: list[float],
+) -> tuple[list[float], list[float]]:
+    account_count = len(ctx.accounts)
+    owner_counts = ctx.owner_counts
+    bases = ctx.bases
+    account_owner = ctx.account_owner
+    emergency_indices = ctx.emergency_indices
+    brokerage_indices = ctx.brokerage_indices
+    annual_cash = year_plan.savings
+    owner_income = year_plan.owner_income
+    owner_before_tax = year_plan.owner_before_tax
+    contributions = [0.0] * account_count
+    employer_by_owner = [0.0] * owner_counts
+    used_401k = [0.0] * owner_counts
+    used_roth_ira = [0.0] * owner_counts
+    used_hsa_owner = [0.0] * owner_counts
+    used_hsa_total = 0.0
+    used_emergency = 0.0
+    active_employer = [False] * owner_counts
+    unused = 0.0
+    for index in brokerage_indices:
+        unused += annual_cash * weights_list[index]
+    current_emergency = 0.0
+    for index in emergency_indices:
+        current_emergency += balances[index]
+    emergency_target = ctx.emergency_target
+    hsa_shared = ctx.hsa_shared
+    for index in range(account_count):
+        base = bases[index]
+        if base == "brokerage":
+            continue
+        requested = annual_cash * weights_list[index]
+        if requested <= 0.0:
+            continue
+        owner_idx = account_owner[index]
+        if base == "emergency_fund":
+            room = emergency_target - current_emergency - used_emergency
+            room = max(room, 0.0)
+            amount = min(room, requested)
+            used_emergency += amount
+            contributions[index] += amount
+            unused += requested - amount
+        elif base == "roth_ira":
+            room = year_plan.roth_limits[owner_idx] - used_roth_ira[owner_idx]
+            room = max(room, 0.0)
+            amount = min(room, requested)
+            used_roth_ira[owner_idx] += amount
+            contributions[index] += amount
+            unused += requested - amount
+        elif base == "solo_401k":
+            if not active_employer[owner_idx]:
+                active_employer[owner_idx] = True
+                employer_by_owner[owner_idx] = year_plan.employers[owner_idx]
+            used_employee = used_401k[owner_idx]
+            employee_room = year_plan.employee_limits[owner_idx] - used_employee
+            employee_room = max(employee_room, 0.0)
+            total_room = (
+                year_plan.solo_total_limits[owner_idx]
+                - employer_by_owner[owner_idx]
+                - used_employee
+            )
+            total_room = max(total_room, 0.0)
+            income = owner_income[owner_idx]
+            earned_room = income - used_employee
+            earned_room = max(earned_room, 0.0)
+            maximum = min(employee_room, total_room, earned_room)
+            amount = _fast_gross_contribution(
+                ctx,
+                year_plan,
+                income,
+                owner_before_tax[owner_idx],
+                requested,
+                maximum,
+            )
+            cost = _fast_pretax_cost(
+                ctx,
+                year_plan,
+                income,
+                owner_before_tax[owner_idx],
+                amount,
+            )
+            used_401k[owner_idx] = used_employee + amount
+            contributions[index] += amount
+            remaining_cash = requested - cost
+            unused += max(0.0, remaining_cash)
+        elif base == "roth_401k":
+            if not active_employer[owner_idx]:
+                active_employer[owner_idx] = True
+                employer_by_owner[owner_idx] = year_plan.employers[owner_idx]
+            used_employee = used_401k[owner_idx]
+            employee_room = year_plan.employee_limits[owner_idx] - used_employee
+            employee_room = max(employee_room, 0.0)
+            account_room = year_plan.roth_401k_limits[owner_idx]
+            total_room = (
+                year_plan.solo_total_limits[owner_idx]
+                - employer_by_owner[owner_idx]
+                - used_employee
+            )
+            total_room = max(total_room, 0.0)
+            income = owner_income[owner_idx]
+            earned_room = income - used_employee
+            earned_room = max(earned_room, 0.0)
+            amount = requested
+            for limit in (employee_room, account_room, total_room, earned_room):
+                amount = min(amount, limit)
+            used_401k[owner_idx] = used_employee + amount
+            contributions[index] += amount
+            unused += requested - amount
+        elif base == "hsa":
+            used_hsa = used_hsa_total if hsa_shared else used_hsa_owner[owner_idx]
+            room = year_plan.hsa_limits[owner_idx] - used_hsa
+            room = max(room, 0.0)
+            amount = min(room, requested)
+            used_hsa_total += amount
+            used_hsa_owner[owner_idx] += amount
+            contributions[index] += amount
+            unused += requested - amount
+    total_brokerage_weight = 0.0
+    for index in brokerage_indices:
+        total_brokerage_weight += weights_list[index]
+    if total_brokerage_weight > 0.0:
+        for index in brokerage_indices:
+            contributions[index] = (
+                unused * weights_list[index] / total_brokerage_weight
+            )
+    elif brokerage_indices:
+        share = unused / len(brokerage_indices)
+        for index in brokerage_indices:
+            contributions[index] = share
+    return contributions, employer_by_owner
+
+
+def _fast_canonicalize(
+    ctx: _PlanContext, allocation: dict[str, float]
+) -> dict[str, float]:
+    weights = _normalize_allocation(ctx.args, allocation)
+    weights_list = [weights[name] for name in ctx.accounts]
+    year_plan = ctx.year_plans[0] if ctx.year_plans else None
+    if year_plan is None:
+        return _effective_cash_allocation(ctx.args, allocation)
+    balances = [0.0] * len(ctx.accounts)
+    contributions, _ = _fast_allocate_year(
+        ctx, year_plan, weights_list, balances
+    )
+    cash_by_account = []
+    for index, name in enumerate(ctx.accounts):
+        base = ctx.bases[index]
+        amount = contributions[index]
+        if base == "solo_401k":
+            owner_idx = ctx.account_owner[index]
+            amount = _fast_pretax_cost(
+                ctx,
+                year_plan,
+                year_plan.owner_income[owner_idx],
+                year_plan.owner_before_tax[owner_idx],
+                amount,
+            )
+        cash_by_account.append(max(0.0, amount))
+    total = sum(cash_by_account)
+    if total <= 0.0:
+        return weights
+    return {
+        name: cash_by_account[index] / total
+        for index, name in enumerate(ctx.accounts)
+    }
+
+
+def _fast_roth_ira_contribution(
+    ctx: _PlanContext, allocation: dict[str, float]
+) -> float:
+    if not ctx.year_plans:
+        return _roth_ira_contribution(ctx.args, allocation)
+    weights = _normalize_allocation(ctx.args, allocation)
+    weights_list = [weights[name] for name in ctx.accounts]
+    balances = [0.0] * len(ctx.accounts)
+    contributions, _ = _fast_allocate_year(
+        ctx, ctx.year_plans[0], weights_list, balances
+    )
+    total = 0.0
+    for index in ctx.roth_ira_indices:
+        total += contributions[index]
+    return total
+
+
+def _simulate_compact_fixed(
+    ctx: _PlanContext,
+    weights: dict[str, float],
+    stock_returns: list[float],
+    inflation_rates: list[float],
+    retirement_start_age_override=None,
+    retirement_monthly_expenses_override=None,
+) -> dict:
+    args = ctx.args
+    years = ctx.years
+    account_names = ctx.accounts
+    bases = ctx.bases
+    account_count = len(account_names)
+    weights_list = [weights[name] for name in account_names]
+    emergency_indices = ctx.emergency_indices
+    brokerage_indices = ctx.brokerage_indices
+    solo_indices = ctx.solo_indices
+
+    starting_balances, starting_basis = _starting_balances(args)
+    balances = [starting_balances[name] for name in account_names]
+    basis = []
+    for name, base in zip(account_names, bases):
+        if base in BASIS_ACCOUNTS:
+            basis.append(starting_basis.get(name, starting_balances[name]))
+        else:
+            basis.append(0.0)
+    initial_investment = sum(balances)
+
+    retirement_start_age = (
+        float(retirement_start_age_override)
+        if retirement_start_age_override is not None
+        else ctx.retirement_start_age
+    )
+    if retirement_monthly_expenses_override is not None:
+        retirement_expense_mode = "monthly"
+        retirement_expense_value = float(retirement_monthly_expenses_override)
+    else:
+        retirement_expense_mode = ctx.retirement_expense_mode
+        retirement_expense_value = ctx.retirement_expense_value
+    continue_contributing = ctx.continue_contributing
+
+    npv_cash_flow = -initial_investment
+    retirement_shortfall = 0.0
+    retirement_months = 0
+    warning_count = 0
+    total_taxes_paid = 0.0
+    rmd_total = 0.0
+    rmd_tax_total = 0.0
+    rmd_reinvested = 0.0
+    conversion_tax_total = 0.0
+    harvested_total = 0.0
+    harvesting_history = []
+    min_emergency = float("inf")
+    peak = 0.0
+    max_drawdown = 0.0
+    emergency_return = ctx.emergency_monthly_return
+    dividend_yield = ctx.dividend_monthly_yield
+    disc_month = ctx.disc_month
+    state_rate = ctx.state_rate
+    pay_brokerage = ctx.tax_pay_brokerage
+    pay_emergency = ctx.tax_pay_emergency
+    rmd_reinvest = ctx.rmd_reinvest
+    owner_counts = ctx.owner_counts
+    account_owner = ctx.account_owner
+    account_kinds = ctx.account_kinds
+    ltcg_zero_rate = ctx.ltcg_zero_rate
+    ltcg_fifteen_rate = ctx.ltcg_fifteen_rate
+    ltcg_twenty_rate = ctx.ltcg_twenty_rate
+    ltcg_state_rate = ctx.ltcg_state_rate
+    retirement_inflation_factor = 1.0
+
+    for year in range(years):
+        year_plan = ctx.year_plans[year]
+        brackets = year_plan.brackets
+        age = year_plan.age
+        year_inflation_factor = year_plan.infl
+        rmd_basis_balance = 0.0
+        for index in solo_indices:
+            rmd_basis_balance += balances[index]
+        retired_for_year = (
+            retirement_start_age is not None
+            and age >= retirement_start_age
+            and not continue_contributing
+        )
+        if retired_for_year:
+            contributions = [0.0] * account_count
+            employer_by_owner = [0.0] * owner_counts
+        else:
+            contributions, employer_by_owner = _fast_allocate_year(
+                ctx, year_plan, weights_list, balances
+            )
+
+        income_for_year = year_plan.income
+        expenses_for_year = year_plan.expenses
+        annual_cash_contribution = 0.0
+        for index in range(account_count):
+            contribution = contributions[index]
+            if contribution == 0.0:
+                continue
+            if bases[index] == "solo_401k":
+                annual_cash_contribution += _fast_pretax_cost(
+                    ctx,
+                    year_plan,
+                    income_for_year,
+                    year_plan.total_before_tax,
+                    contribution,
+                )
+            else:
+                annual_cash_contribution += contribution
+        solo_contribution = 0.0
+        for index in solo_indices:
+            solo_contribution += contributions[index]
+        taxable_income = income_for_year - ctx.std_ded * year_inflation_factor
+        taxable_income -= solo_contribution
+        taxable_income = max(taxable_income, 0.0)
+        annual_income_tax = _fast_income_tax(
+            income_for_year,
+            solo_contribution,
+            brackets,
+            ctx.std_ded * year_inflation_factor,
+            ctx.state_ded * year_inflation_factor,
+            state_rate,
+        )
+        year_taxes = annual_income_tax
+        year_shortfall = 0.0
+        monthly_contributions = [value / 12.0 for value in contributions]
+        for index in solo_indices:
+            monthly_contributions[index] += (
+                employer_by_owner[account_owner[index]] / 12.0
+            )
+        monthly_cash_contribution = annual_cash_contribution / 12.0
+        emergency_tax_rate = (
+            marginal_ordinary_rate(taxable_income, brackets) + state_rate
+        )
+        zero_limit = year_plan.zero_limit
+        fifteen_limit = year_plan.fifteen_limit
+
+        for month in range(year * 12, (year + 1) * 12):
+            npv_cash_flow -= monthly_cash_contribution / disc_month[month]
+            stock_return = stock_returns[month]
+            inflation_rate = inflation_rates[month]
+            month_tax = 0.0
+            for index in range(account_count):
+                contribution = monthly_contributions[index]
+                before_return = balances[index] + contribution
+                kind = account_kinds[index]
+                if kind == 0:
+                    interest = before_return * emergency_return
+                    tax_piece = interest * emergency_tax_rate
+                    if tax_piece > 0.0:
+                        month_tax += tax_piece
+                    new_balance = before_return + interest * (1.0 - emergency_tax_rate)
+                    balances[index] = max(0.0, new_balance)
+                elif kind == 1:
+                    dividend = before_return * dividend_yield
+                    dividend = max(dividend, 0.0)
+                    if dividend > 0.0:
+                        ordinary = taxable_income
+                        ordinary = max(ordinary, 0.0)
+                        zero_room = zero_limit - ordinary
+                        if zero_room <= 0.0:
+                            zero_amount = 0.0
+                        elif dividend < zero_room:
+                            zero_amount = dividend
+                        else:
+                            zero_amount = zero_room
+                        remaining_gain = dividend - zero_amount
+                        fifteen_base = (
+                            max(zero_limit, ordinary)
+                        )
+                        fifteen_room = fifteen_limit - fifteen_base
+                        if fifteen_room <= 0.0:
+                            fifteen_amount = 0.0
+                        elif remaining_gain < fifteen_room:
+                            fifteen_amount = remaining_gain
+                        else:
+                            fifteen_amount = fifteen_room
+                        twenty_amount = remaining_gain - fifteen_amount
+                        dividend_tax = (
+                            zero_amount * ltcg_zero_rate
+                            + fifteen_amount * ltcg_fifteen_rate
+                            + twenty_amount * ltcg_twenty_rate
+                            + dividend * ltcg_state_rate
+                        )
+                    else:
+                        dividend_tax = 0.0
+                    month_tax += dividend_tax
+                    new_balance = before_return * (1.0 + stock_return) - dividend_tax
+                    balances[index] = max(0.0, new_balance)
+                    basis_add = dividend - dividend_tax
+                    basis_add = max(basis_add, 0.0)
+                    basis[index] += contribution + basis_add
+                else:
+                    new_balance = before_return * (1.0 + stock_return)
+                    balances[index] = max(0.0, new_balance)
+                    if kind == 3:
+                        basis[index] += contribution
+            current_age = ctx.start_age + month / 12.0
+            if retirement_start_age is not None and current_age >= retirement_start_age:
+                retirement_months += 1
+                if retirement_expense_mode == "monthly":
+                    configured_expenses = retirement_expense_value
+                elif retirement_expense_mode == "annual":
+                    configured_expenses = retirement_expense_value / 12.0
+                else:
+                    configured_expenses = expenses_for_year / 12.0
+                month_expense = configured_expenses * retirement_inflation_factor
+                month_expense = max(month_expense, 0.0)
+                if (
+                    current_age >= ctx.social_security_claim_age
+                    and ctx.social_security_benefit > 0.0
+                ):
+                    social_security = (
+                        ctx.social_security_benefit
+                        * retirement_inflation_factor
+                        / 12.0
+                    )
+                else:
+                    social_security = 0.0
+                need = month_expense - social_security
+                need = max(need, 0.0)
+                raised, withdrawal_tax, withdraw_warnings = _fast_withdraw(
+                    ctx,
+                    year_plan,
+                    balances,
+                    basis,
+                    need,
+                    current_age,
+                    taxable_income,
+                )
+                month_tax += withdrawal_tax
+                warning_count += withdraw_warnings
+                if raised < need:
+                    shortfall = need - raised
+                    year_shortfall += shortfall
+                    retirement_shortfall += shortfall
+                npv_cash_flow += raised / disc_month[month + 1]
+            year_taxes += month_tax
+            retirement_inflation_factor *= max(0.01, 1.0 + inflation_rate)
+            gross_value = sum(balances)
+            portfolio_value = gross_value / disc_month[month + 1]
+            emergency_value = 0.0
+            for index in emergency_indices:
+                emergency_value += balances[index]
+            min_emergency = min(min_emergency, emergency_value)
+            peak = max(peak, portfolio_value)
+            if peak > 0.0:
+                drawdown = (peak - portfolio_value) / peak
+                max_drawdown = max(max_drawdown, drawdown)
+
+        total_brokerage = 0.0
+        for index in brokerage_indices:
+            total_brokerage += balances[index]
+        brokerage_gains = []
+        total_brokerage_gain = 0.0
+        for index in brokerage_indices:
+            gain = balances[index] - basis[index]
+            gain = max(gain, 0.0)
+            brokerage_gains.append(gain)
+            total_brokerage_gain += gain
+        harvested = 0.0
+        harvest_tax = 0.0
+        if total_brokerage_gain > 0.0:
+            harvested = _fast_harvest_request(
+                ctx, year_plan, total_brokerage_gain, taxable_income
+            )
+        if harvested > 0.0:
+            harvest_tax = _fast_ltcg_tax(
+                ctx, year_plan, harvested, taxable_income
+            )
+            for pos, index in enumerate(brokerage_indices):
+                balance_share = (
+                    balances[index] / total_brokerage
+                    if total_brokerage > 0.0
+                    else 0.0
+                )
+                gain_share = (
+                    brokerage_gains[pos] / total_brokerage_gain
+                    if total_brokerage_gain > 0.0
+                    else 0.0
+                )
+                new_balance = balances[index] - harvest_tax * balance_share
+                balances[index] = max(0.0, new_balance)
+                basis[index] += harvested * gain_share
+            harvested_total += harvested
+            zero_room = year_plan.zero_limit - taxable_income
+            zero_room = max(zero_room, 0.0)
+            harvesting_history.append(
+                {
+                    "age": age,
+                    "gain": harvested,
+                    "tax": harvest_tax,
+                    "zero_percent_room": zero_room,
+                }
+            )
+            year_taxes += harvest_tax
+
+        total_solo = 0.0
+        for index in solo_indices:
+            total_solo += balances[index]
+        conversion = min(total_solo, year_plan.conversion_amount)
+        conversion_tax = 0.0
+        if conversion > 0.0:
+            conversion_tax = _fast_incremental_ordinary_tax(
+                ctx, year_plan, conversion, taxable_income
+            )
+            for index in solo_indices:
+                share = balances[index] / total_solo if total_solo > 0.0 else 0.0
+                amount = conversion * share
+                balances[index] -= amount
+                roth_name = f"roth_ira_{ctx.owners[account_owner[index]]}"
+                roth_index = account_names.index(roth_name)
+                balances[roth_index] += amount
+                basis[roth_index] += amount
+            unpaid_conversion_tax = conversion_tax
+            for base_indices in (pay_brokerage, pay_emergency):
+                if unpaid_conversion_tax <= 1e-9:
+                    break
+                for index in base_indices:
+                    if unpaid_conversion_tax <= 1e-9:
+                        break
+                    available = balances[index]
+                    available = max(available, 0.0)
+                    payment = min(unpaid_conversion_tax, available)
+                    balances[index] = available - payment
+                    if bases[index] == "brokerage" and available > 0.0:
+                        cost_ratio = basis[index] / available
+                        cost_ratio = min(cost_ratio, 1.0)
+                        cost_ratio = max(cost_ratio, 0.0)
+                        new_basis = basis[index] - payment * cost_ratio
+                        basis[index] = max(0.0, new_basis)
+                    unpaid_conversion_tax -= payment
+            if unpaid_conversion_tax > 1e-9:
+                warning_count += 1
+            conversion_tax_total += conversion_tax
+            year_taxes += conversion_tax
+
+        rmd_factor = year_plan.rmd_factor
+        rmd_tax = 0.0
+        total_solo_now = 0.0
+        for index in solo_indices:
+            total_solo_now += balances[index]
+        if math.isfinite(rmd_factor) and rmd_basis_balance > 0.0:
+            rmd = rmd_basis_balance / rmd_factor
+            rmd = min(rmd, total_solo_now)
+        else:
+            rmd = 0.0
+        if rmd > 0.0:
+            rmd_tax = _fast_incremental_ordinary_tax(
+                ctx, year_plan, rmd, taxable_income
+            )
+            net_rmd = rmd - rmd_tax
+            net_rmd = max(net_rmd, 0.0)
+            rmd_shares = {}
+            for index in solo_indices:
+                owner = ctx.owners[account_owner[index]]
+                share = (
+                    balances[index] / total_solo_now
+                    if total_solo_now > 0.0
+                    else 0.0
+                )
+                rmd_shares[owner] = share
+            for index in solo_indices:
+                owner = ctx.owners[account_owner[index]]
+                new_balance = balances[index] - rmd * rmd_shares[owner]
+                balances[index] = max(0.0, new_balance)
+            if rmd_reinvest:
+                for index in brokerage_indices:
+                    owner = ctx.owners[account_owner[index]]
+                    amount = net_rmd * rmd_shares.get(owner, 0.0)
+                    balances[index] += amount
+                    basis[index] += amount
+                    rmd_reinvested += amount
+            rmd_total += rmd
+            rmd_tax_total += rmd_tax
+            year_taxes += rmd_tax
+            if not rmd_reinvest:
+                npv_cash_flow += net_rmd / disc_month[(year + 1) * 12]
+            portfolio_value = sum(balances) / disc_month[(year + 1) * 12]
+            peak = max(peak, portfolio_value)
+            if peak > 0.0:
+                drawdown = (peak - portfolio_value) / peak
+                max_drawdown = max(max_drawdown, drawdown)
+        if year_shortfall > 0.0:
+            warning_count += 1
+        total_taxes_paid += year_taxes
+
+    balances_dict = dict(zip(account_names, balances))
+    basis_dict = {
+        name: basis[index]
+        for index, name in enumerate(account_names)
+        if bases[index] in BASIS_ACCOUNTS
+    }
+    terminal = _terminal_after_tax_value(args, balances_dict, basis_dict, years)
+    final_value = terminal["final_value"]
+    if years > 0:
+        min_emergency_value = min_emergency
+    else:
+        min_emergency_value = sum(
+            balances[index] for index in emergency_indices
+        )
+    npv = npv_cash_flow + final_value / ctx.disc_year_end
+    total_tax_cost = (
+        terminal["terminal_cost"] + rmd_tax_total + conversion_tax_total
+    )
+    return {
+        "npv": npv,
+        "final_value": final_value,
+        "terminal_tax": terminal["terminal_tax"],
+        "early_withdrawal_penalty": terminal["early_withdrawal_penalty"],
+        "terminal_cost": terminal["terminal_cost"],
+        "rmd_tax": rmd_tax_total,
+        "roth_conversion_tax": conversion_tax_total,
+        "total_tax_cost": total_tax_cost,
+        "min_emergency": min_emergency_value,
+        "max_drawdown": max_drawdown,
+        "retirement_success": float(
+            retirement_months == 0 or retirement_shortfall <= 1e-9
+        ),
+        "retirement_shortfall": retirement_shortfall,
+        "warning_count": float(warning_count),
+        "total_taxes_paid": total_taxes_paid + terminal["terminal_cost"],
+        "ltcg_harvested": harvested_total,
+        "ltcg_harvesting": harvesting_history,
+    }
+
+
 def simulate_strategy(
     args: dict,
     order: tuple[str, ...],
@@ -1987,10 +3172,12 @@ def _monte_carlo_options(
     return simulations, seed
 
 
-def _run_trials(payloads, trial_runner, workers: int):
+def _run_trials(payloads, trial_runner, workers: int, executor=None):
+    if executor is not None:
+        return list(executor.map(trial_runner, payloads))
     if workers > 1:
-        with ProcessPoolExecutor(max_workers=workers) as executor:
-            return list(executor.map(trial_runner, payloads))
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(trial_runner, payloads))
     return [trial_runner(payload) for payload in payloads]
 
 
@@ -2029,16 +3216,10 @@ def _run_allocation_trial(
     payload: tuple[dict, int, list[dict[str, float]]],
 ) -> list[dict]:
     args, seed, allocations = payload
+    ctx = _prepare_plan(args)
     stock, inflation = make_market_paths(args, random.Random(seed))
     return [
-        _compact_result(
-            simulate_allocation(
-                args,
-                allocation,
-                stock_returns=stock,
-                inflation_rates=inflation,
-            )
-        )
+        _simulate_compact_fixed(ctx, allocation, stock, inflation)
         for allocation in allocations
     ]
 
@@ -2067,19 +3248,19 @@ def _retirement_success_trial(
     payload: tuple[dict, int, dict[str, float], list[tuple[int, int]]],
 ) -> list[float]:
     args, seed, allocation, scenarios = payload
+    ctx = _prepare_plan(args)
     stock, inflation = make_market_paths(args, random.Random(seed))
     results = []
     for retirement_age, monthly_expenses in scenarios:
-        scenario_args = args.copy()
-        scenario_args["retirement_start_age"] = retirement_age
-        scenario_args["retirement_monthly_expenses"] = monthly_expenses
-        result = simulate_allocation(
-            scenario_args,
+        result = _simulate_compact_fixed(
+            ctx,
             allocation,
-            stock_returns=stock,
-            inflation_rates=inflation,
+            stock,
+            inflation,
+            retirement_start_age_override=retirement_age,
+            retirement_monthly_expenses_override=monthly_expenses,
         )
-        results.append(float(result["retirement_success"]))
+        results.append(result["retirement_success"])
     return results
 
 
@@ -2098,6 +3279,7 @@ def retirement_success_table(
         int(args["projection_years"]),
         81 - _starting_age(args),
     )
+    allocation = _normalize_allocation(args, allocation)
     ages = list(range(40, 81, 2))
     scenarios = [(age, expense) for age in ages for expense in expenses]
     if not scenarios:
@@ -2164,8 +3346,18 @@ def _summary_is_preferred(
         if fraction > 0.0 and _near_tie(
             candidate_score, incumbent_score, fraction
         ):
-            candidate_ira = _roth_ira_contribution(args, candidate["allocation"])
-            incumbent_ira = _roth_ira_contribution(args, incumbent["allocation"])
+            candidate_ira = candidate.get("_roth_ira_contribution")
+            if candidate_ira is None:
+                candidate_ira = _roth_ira_contribution(
+                    args, candidate["allocation"]
+                )
+                candidate["_roth_ira_contribution"] = candidate_ira
+            incumbent_ira = incumbent.get("_roth_ira_contribution")
+            if incumbent_ira is None:
+                incumbent_ira = _roth_ira_contribution(
+                    args, incumbent["allocation"]
+                )
+                incumbent["_roth_ira_contribution"] = incumbent_ira
             if candidate_ira != incumbent_ira:
                 return candidate_ira > incumbent_ira
     return candidate_score > incumbent_score + 1e-9
@@ -2194,6 +3386,7 @@ def _summarize_allocations(
         [_objective_value(result, objective) for result in trial] for trial in trials
     ]
     best_counts = _best_counts(score_trials)
+    plan_context = _prepare_plan(args)
 
     for index, allocation in enumerate(allocations):
         results = [trial[index] for trial in trials]
@@ -2255,6 +3448,9 @@ def _summarize_allocations(
                 "objective": objective,
                 "score": score,
                 "probability_best": best_counts[index] / len(trials),
+                "_roth_ira_contribution": _fast_roth_ira_contribution(
+                    plan_context, allocation
+                ),
             }
         )
     return summaries
@@ -2267,18 +3463,38 @@ def run_allocation_monte_carlo(
     seed: int | None = None,
     workers: int = DEFAULT_WORKERS,
     objective: str = "median",
+    executor=None,
 ) -> tuple[list[dict], list[list[dict]]]:
     """Evaluate fixed dollar splits using common monthly market paths."""
     if objective not in ALLOCATION_OBJECTIVES:
         raise ValueError(f"objective must be one of {ALLOCATION_OBJECTIVES}")
     simulations, seed = _monte_carlo_options(args, simulations, seed)
     normalized = [_normalize_allocation(args, allocation) for allocation in allocations]
+    allocation_count = len(normalized)
+    if workers > 1 and allocation_count > 1:
+        desired_tasks = max(1, workers * 4)
+        chunk_size = math.ceil(allocation_count * simulations / desired_tasks)
+        chunk_size = max(8, min(allocation_count, chunk_size))
+        chunks = [
+            normalized[start : start + chunk_size]
+            for start in range(0, allocation_count, chunk_size)
+        ]
+    else:
+        chunks = [normalized]
     payloads = (
-        (args, _derive_seed(seed, index), normalized) for index in range(simulations)
+        (args, _derive_seed(seed, index), chunk)
+        for index in range(simulations)
+        for chunk in chunks
     )
-    trials = _run_trials(payloads, _run_allocation_trial, workers)
+    trial_results = _run_trials(payloads, _run_allocation_trial, workers, executor)
+    trials = [[] for _ in range(simulations)]
+    position = 0
+    for index in range(simulations):
+        for _ in chunks:
+            trials[index].extend(trial_results[position])
+            position += 1
 
-    raw = [[trial[index] for trial in trials] for index in range(len(normalized))]
+    raw = [[trial[index] for trial in trials] for index in range(allocation_count)]
     summaries = _summarize_allocations(args, normalized, trials, objective)
     remaining = list(range(len(summaries)))
     order = []
@@ -2372,85 +3588,222 @@ def optimize_allocation(
         )
         return allocation, summaries[0]
 
+    configured_simulations = (
+        int(simulations)
+        if simulations is not None
+        else int(args["optimization_simulations"])
+    )
+    screening_simulations = max(
+        1,
+        int(args.get("optimization_screening_simulations", 8)),
+    )
+    search_simulations = min(configured_simulations, screening_simulations)
     step = max(
         float(args.get("optimization_step", 1000.0)),
         annual_savings / 200.0,
     )
     passes = max(1, int(args.get("optimization_passes", 3)))
-    starts = [
+    max_starts = max(1, int(args.get("optimization_starts", 4)))
+    raw_starts = [
         _effective_cash_allocation(args, _normalize_allocation(args, start))
         for start in _seed_allocations(args)
     ]
+    starts = []
+    seen_starts = set()
+    account_names = _account_names(args)
+    for start in raw_starts:
+        raw_key = tuple(round(start[name], 12) for name in account_names)
+        if raw_key not in seen_starts:
+            seen_starts.add(raw_key)
+            starts.append(start)
     cache = {}
+    canonical_cache = {}
+    plan_context = _prepare_plan(args)
 
     def key(allocation):
-        return tuple(round(allocation[name], 12) for name in _account_names(args))
+        return tuple(round(allocation[name], 12) for name in account_names)
 
     def canonical(candidate):
-        return _effective_cash_allocation(
-            args, _normalize_allocation(args, candidate)
-        )
+        raw_key = key(candidate)
+        cached = canonical_cache.get(raw_key)
+        if cached is not None:
+            return cached
+        result = _fast_canonicalize(plan_context, candidate)
+        canonical_cache[raw_key] = result
+        return result
 
-    def evaluate(candidates):
-        normalized = [canonical(candidate) for candidate in candidates]
-        unique = []
-        for candidate in normalized:
-            if key(candidate) not in cache:
-                cache[key(candidate)] = None
-                unique.append(candidate)
-        if unique:
-            summaries, _ = run_allocation_monte_carlo(
+    executor = (
+        ProcessPoolExecutor(max_workers=workers) if workers > 1 else None
+    )
+    try:
+
+        def evaluate(candidates):
+            normalized = [canonical(candidate) for candidate in candidates]
+            unique = []
+            for candidate in normalized:
+                if key(candidate) not in cache:
+                    cache[key(candidate)] = None
+                    unique.append(candidate)
+            if unique:
+                summaries, _ = run_allocation_monte_carlo(
+                    args,
+                    unique,
+                    simulations=search_simulations,
+                    seed=seed,
+                    workers=workers,
+                    objective=objective,
+                    executor=executor,
+                )
+                by_key = {
+                    key(summary["allocation"]): summary for summary in summaries
+                }
+                cache.update(
+                    {key(candidate): by_key[key(candidate)] for candidate in unique}
+                )
+            return [cache[key(candidate)] for candidate in normalized]
+
+        def transfer_candidate(current, source, target, transfer_steps):
+            candidate = current.copy()
+            transfer = transfer_steps * step
+            candidate[source] -= transfer / annual_savings
+            candidate[target] += transfer / annual_savings
+            return candidate
+
+        start_summaries = evaluate(starts)
+        remaining_starts = list(range(len(starts)))
+        ordered_starts = []
+        while remaining_starts and len(ordered_starts) < max_starts:
+            preferred = remaining_starts[0]
+            for index in remaining_starts[1:]:
+                if _summary_is_preferred(
+                    args, start_summaries[index], start_summaries[preferred], objective
+                ):
+                    preferred = index
+            ordered_starts.append(preferred)
+            remaining_starts.remove(preferred)
+        best_index = ordered_starts[0]
+        best_allocation = starts[best_index]
+        best_summary = start_summaries[best_index]
+        for start_index in ordered_starts:
+            current = starts[start_index]
+            current_summary = start_summaries[start_index]
+            for _ in range(passes):
+                coarse_candidates = []
+                coarse_ranges = []
+                for source in account_names:
+                    source_cash = current[source] * annual_savings
+                    if source_cash < step:
+                        continue
+                    max_steps = int((source_cash + 1e-9) / step)
+                    if max_steps < 1:
+                        continue
+                    for target in account_names:
+                        if target == source:
+                            continue
+                        if max_steps <= 10:
+                            for transfer_steps in range(1, max_steps + 1):
+                                coarse_candidates.append(
+                                    transfer_candidate(
+                                        current, source, target, transfer_steps
+                                    )
+                                )
+                            continue
+                        coarse_step = max(1, math.ceil(max_steps / 4))
+                        points = list(
+                            range(coarse_step, max_steps + 1, coarse_step)
+                        )
+                        if not points or points[-1] != max_steps:
+                            points.append(max_steps)
+                        point_start = len(coarse_candidates)
+                        for transfer_steps in points:
+                            coarse_candidates.append(
+                                transfer_candidate(
+                                    current, source, target, transfer_steps
+                                )
+                            )
+                        coarse_ranges.append(
+                            (
+                                source,
+                                target,
+                                max_steps,
+                                points,
+                                point_start,
+                            )
+                        )
+                if not coarse_candidates:
+                    break
+                coarse_summaries = evaluate(coarse_candidates)
+                all_summaries = coarse_summaries
+                if coarse_ranges:
+                    fine_candidates = []
+                    for (
+                        source,
+                        target,
+                        max_steps,
+                        points,
+                        point_start,
+                    ) in coarse_ranges:
+                        point_summaries = coarse_summaries[
+                            point_start : point_start + len(points)
+                        ]
+                        preferred_point = _preferred_summary_index(
+                            args, point_summaries, objective
+                        )
+                        point_index = points[preferred_point]
+                        previous_points = [0] + points
+                        position = previous_points.index(point_index)
+                        lower = previous_points[position - 1]
+                        upper = (
+                            previous_points[position + 1]
+                            if position + 1 < len(previous_points)
+                            else max_steps
+                        )
+                        if upper <= lower:
+                            continue
+                        for transfer_steps in range(lower + 1, upper):
+                            if transfer_steps in points:
+                                continue
+                            fine_candidates.append(
+                                transfer_candidate(
+                                    current, source, target, transfer_steps
+                                )
+                            )
+                    if fine_candidates:
+                        all_summaries = coarse_summaries + evaluate(
+                            fine_candidates
+                        )
+                candidate_index = _preferred_summary_index(
+                    args, all_summaries, objective
+                )
+                candidate_summary = all_summaries[candidate_index]
+                if not _summary_is_preferred(
+                    args, candidate_summary, current_summary, objective
+                ):
+                    break
+                current = candidate_summary["allocation"]
+                current_summary = candidate_summary
+            if _summary_is_preferred(
+                args, current_summary, best_summary, objective
+            ):
+                best_allocation = current
+                best_summary = current_summary
+        if configured_simulations > search_simulations:
+            full_summaries, _ = run_allocation_monte_carlo(
                 args,
-                unique,
-                simulations=simulations,
+                [best_allocation],
+                simulations=configured_simulations,
                 seed=seed,
                 workers=workers,
                 objective=objective,
+                executor=executor,
             )
-            by_key = {key(summary["allocation"]): summary for summary in summaries}
-            cache.update(
-                {key(candidate): by_key[key(candidate)] for candidate in unique}
-            )
-        return [cache[key(candidate)] for candidate in normalized]
-
-    best_allocation = starts[0]
-    best_summary = evaluate([best_allocation])[0]
-    for start in starts:
-        current = start
-        current_summary = evaluate([current])[0]
-        for _ in range(passes):
-            candidates = []
-            for source in _account_names(args):
-                source_cash = current[source] * annual_savings
-                if source_cash < step:
-                    continue
-                for target in _account_names(args):
-                    if target == source:
-                        continue
-                    transfer = step
-                    while transfer <= source_cash + 1e-9:
-                        candidate = current.copy()
-                        candidate[source] -= transfer / annual_savings
-                        candidate[target] += transfer / annual_savings
-                        candidates.append(candidate)
-                        transfer += step
-            if not candidates:
-                break
-            candidate_summaries = evaluate(candidates)
-            candidate_index = _preferred_summary_index(
-                args, candidate_summaries, objective
-            )
-            candidate_summary = candidate_summaries[candidate_index]
-            if not _summary_is_preferred(
-                args, candidate_summary, current_summary, objective
-            ):
-                break
-            current = candidate_summary["allocation"]
-            current_summary = candidate_summary
-        if _summary_is_preferred(args, current_summary, best_summary, objective):
-            best_allocation = current
-            best_summary = current_summary
-    return best_allocation, best_summary
+            full_summary = full_summaries[0]
+            full_summary["allocation"] = best_allocation
+            best_summary = full_summary
+        return best_allocation, best_summary
+    finally:
+        if executor is not None:
+            executor.shutdown()
 
 
 def _allocation_with_dollars(args: dict, allocation: dict[str, float]) -> str:
@@ -2681,6 +4034,8 @@ def default_config() -> dict:
         "monte_carlo_simulations": 1000,
         "monte_carlo_seed": 42,
         "optimization_simulations": 50,
+        "optimization_screening_simulations": 8,
+        "optimization_starts": 4,
         "optimization_step": 1000.0,
         "optimization_passes": 3,
         "near_tie_npv_fraction": 0.01,

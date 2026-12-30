@@ -3,6 +3,7 @@
 import os
 
 import pytest
+
 import savings
 
 os.chdir(os.path.dirname(__file__))
@@ -905,6 +906,79 @@ def test_compact_result_keeps_harvest_details():
     compact = savings._compact_result(result)
     assert compact["ltcg_harvested"] == pytest.approx(1000.0)
     assert compact["ltcg_harvesting"][0]["gain"] == pytest.approx(1000.0)
+
+
+def test_fast_compact_simulation_matches_detailed_retirement_path():
+    args = make_args(
+        annual_savings=18000.0,
+        starting_age=55,
+        projection_years=20,
+        retirement_start_age=60,
+        retirement_monthly_expenses=3500.0,
+        roth_conversions=[
+            {"start_age": 60, "duration": 5, "annual_amount": 10000}
+        ],
+        ltcg_harvesting="0%",
+        hsa_eligible=True,
+        hsa_limit=4000.0,
+        hsa_family_limit=8000.0,
+        hsa_family=True,
+        owner={
+            "jacob": {
+                "brokerage_balance": 50000.0,
+                "brokerage_basis": 20000.0,
+                "solo_401k_balance": 100000.0,
+                "roth_ira_balance": 10000.0,
+                "hsa_balance": 5000.0,
+            },
+            "dorothy": {"roth_ira_balance": 8000.0},
+        },
+        roth_401k_balance=5000.0,
+        roth_401k_basis=5000.0,
+        emergency_fund_balance=20000.0,
+        emergency_fund_target=30000.0,
+        social_security_annual_benefit=20000.0,
+        stock_volatility=0.15,
+        inflation_volatility=0.02,
+    )
+    allocation = {
+        name: float(
+            name in {"roth_ira_jacob", "roth_401k_dorothy"}
+        )
+        for name in savings._account_names(args)
+    }
+    stock, inflation = savings.make_market_paths(args, savings.random.Random(7))
+    detailed = savings._compact_result(
+        savings.simulate_allocation(
+            args,
+            allocation,
+            stock_returns=stock,
+            inflation_rates=inflation,
+        )
+    )
+    compact = savings._simulate_compact_fixed(
+        savings._prepare_plan(args),
+        savings._normalize_allocation(args, allocation),
+        stock,
+        inflation,
+    )
+    for key in (
+        "npv",
+        "final_value",
+        "terminal_tax",
+        "early_withdrawal_penalty",
+        "rmd_tax",
+        "roth_conversion_tax",
+        "total_tax_cost",
+        "min_emergency",
+        "max_drawdown",
+        "retirement_success",
+        "retirement_shortfall",
+        "warning_count",
+        "total_taxes_paid",
+        "ltcg_harvested",
+    ):
+        assert compact[key] == pytest.approx(detailed[key], abs=1e-4)
 
 
 def test_harvest_plan_rows_uses_mean_gain_when_harvested():
