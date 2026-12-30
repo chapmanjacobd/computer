@@ -31,6 +31,7 @@ Keys:
     v       toggle full/unchanged context
     s       skip this conflict, S skip the rest of this file
     u       cancel a preview first, then undo the previous resolution
+    x       abort the merge, rebase, or cherry-pick (press x twice)
     q       quit (progress so far is saved)
 """
 
@@ -45,6 +46,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 from git_io import configure_stdio
 
@@ -158,6 +160,10 @@ def blank_only(lines):
 
 class MergeConflict(Exception):
     """Both sides rewrote the same base lines, so neither change can be applied."""
+
+
+class OperationAborted(Exception):
+    """The user aborted the in-progress merge or rebase from the resolver."""
 
 
 def edit_script(base, side):
@@ -753,6 +759,47 @@ def stage(root, rel):
     return True
 
 
+def abort_in_progress(root):
+    """Abort the current operation; return (aborted, detail)."""
+    result = git(["rev-parse", "--absolute-git-dir"], root)
+    if result.returncode != 0:
+        return False, "not inside a Git repository"
+    git_dir = Path(result.stdout.strip())
+    command = None
+    if (git_dir / "rebase-merge").is_dir():
+        command = ["rebase", "--abort"]
+    elif (git_dir / "rebase-apply").is_dir():
+        if (git_dir / "rebase-apply" / "applying").exists():
+            command = ["am", "--abort"]
+        else:
+            command = ["rebase", "--abort"]
+    elif (git_dir / "REVERT_HEAD").exists():
+        command = ["revert", "--abort"]
+    elif (git_dir / "CHERRY_PICK_HEAD").exists():
+        command = ["cherry-pick", "--abort"]
+    elif (git_dir / "sequencer").is_dir():
+        todo = git_dir / "sequencer" / "todo"
+        first_line = ""
+        try:
+            first_line = todo.read_text(
+                encoding="utf-8", errors="surrogateescape"
+            ).splitlines()[0]
+        except (OSError, IndexError):
+            pass
+        if first_line.startswith("revert "):
+            command = ["revert", "--abort"]
+        else:
+            command = ["cherry-pick", "--abort"]
+    elif (git_dir / "MERGE_HEAD").exists():
+        command = ["merge", "--abort"]
+    if command is None:
+        return False, "no merge, rebase, cherry-pick, or revert is in progress"
+    aborted = git(command, root)
+    if aborted.returncode != 0:
+        return False, aborted.stderr.strip() or f"git {' '.join(command)} failed"
+    return True, ""
+
+
 def edit_file(path, line_no):
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
     cmd = shlex.split(editor)
@@ -784,7 +831,7 @@ def key_legend(previewing=False):
         "   [m]erge   [n]either   [a] base\n"
         f" {enter}   [e]dit (applies a preview)\n"
         " [d] raw view   [v] full context   [s]kip   [S]kip file"
-        "   [u]ndo   [?] help   [q]uit"
+        "   [u]ndo   [x] abort   [?] help   [q]uit"
     )
 
 
@@ -837,6 +884,7 @@ def resolve_file(root, abs_path, rel, display, opts, style):
     cursor = 0
     resolved = 0
     preview = None
+    pending_abort = False
     initial = parse_conflicts(lines)
     total_conflicts = len(initial)
     had_conflicts = bool(initial)
@@ -873,6 +921,25 @@ def resolve_file(root, abs_path, rel, display, opts, style):
         # Only redraw when the key changed what the screen would show; a key
         # that just prints a notice keeps the conflict and prompt in place.
         redraw = True
+
+        if key == "x":
+            if not pending_abort:
+                pending_abort = True
+                print(
+                    style.marker(
+                        "press x again to abort the operation; any other key cancels"
+                    )
+                )
+                redraw = False
+                continue
+            pending_abort = False
+            aborted, detail = abort_in_progress(root)
+            if aborted:
+                raise OperationAborted()
+            print(style.delete(f"could not abort: {detail}"))
+            redraw = False
+            continue
+        pending_abort = False
 
         if key in ("o", "t", "b", "B", "m", "n", "a"):
             if key == "a" and conf.base is None:
@@ -1041,26 +1108,30 @@ def main(argv):
     settings = Options(not opts.no_stage, opts.full, not opts.raw)
 
     resolved = staged = skipped = 0
-    for rel in rels:
-        abs_path = os.path.join(root, rel)
-        display = os.path.relpath(abs_path, os.getcwd())
-        try:
-            with open(abs_path, "rb") as f:
-                binary = b"\0" in f.read(8192)
-        except OSError as exc:
-            sys.stderr.write(f"{display}: {exc}\n")
-            skipped += 1
-            continue
-        if binary:
-            print(f"{display}: binary file, use 'git mergetool' instead")
-            skipped += 1
-            continue
-        got, quit_now, left, did_stage = resolve_file(root, abs_path, rel, display, settings, style)
-        resolved += got
-        skipped += left
-        staged += int(did_stage)
-        if quit_now:
-            break
+    try:
+        for rel in rels:
+            abs_path = os.path.join(root, rel)
+            display = os.path.relpath(abs_path, os.getcwd())
+            try:
+                with open(abs_path, "rb") as f:
+                    binary = b"\0" in f.read(8192)
+            except OSError as exc:
+                sys.stderr.write(f"{display}: {exc}\n")
+                skipped += 1
+                continue
+            if binary:
+                print(f"{display}: binary file, use 'git mergetool' instead")
+                skipped += 1
+                continue
+            got, quit_now, left, did_stage = resolve_file(root, abs_path, rel, display, settings, style)
+            resolved += got
+            skipped += left
+            staged += int(did_stage)
+            if quit_now:
+                break
+    except OperationAborted:
+        print("\nOperation aborted; the original state was restored.")
+        return 0
 
     if resolved or skipped:
         print(f"\n{resolved} conflict(s) resolved, " f"{staged} file(s) staged, {skipped} conflict(s) left")

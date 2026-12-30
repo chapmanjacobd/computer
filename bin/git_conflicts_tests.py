@@ -835,6 +835,66 @@ def test_quit_leaves_the_conflict_in_place(git_repo, monkeypatch: pytest.MonkeyP
     assert unmerged(repo, "conflict.txt")
 
 
+def test_x_confirmation_aborts_a_conflicted_merge(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pressing x twice restores the repository before the merge."""
+    repo = git_repo
+    conflicted_repo(repo)
+    original = repo.rev_parse()
+    scripted_keys(monkeypatch, ["x", "x"], tty=False)
+
+    assert gc.main([]) == 0
+
+    out = capsys.readouterr().out
+    assert "press x again" in out
+    assert "Operation aborted" in out
+    assert not unmerged(repo, "conflict.txt")
+    assert repo.rev_parse() == original
+    assert repo.file("conflict.txt").read_text() == "main\n"
+
+
+def test_x_once_cancels_when_another_key_is_pressed(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A single x only arms the confirmation; another key cancels it."""
+    repo = git_repo
+    conflicted_repo(repo)
+    scripted_keys(monkeypatch, ["x", "s"], tty=False)
+
+    assert gc.main([]) == 1
+
+    assert "press x again" in capsys.readouterr().out
+    assert unmerged(repo, "conflict.txt")
+    assert "<<<<<<<" in repo.file("conflict.txt").read_text()
+
+
+def test_x_aborts_a_conflicted_rebase(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """x also aborts an in-progress rebase."""
+    repo = git_repo
+    repo.commit_file("file.txt", "base\n", "base")
+    repo.run_git("checkout", "-q", "-b", "side")
+    repo.commit_file("file.txt", "side\n", "side")
+    repo.run_git("checkout", "-q", "main")
+    head = repo.commit_file("file.txt", "main\n", "main")
+    assert repo.run_git("rebase", "side", check=False).returncode != 0
+    assert repo.has_rebase_state()
+    scripted_keys(monkeypatch, ["x", "x"], tty=False)
+
+    assert gc.main([]) == 0
+
+    assert not repo.has_rebase_state()
+    assert repo.rev_parse() == head
+    assert repo.file("file.txt").read_text() == "main\n"
+
+
+def test_key_legend_mentions_abort() -> None:
+    """The footer advertises the abort action."""
+    assert "[x] abort" in gc.key_legend(False)
+
+
 def test_undo_restores_the_previous_conflict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Undo restores the last resolution, and the conflict can be resolved again."""
     text = (
