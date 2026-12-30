@@ -4,14 +4,18 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import os
 import pty
 import re
 import select
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
+import termios
+import tty
 from pathlib import Path
 
 from git_io import configure_stdio
@@ -600,11 +604,42 @@ def _add_patch_prompt_displayed(data):
     return re.search(rb"\]\? (?:\x1b\[[0-9;]*m)*$", data) is not None
 
 
+def _copy_winsize(source_fd, target_fd):
+    """Copy the terminal size between two terminal file descriptors."""
+    try:
+        size = fcntl.ioctl(source_fd, termios.TIOCGWINSZ, b"\0" * 8)
+        fcntl.ioctl(target_fd, termios.TIOCSWINSZ, size)
+    except OSError:
+        pass
+
+
+def _translate_add_patch_input(data):
+    """Translate custom hunk-picker commands for a non-interactive stream."""
+    output = bytearray()
+    for line in data.splitlines(keepends=True):
+        action = add_patch_action(line)
+        if action == "abort":
+            raise KeyboardInterrupt
+        if action == "finish":
+            output.extend(b"q\n")
+            break
+        output.extend(line)
+    return bytes(output)
+
+
+_SPECIAL_LINE_STARTS = b"xqQ \t"
+
+
 def run_add_patch(args, env):
     """Run git add -p, adding abort and finish-all commands to its prompts."""
     command = ["git", *args]
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return subprocess.run(command, env=env, check=False)
+        stream = getattr(sys.stdin, "buffer", sys.stdin)
+        data = stream.read()
+        if isinstance(data, str):
+            data = data.encode()
+        translated = _translate_add_patch_input(data)
+        return subprocess.run(command, env=env, input=translated, check=False)
 
     pid, master_fd = pty.fork()
     if pid == 0:
@@ -618,10 +653,13 @@ def run_add_patch(args, env):
     input_open = True
     master_open = True
     abort_requested = False
-    finish_remaining = False
-    input_buffer = b""
+    at_prompt = False
+    holding = False
+    held_line = b""
     output_tail = b""
     child_status = None
+    saved_termios = None
+    saved_winch = None
 
     def interrupt_child():
         try:
@@ -630,54 +668,113 @@ def run_add_patch(args, env):
             pass
 
     try:
-        while master_open:
-            readable = [master_fd]
-            if input_open:
-                readable.append(stdin_fd)
-            ready, _, _ = select.select(readable, [], [])
+        try:
+            saved_termios = termios.tcgetattr(stdin_fd)
+            tty.setraw(stdin_fd, termios.TCSANOW)
+            _copy_winsize(stdin_fd, master_fd)
+            try:
+                saved_winch = signal.getsignal(signal.SIGWINCH)
 
-            if master_fd in ready:
-                try:
-                    output = os.read(master_fd, 4096)
-                except OSError as exc:
-                    if exc.errno == errno.EIO:
+                def on_winch(signum, frame):
+                    _copy_winsize(stdin_fd, master_fd)
+
+                signal.signal(signal.SIGWINCH, on_winch)
+            except (ValueError, OSError):
+                saved_winch = None
+
+            while master_open:
+                readable = [master_fd]
+                if input_open:
+                    readable.append(stdin_fd)
+                ready, _, _ = select.select(readable, [], [])
+
+                if master_fd in ready:
+                    try:
+                        output = os.read(master_fd, 4096)
+                    except OSError as exc:
+                        if exc.errno == errno.EIO:
+                            master_open = False
+                            continue
+                        raise
+                    if not output:
                         master_open = False
                         continue
-                    raise
-                if not output:
-                    master_open = False
-                    continue
-                _write_fd(stdout_fd, output)
-                if finish_remaining:
-                    output_tail = (output_tail + output)[-128:]
-                    if _add_patch_prompt_displayed(output_tail):
-                        _write_fd(master_fd, b"n\n")
+                    if not abort_requested:
+                        _write_fd(stdout_fd, output)
+                        output_tail = (output_tail + output)[-256:]
+                        at_prompt = _add_patch_prompt_displayed(output_tail)
 
-            if input_open and stdin_fd in ready:
-                data = os.read(stdin_fd, 4096)
-                if not data:
-                    input_open = False
-                    continue
-                input_buffer += data
-                while b"\n" in input_buffer and input_open:
-                    line, input_buffer = input_buffer.split(b"\n", 1)
-                    line += b"\n"
-                    action = add_patch_action(line)
-                    if action == "abort":
+                if input_open and stdin_fd in ready:
+                    data = os.read(stdin_fd, 4096)
+                    if not data:
+                        input_open = False
+                        try:
+                            _write_fd(master_fd, b"\x04")
+                        except OSError:
+                            pass
+                        continue
+                    if b"\x03" in data:
                         abort_requested = True
                         input_open = False
+                        holding = False
+                        held_line = b""
+                        at_prompt = False
                         interrupt_child()
-                    elif action == "finish":
-                        finish_remaining = True
-                        input_open = False
-                        _write_fd(master_fd, b"n\n")
+                        continue
+                    if holding or (
+                        at_prompt
+                        and data[:1]
+                        and data[:1] in _SPECIAL_LINE_STARTS
+                    ):
+                        if not holding:
+                            holding = True
+                            held_line = b""
+                        index = 0
+                        while index < len(data):
+                            byte = data[index : index + 1]
+                            index += 1
+                            if byte in (b"\r", b"\n"):
+                                line = held_line + b"\n"
+                                action = add_patch_action(line)
+                                holding = False
+                                held_line = b""
+                                at_prompt = False
+                                if action == "abort":
+                                    _write_fd(stdout_fd, b"\r\n")
+                                    abort_requested = True
+                                    input_open = False
+                                    interrupt_child()
+                                elif action == "finish":
+                                    _write_fd(master_fd, b"q\n")
+                                    input_open = False
+                                else:
+                                    _write_fd(master_fd, line)
+                                if (
+                                    index < len(data)
+                                    and not abort_requested
+                                    and action == "pass"
+                                ):
+                                    _write_fd(master_fd, data[index:])
+                                break
+                            if byte in (b"\x7f", b"\x08"):
+                                held_line = held_line[:-1]
+                                continue
+                            held_line += byte
                     else:
-                        _write_fd(master_fd, line)
-    except KeyboardInterrupt:
-        abort_requested = True
-        interrupt_child()
-        raise
+                        _write_fd(master_fd, data)
+                        at_prompt = False
+        except KeyboardInterrupt:
+            abort_requested = True
+            interrupt_child()
+            raise
     finally:
+        if saved_winch is not None:
+            try:
+                signal.signal(signal.SIGWINCH, saved_winch)
+            except (ValueError, OSError):
+                pass
+        if saved_termios is not None:
+            termios.tcsetattr(stdin_fd, termios.TCSADRAIN, saved_termios)
         if abort_requested and master_open:
             interrupt_child()
         try:

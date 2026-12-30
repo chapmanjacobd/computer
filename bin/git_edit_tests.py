@@ -5,9 +5,14 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import io
+import os
+import pty
+import select
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -46,28 +51,24 @@ def isolated_tempdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     assert list(directory.iterdir()) == []
 
 
+class FakeStdin:
+    """A non-terminal stdin backed by in-memory bytes."""
+
+    def __init__(self, data: str) -> None:
+        self.buffer = io.BytesIO(data.encode())
+
+    def isatty(self) -> bool:
+        return False
+
+
 def answer_add_p(monkeypatch: pytest.MonkeyPatch, answers: str) -> None:
-    """Feed *answers* to git add -p and forward every other subprocess call."""
-    real_run = subprocess.run
-
-    def run(command, *args, **kwargs):
-        if (
-            isinstance(command, (list, tuple))
-            and len(command) >= 2
-            and command[0] == "git"
-            and command[1] == "add"
-            and "-p" in command
-        ):
-            kwargs = dict(kwargs)
-            kwargs.pop("stdin", None)
-            kwargs["input"] = answers.encode()
-        return real_run(command, *args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", run)
+    """Feed *answers* to git add -p through stdin."""
+    monkeypatch.setattr(sys, "stdin", FakeStdin(answers))
 
 
 def interrupt_at_add_p(monkeypatch: pytest.MonkeyPatch) -> None:
     """Raise KeyboardInterrupt instead of starting the interactive hunk picker."""
+    monkeypatch.setattr(sys, "stdin", FakeStdin(""))
     real_run = subprocess.run
 
     def run(command, *args, **kwargs):
@@ -128,6 +129,152 @@ def test_chunks_yields_exact_and_partial_chunks() -> None:
 def test_add_patch_action(line: bytes, action: str) -> None:
     """The custom hunk-picker commands have distinct actions."""
     assert ge.add_patch_action(line) == action
+
+
+@pytest.mark.parametrize("command", [b"x\n", b"q\n"], ids=["x", "q"])
+def test_noninteractive_abort_does_not_start_git_add_patch(
+    monkeypatch: pytest.MonkeyPatch, command: bytes
+) -> None:
+    """Non-interactive abort leaves the temporary index untouched."""
+    monkeypatch.setattr(sys, "stdin", FakeStdin("y\n" + command.decode()))
+    calls = []
+
+    def fake_run(*args, **kwargs):
+        calls.append((args, kwargs))
+
+    monkeypatch.setattr(ge.subprocess, "run", fake_run)
+    with pytest.raises(KeyboardInterrupt):
+        ge.run_add_patch(["add", "-p"], {})
+
+    assert calls == []
+
+
+def test_noninteractive_finish_declines_remaining_hunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Q becomes git add -p's quit command on a piped stream."""
+    monkeypatch.setattr(sys, "stdin", FakeStdin("y\nQ\nn\n"))
+    calls = []
+
+    def fake_run(command, *args, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(ge.subprocess, "run", fake_run)
+    ge.run_add_patch(["add", "-p"], {})
+
+    assert calls == [
+        (
+            ["git", "add", "-p"],
+            {"env": {}, "input": b"y\nq\n", "check": False},
+        )
+    ]
+
+
+def test_noninteractive_abort_leaves_commit_unchanged(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A piped q aborts a HEAD edit without rewriting the commit."""
+    repo = git_repo
+    repo.commit_file("file.txt", numbered(), "base")
+    target = repo.commit_file("file.txt", two_hunks(), "target")
+
+    answer_add_p(monkeypatch, "y\nq\n")
+    assert ge.main(["HEAD"]) == 130
+
+    assert repo.rev_parse() == target
+    assert repo.output("status", "--porcelain") == ""
+
+
+def run_git_edit_in_pty(
+    repo, args: list[str], answers: list[bytes]
+) -> tuple[int, str]:
+    """Run git-edit on a pty and answer each hunk prompt in order."""
+    master, slave = pty.openpty()
+    env = repo.env
+    env.update({"TERM": "dumb", "GIT_PAGER": "cat", "PAGER": "cat"})
+    process = subprocess.Popen(
+        [sys.executable, str(_SCRIPT), *args],
+        cwd=repo.path,
+        env=env,
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        close_fds=True,
+        start_new_session=True,
+    )
+    os.close(slave)
+    output = b""
+    sent = 0
+    deadline = time.monotonic() + 10
+    try:
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.1)
+            if ready:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+                while sent < len(answers) and output.count(b"]? ") > sent:
+                    os.write(master, answers[sent])
+                    sent += 1
+            if process.poll() is not None:
+                while True:
+                    ready, _, _ = select.select([master], [], [], 0.05)
+                    if not ready:
+                        break
+                    try:
+                        chunk = os.read(master, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    output += chunk
+                break
+        else:
+            pytest.fail(f"git-edit did not finish; output:\n{output.decode(errors='replace')}")
+        assert sent == len(answers), output.decode(errors="replace")
+        return process.wait(), output.decode(errors="replace")
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(master)
+
+
+def test_interactive_q_aborts_and_restores_commit(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """q at a real terminal prompt aborts without changing the commit."""
+    repo = git_repo
+    repo.commit_file("file.txt", numbered(), "base")
+    target = repo.commit_file("file.txt", two_hunks(), "target")
+
+    returncode, _ = run_git_edit_in_pty(repo, ["HEAD"], [b"q\r"])
+
+    assert returncode == 130
+    assert repo.rev_parse() == target
+    assert repo.output("status", "--porcelain") == ""
+
+
+def test_interactive_Q_selects_earlier_hunks_and_declines_the_rest(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q keeps earlier choices while finishing the edit in a terminal."""
+    repo = git_repo
+    repo.commit_file("file.txt", numbered(), "base")
+    repo.commit_file("file.txt", two_hunks(), "target")
+
+    returncode, output = run_git_edit_in_pty(repo, ["HEAD"], [b"y\r", b"Q\r"])
+
+    assert returncode == 0
+    assert repo.run_git("show", "HEAD:file.txt").stdout == first_hunk_only()
+    assert repo.output("status", "--porcelain") == ""
+    first_prompt = output.index("]? ") + 3
+    assert not output[first_prompt:].startswith("yy")
 
 
 def test_tree_entry_returns_present_blob_and_empty_for_missing(
