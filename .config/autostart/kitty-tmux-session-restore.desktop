@@ -2,7 +2,7 @@
 Type=Application
 Name=Kitty and tmux session restore
 Comment=Recreate the last kitty tabs and tmux panes
-Exec=sh -c "exec /usr/bin/python3 \"\$HOME/.config/kitty-tmux-session/session.py\" restore --auto"
+Exec=/usr/bin/python3 /home/xk/.config/kitty-tmux-session/session.py restore --auto
 Icon=dialog-scripts
 Terminal=false
 NoDisplay=true
