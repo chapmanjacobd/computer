@@ -2137,6 +2137,52 @@ def _objective_value(result: dict[str, float], objective: str) -> float:
     raise ValueError(f"unknown objective: {objective}")
 
 
+def _near_tie(left: float, right: float, fraction: float) -> bool:
+    scale = max(abs(left), abs(right), 1.0)
+    return abs(left - right) <= scale * fraction
+
+
+def _roth_ira_contribution(args: dict, allocation: dict[str, float]) -> float:
+    contributions = _effective_allocation_contributions(args, allocation)
+    return sum(
+        amount
+        for name, amount in contributions.items()
+        if _base_account(name)[0] == "roth_ira"
+    )
+
+
+def _summary_is_preferred(
+    args: dict,
+    candidate: dict,
+    incumbent: dict,
+    objective: str,
+) -> bool:
+    candidate_score = float(candidate["score"])
+    incumbent_score = float(incumbent["score"])
+    if objective == "median":
+        fraction = float(args.get("near_tie_npv_fraction", 0.0))
+        if fraction > 0.0 and _near_tie(
+            candidate_score, incumbent_score, fraction
+        ):
+            candidate_ira = _roth_ira_contribution(args, candidate["allocation"])
+            incumbent_ira = _roth_ira_contribution(args, incumbent["allocation"])
+            if candidate_ira != incumbent_ira:
+                return candidate_ira > incumbent_ira
+    return candidate_score > incumbent_score + 1e-9
+
+
+def _preferred_summary_index(
+    args: dict, summaries: list[dict], objective: str
+) -> int:
+    preferred = 0
+    for index in range(1, len(summaries)):
+        if _summary_is_preferred(
+            args, summaries[index], summaries[preferred], objective
+        ):
+            preferred = index
+    return preferred
+
+
 def _summarize_allocations(
     args: dict,
     allocations: list[dict[str, float]],
@@ -2234,9 +2280,17 @@ def run_allocation_monte_carlo(
 
     raw = [[trial[index] for trial in trials] for index in range(len(normalized))]
     summaries = _summarize_allocations(args, normalized, trials, objective)
-    order = sorted(
-        range(len(summaries)), key=lambda index: summaries[index]["score"], reverse=True
-    )
+    remaining = list(range(len(summaries)))
+    order = []
+    while remaining:
+        preferred = remaining[0]
+        for index in remaining[1:]:
+            if _summary_is_preferred(
+                args, summaries[index], summaries[preferred], objective
+            ):
+                preferred = index
+        order.append(preferred)
+        remaining.remove(preferred)
     summaries = [summaries[index] for index in order]
     raw = [raw[index] for index in order]
     return summaries, raw
@@ -2383,16 +2437,17 @@ def optimize_allocation(
             if not candidates:
                 break
             candidate_summaries = evaluate(candidates)
-            candidate_index = max(
-                range(len(candidate_summaries)),
-                key=lambda index: candidate_summaries[index]["score"],
+            candidate_index = _preferred_summary_index(
+                args, candidate_summaries, objective
             )
             candidate_summary = candidate_summaries[candidate_index]
-            if candidate_summary["score"] <= current_summary["score"] + 1e-9:
+            if not _summary_is_preferred(
+                args, candidate_summary, current_summary, objective
+            ):
                 break
             current = candidate_summary["allocation"]
             current_summary = candidate_summary
-        if current_summary["score"] > best_summary["score"]:
+        if _summary_is_preferred(args, current_summary, best_summary, objective):
             best_allocation = current
             best_summary = current_summary
     return best_allocation, best_summary
@@ -2628,6 +2683,7 @@ def default_config() -> dict:
         "optimization_simulations": 50,
         "optimization_step": 1000.0,
         "optimization_passes": 3,
+        "near_tie_npv_fraction": 0.01,
         "federal_brackets_mfj": FEDERAL_BRACKETS_MFJ,
         "federal_brackets_single": FEDERAL_BRACKETS_SINGLE,
         "federal_brackets_mfs": FEDERAL_BRACKETS_MFS,
@@ -2648,6 +2704,9 @@ def load_toml_config(filepath: str) -> dict:
     )
     if defaults["retirement_success_simulations"] < 1:
         raise ValueError("retirement_success_simulations must be at least 1")
+    defaults["near_tie_npv_fraction"] = float(defaults["near_tie_npv_fraction"])
+    if not 0.0 <= defaults["near_tie_npv_fraction"] <= 1.0:
+        raise ValueError("near_tie_npv_fraction must be between 0 and 1")
     if defaults["rmd_start_age"] < min(UNIFORM_LIFETIME):
         raise ValueError("rmd_start_age must be at least 70")
     defaults["federal_brackets_mfj"] = _normalize_brackets(

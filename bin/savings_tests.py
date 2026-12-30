@@ -611,6 +611,25 @@ def test_optimizer_returns_a_dollar_split():
     assert summary["allocation"] == allocation
 
 
+def test_near_tie_prefers_roth_ira_but_not_a_clearly_better_npv():
+    args = make_args(annual_savings=10000.0, near_tie_npv_fraction=0.01)
+    roth_ira = {
+        name: float(savings._base_account(name)[0] == "roth_ira")
+        for name in account_names(args)
+    }
+    brokerage = {
+        name: float(savings._base_account(name)[0] == "brokerage")
+        for name in account_names(args)
+    }
+    summaries = [
+        {"score": 99.0, "allocation": roth_ira},
+        {"score": 100.0, "allocation": brokerage},
+    ]
+    assert savings._preferred_summary_index(args, summaries, "median") == 0
+    summaries[0]["score"] = 98.0
+    assert savings._preferred_summary_index(args, summaries, "median") == 1
+
+
 def test_limits_and_brackets_are_inflation_indexed_by_projection_year():
     args = make_args(
         annual_savings=10000.0,
