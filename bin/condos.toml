@@ -22,3 +22,18 @@ monthly_assessment = 320
 price = 285000
 annual_taxes = 4200
 monthly_assessment = 280
+
+[scenario."789 Elm St"]
+price = 245000
+annual_taxes = 3450
+monthly_assessment = 260
+
+[scenario."1010 Maple Dr"]
+price = 210000
+annual_taxes = 2950
+monthly_assessment = 180
+
+[scenario."2020 Pine Rd"]
+price = 270000
+annual_taxes = 3800
+monthly_assessment = 220
