@@ -19,8 +19,12 @@ unstaged, it stages them with `git add -u` first. Untracked files are left
 alone.
 
 `i` opens the usual interactive rebase todo with the approved commits moved to
-the front in their original chronological order. If the rewritten history does
-not apply cleanly, the rebase is aborted and the previous history is restored.
+the front in their original chronological order. If a history rewrite hits
+conflicts in a terminal, git-conflicts opens to resolve them and the operation
+continues automatically. If conflicts are left unresolved, the rewrite stays in
+progress so it can be continued or aborted with `git continue` / `git abort`.
+Without a terminal, a conflicting rewrite is aborted and the previous history
+is restored.
 
 Approvals are kept in the repository's git directory, so quitting with q or
 Ctrl-C saves the queue and the next review resumes at the first commit that is
@@ -94,8 +98,8 @@ def key_legend():
     """Return the compact key footer shown under the displayed commit."""
     return (
         " [y]/[a]pprove   [u]napprove   [p]ush approved   [i] rebase\n"
-        " [e]dit   [E]xclude   [A]mend   [o] OpenCode   [c] Copilot"
-        "   [ ] commit   [?] help   [q]uit"
+        " [e]dit   [E]dit hunks   [d]rop   [A]mend   [o] OpenCode"
+        "   [c] Copilot   [ ] commit   [?] help   [q]uit"
     )
 
 
@@ -253,6 +257,70 @@ def rebase_in_progress(root):
 def has_unmerged(root):
     """Return whether the index has unresolved conflicts."""
     return bool(git(root, ["diff", "--name-only", "--diff-filter=U"]).stdout.strip())
+
+
+def interactive_terminal():
+    """Return whether an interactive conflict resolver can be launched."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def conflicts_command():
+    """Build the command that opens the conflict resolver."""
+    sibling = Path(__file__).resolve().with_name("git-conflicts")
+    if sibling.is_file():
+        return [sys.executable, str(sibling)]
+    found = shutil.which("git-conflicts")
+    if found:
+        return [found]
+    return ["git", "conflicts"]
+
+
+def run_conflicts(root):
+    """Run the interactive conflict resolver and return its status."""
+    try:
+        return subprocess.run(conflicts_command(), cwd=root, check=False).returncode
+    except OSError as exc:
+        print(f"{PROG}: could not launch git conflicts: {exc}", file=sys.stderr)
+        return 127
+
+
+def abort_rebase(root):
+    """Abort the in-progress rebase; return whether it is gone."""
+    return git(root, ["rebase", "--abort"]).returncode == 0
+
+
+def recover_conflicted_rebase(root, continue_args=("rebase", "--continue")):
+    """Resolve conflicts with git conflicts and continue the rebase.
+
+    Returns "finished", "aborted", or "stopped". A stopped result leaves the
+    rebase in place so the user can resolve it later or run git abort.
+    """
+    while True:
+        if not rebase_in_progress(root):
+            return "aborted"
+        if has_unmerged(root):
+            status = run_conflicts(root)
+            if not rebase_in_progress(root):
+                return "aborted"
+            if status != 0 or has_unmerged(root):
+                return "stopped"
+        proc = subprocess.run(["git", *continue_args], cwd=root, check=False)
+        if proc.returncode == 0 and not rebase_in_progress(root):
+            return "finished"
+        if not rebase_in_progress(root):
+            return "aborted"
+        if has_unmerged(root):
+            continue
+        return "stopped"
+
+
+def handle_rebase_conflict(root, continue_args=("rebase", "--continue")):
+    """Finish a conflicted rewrite interactively or restore it non-interactively."""
+    if interactive_terminal():
+        return recover_conflicted_rebase(root, continue_args)
+    if abort_rebase(root):
+        return "aborted"
+    return "stopped"
 
 
 def config_get(root, key):
@@ -481,9 +549,18 @@ def replace_target(root, target, amended):
     if result.returncode == 0:
         return
     if rebase_in_progress(root):
-        aborted = subprocess.run(["git", "rebase", "--abort"], cwd=root, check=False)
-        if aborted.returncode != 0:
-            raise ReviewError("history rewrite conflicted and could not be aborted")
+        outcome = handle_rebase_conflict(root)
+        if outcome == "finished":
+            return
+        if outcome == "aborted":
+            raise ReviewError(
+                "history rewrite conflicted; the original history was restored"
+            )
+        raise ReviewError(
+            "history rewrite stopped with conflicts; resolve them and run "
+            "'git rebase --continue', or 'git abort' to restore the original "
+            "history"
+        )
     raise ReviewError("history rewrite conflicted; the original history was restored")
 
 
@@ -587,16 +664,26 @@ def rewrite_commit(root, target, amended):
     try:
         stash_sha = stash_worktree(root)
         replace_target(root, target, amended)
+    except ReviewError as exc:
+        if stash_sha and rebase_in_progress(root):
+            raise ReviewError(
+                f"{exc}; worktree changes are in stash {stash_sha}"
+            ) from exc
+        raise
     finally:
-        if stash_sha:
+        if stash_sha and not rebase_in_progress(root):
             restore_stash(root, stash_sha)
 
 
 def drop_commit(root, target):
-    """Remove *target* with git-drop, preserving unrelated worktree changes."""
-    stash_sha = None
+    """Remove *target* with git-drop, preserving unrelated worktree changes.
+
+    Returns a warning when the drop succeeded but restoring the stashed
+    worktree changes failed; the caller must refresh because history changed.
+    """
+    stash_sha = stash_worktree(root)
+    stopped = False
     try:
-        stash_sha = stash_worktree(root)
         result = git(root, ["drop", target])
         if result.stdout:
             sys.stdout.write(result.stdout)
@@ -604,15 +691,38 @@ def drop_commit(root, target):
             sys.stderr.write(result.stderr)
         if result.returncode != 0:
             if rebase_in_progress(root):
-                aborted = git(root, ["rebase", "--abort"])
-                if aborted.returncode != 0:
+                outcome = handle_rebase_conflict(root)
+                if outcome == "finished":
+                    pass
+                elif outcome == "aborted":
                     raise ReviewError(
-                        "drop conflicted and the original history could not be restored"
+                        "drop conflicted; the original history was restored"
                     )
-            raise ReviewError("could not drop the displayed commit")
-    finally:
-        if stash_sha:
+                else:
+                    stopped = rebase_in_progress(root)
+                    message = (
+                        "drop stopped with conflicts; resolve them and run "
+                        "'git rebase --continue', or 'git abort' to restore "
+                        "the original history"
+                    )
+                    if stash_sha:
+                        message += f"; worktree changes are in stash {stash_sha}"
+                    raise ReviewError(message)
+            else:
+                raise ReviewError("could not drop the displayed commit")
+    except BaseException as exc:
+        if stash_sha and not stopped:
+            try:
+                restore_stash(root, stash_sha)
+            except ReviewError as restore_exc:
+                raise ReviewError(f"{exc}; {restore_exc}") from restore_exc
+        raise
+    if stash_sha:
+        try:
             restore_stash(root, stash_sha)
+        except ReviewError as exc:
+            return str(exc)
+    return None
 
 
 def collect_assistant_edit(root, assistant, target, prompt):
@@ -721,14 +831,21 @@ def amend_into_parent(root, sha, parent):
             if worktree_added:
                 remove_worktree(root, cleanup_worktree)
 
-        replace_target(root, sha, amended)
+        try:
+            replace_target(root, sha, amended)
+        except ReviewError as exc:
+            if stash_sha and rebase_in_progress(root):
+                raise ReviewError(
+                    f"{exc}; worktree changes are in stash {stash_sha}"
+                ) from exc
+            raise
         return amended
     finally:
         if worktree and worktree_added:
             remove_worktree(root, worktree)
         elif worktree:
             shutil.rmtree(worktree, ignore_errors=True)
-        if stash_sha:
+        if stash_sha and not rebase_in_progress(root):
             restore_stash(root, stash_sha)
 
 
@@ -1025,11 +1142,13 @@ def bare_push_sends_only(root, target, tip):
 
 @dataclass
 class PendingStart:
-    """An assistant start waiting for confirmation of risky later commits."""
+    """An action waiting for confirmation of risky later commits."""
 
     key: str
-    assistant: str
+    action: str
     touching: list[str]
+    assistant: str | None = None
+    require_selection: bool = False
 
 
 @dataclass
@@ -1060,6 +1179,7 @@ class Reviewer:
         self.printed_push_hint = False
         self.pending_start = None
         self.pending_edit = None
+        self.stopped = False
         self._subjects = {}
 
     @property
@@ -1131,6 +1251,12 @@ class Reviewer:
             commits = ", ".join(
                 f"{short_sha(sha)} {self.subject(sha)}" for sha in pending.touching
             )
+            if pending.action == "assistant":
+                action = "start the assistant"
+            elif pending.require_selection:
+                action = "start the selective edit"
+            else:
+                action = "edit the commit"
             return (
                 "\n"
                 + self.style.marker(
@@ -1138,7 +1264,7 @@ class Reviewer:
                 )
                 + "\n"
                 + self.style.dim(
-                    f"press {pending.key} again to start the assistant anyway; "
+                    f"press {pending.key} again to {action} anyway; "
                     "any other key cancels"
                 )
                 + "\n > "
@@ -1293,18 +1419,24 @@ class Reviewer:
             self.subject(commit) for commit in self.approved if commit != sha
         }
         try:
-            drop_commit(self.root, sha)
+            warning = drop_commit(self.root, sha)
         except (OSError, ReviewError) as exc:
             self.notice(str(exc))
+            if rebase_in_progress(self.root):
+                self.stopped = True
             return True
 
         self.refresh()
         self.reconcile_approvals(approved_subjects)
         self.index = min(position, max(len(self.commits) - 1, 0))
+        if warning:
+            self.notice(warning)
         self.notice(f"dropped {short_sha(sha)}: {subject}")
         return True
 
-    def edit_current(self, require_selection=False):
+    def edit_current(
+        self, require_selection=False, *, key=None, confirmed=False
+    ):
         """Edit the displayed commit with git edit."""
         try:
             blocked = local_changes_block_edit(self.root)
@@ -1318,6 +1450,21 @@ class Reviewer:
             )
             return False
 
+        if not confirmed and key is not None:
+            parent = first_parent(self.root, self.current)
+            if parent is not None:
+                touching = touching_commits(
+                    self.root, self.current, parent, self.current
+                )
+                if touching:
+                    self.pending_start = PendingStart(
+                        key,
+                        "edit",
+                        touching,
+                        require_selection=require_selection,
+                    )
+                    return True
+
         approved_subjects = {self.subject(sha) for sha in self.approved}
         if require_selection:
             result = edit_commit(
@@ -1329,6 +1476,9 @@ class Reviewer:
             result = edit_commit(self.root, self.current)
         if result != 0:
             self.notice(f"git edit exited with status {result}")
+        if rebase_in_progress(self.root):
+            self.stopped = True
+            return True
         self.refresh()
         self.reconcile_approvals(approved_subjects)
         return True
@@ -1340,7 +1490,9 @@ class Reviewer:
         if parent is not None:
             touching = touching_commits(self.root, sha, parent, sha)
             if touching:
-                self.pending_start = PendingStart(key, assistant, touching)
+                self.pending_start = PendingStart(
+                    key, "assistant", touching, assistant=assistant
+                )
                 return True
         self.start_assistant(assistant)
         return True
@@ -1380,6 +1532,8 @@ class Reviewer:
             rewrite_commit(self.root, pending.target, pending.amended)
         except (OSError, ReviewError) as exc:
             self.notice(str(exc))
+            if rebase_in_progress(self.root):
+                self.stopped = True
             return True
         finally:
             clear_pending(self.root)
@@ -1412,6 +1566,8 @@ class Reviewer:
             amended = amend_into_parent(self.root, sha, parent)
         except (OSError, ReviewError) as exc:
             self.notice(str(exc))
+            if rebase_in_progress(self.root):
+                self.stopped = True
             return True
 
         self.refresh()
@@ -1454,27 +1610,29 @@ class Reviewer:
                 cwd=self.root,
                 env=env,
             )
+            recovered = False
             if rebase_in_progress(self.root):
                 if has_unmerged(self.root):
-                    aborted = subprocess.call(
-                        ["git", "rebase", "--abort"], cwd=self.root
-                    )
-                    if aborted != 0:
+                    outcome = handle_rebase_conflict(self.root)
+                    if outcome == "finished":
+                        recovered = True
+                    elif outcome == "aborted":
+                        self.notice("rebase conflicted; restored the previous history")
+                        return True
+                    else:
                         print(
-                            self.style.bold(
-                                "rebase conflicted and could not be aborted"
-                            )
-                            + "; resolve it manually, then run git review again"
+                            self.style.bold("rebase stopped with conflicts")
+                            + "; resolve them and run 'git continue' "
+                            "(or 'git abort'), then run git review again"
                         )
                         return False
-                    self.notice("rebase conflicted; restored the previous history")
-                    return True
-                print(
-                    self.style.bold("rebase stopped")
-                    + ": finish it, then run git review again"
-                )
-                return False
-            if result != 0:
+                else:
+                    print(
+                        self.style.bold("rebase stopped")
+                        + ": finish it, then run git review again"
+                    )
+                    return False
+            if result != 0 and not recovered:
                 self.notice("rebase did not complete; the history is unchanged")
                 return True
 
@@ -1538,7 +1696,7 @@ class Reviewer:
 
     def loop(self):
         redraw = True
-        while self.index < len(self.commits):
+        while self.index < len(self.commits) and not self.stopped:
             if redraw:
                 self.draw()
                 prompt = self.prompt()
@@ -1552,11 +1710,21 @@ class Reviewer:
                 pending = self.pending_start
                 if key == pending.key:
                     self.pending_start = None
-                    self.start_assistant(pending.assistant)
+                    if pending.action == "assistant":
+                        self.start_assistant(pending.assistant)
+                    else:
+                        self.edit_current(
+                            pending.require_selection,
+                            key=pending.key,
+                            confirmed=True,
+                        )
                     redraw = True
                     continue
                 self.pending_start = None
-                self.notice("assistant start cancelled")
+                if pending.action == "assistant":
+                    self.notice("assistant start cancelled")
+                else:
+                    self.notice("edit cancelled")
 
             if self.pending_edit is not None:
                 pending = self.pending_edit
@@ -1604,9 +1772,9 @@ class Reviewer:
             elif key == "p":
                 redraw = self.push_approved()
             elif key == "e":
-                redraw = self.edit_current()
+                redraw = self.edit_current(key="e")
             elif key == "E":
-                redraw = self.edit_current(require_selection=True)
+                redraw = self.edit_current(require_selection=True, key="E")
             elif key == "A":
                 last = self.index + 1 == len(self.commits)
                 redraw = self.amend_current()
@@ -1632,6 +1800,8 @@ class Reviewer:
             self.pending_start = None
         if self.pending_edit is not None:
             self.cancel_pending()
+        if self.stopped:
+            return 1
         self.report_leftovers()
         return 0
 

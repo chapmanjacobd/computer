@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+
 from conftest import GitRepo
 
 
@@ -402,6 +403,127 @@ def test_d_drops_the_displayed_commit_and_replays_later_commits(
     assert not git_repo.file("first.txt").exists()
 
 
+def test_d_refreshes_the_queue_when_restoring_stash_warns(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A drop that succeeded still refreshes even if its stash restore fails."""
+    _, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("first.txt", "first\n", "first")
+    git_repo.commit_file("second.txt", "second\n", "second")
+    git_repo.file("base.txt").write_text("local change\n")
+
+    def fail_restore(root, sha):
+        raise gr.ReviewError("restore boom")
+
+    monkeypatch.setattr(gr, "restore_stash", fail_restore)
+
+    assert review(gr, monkeypatch, "d\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "restore boom" in out
+    assert "dropped" in out
+    assert "second" in out
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD") == "second"
+
+
+def test_d_conflict_is_resolved_by_git_conflicts_and_replayed(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolving a drop conflict interactively continues the rebase."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("conflict.txt", "A\n", "A")
+    git_repo.commit_file("conflict.txt", "B\n", "B")
+    calls = []
+
+    def resolve(root):
+        calls.append(root)
+        git_repo.file("conflict.txt").write_text("resolved\n")
+        git_repo.run_git("add", "conflict.txt")
+        return 0
+
+    monkeypatch.setenv("GIT_EDITOR", "true")
+    monkeypatch.setattr(gr, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(gr, "run_conflicts", resolve)
+
+    assert review(gr, monkeypatch, "d\nq\n") == 0
+
+    assert calls == [str(git_repo.path)]
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD") == "B"
+    assert git_repo.file("conflict.txt").read_text() == "resolved\n"
+    assert git_repo.output("status", "--porcelain", "--untracked-files=no") == ""
+    assert not git_repo.has_rebase_state()
+    assert remote_head(remote) == base
+
+
+def test_d_conflict_left_unresolved_exits_with_rebase_in_progress(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Quitting the resolver keeps the conflict area instead of undoing it."""
+    _, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("conflict.txt", "A\n", "A")
+    git_repo.commit_file("conflict.txt", "B\n", "B")
+    original = git_repo.rev_parse()
+    calls = []
+
+    def leave_conflicted(root):
+        calls.append(root)
+        return 1
+
+    monkeypatch.setattr(gr, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(gr, "run_conflicts", leave_conflicted)
+
+    assert review(gr, monkeypatch, "d\nq\n") == 1
+
+    out = capsys.readouterr().out
+    assert "git rebase --continue" in out
+    assert "git abort" in out
+    assert calls == [str(git_repo.path)]
+    assert git_repo.has_rebase_state()
+    assert git_repo.output("rev-parse", "refs/remotes/origin/main") == base
+    git_repo.run_git("rebase", "--abort")
+    assert git_repo.rev_parse() == original
+
+
+def test_d_conflict_aborted_from_resolver_restores_history(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Choosing undo inside the resolver restores the original history."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("conflict.txt", "A\n", "A")
+    git_repo.commit_file("conflict.txt", "B\n", "B")
+    original = git_repo.rev_parse()
+
+    def abort_rebase(root):
+        git_repo.run_git("rebase", "--abort")
+        return 0
+
+    monkeypatch.setattr(gr, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(gr, "run_conflicts", abort_rebase)
+
+    assert review(gr, monkeypatch, "d\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "original history was restored" in out
+    assert not git_repo.has_rebase_state()
+    assert git_repo.rev_parse() == original
+    assert remote_head(remote) == base
+
+
 def test_i_reorders_approved_first_and_keeps_approvals(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -455,6 +577,41 @@ def test_i_auto_aborts_when_the_reorder_conflicts(
 
     assert not git_repo.has_rebase_state()
     assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines() == ["A", "B", "C"]
+    assert remote_head(remote) == base
+
+
+def test_i_resolves_conflicts_with_git_conflicts_and_completes(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interactive reorder resolves each conflict and finishes the rebase."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("conflict.txt", "A\n", "A")
+    git_repo.commit_file("conflict.txt", "B\n", "B")
+    git_repo.commit_file("later.txt", "C\n", "C")
+    git_repo.run_git("config", "sequence.editor", "true")
+    git_repo.run_git("config", "core.editor", "true")
+    monkeypatch.delenv("GIT_SEQUENCE_EDITOR", raising=False)
+    monkeypatch.setenv("GIT_EDITOR", "true")
+    calls = []
+
+    def resolve(root):
+        calls.append(root)
+        git_repo.file("conflict.txt").write_text(f"resolved {len(calls)}\n")
+        git_repo.run_git("add", "conflict.txt")
+        return 0
+
+    monkeypatch.setattr(gr, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(gr, "run_conflicts", resolve)
+
+    assert review(gr, monkeypatch, "]\ny\ni\nq\n") == 0
+
+    assert calls
+    assert not git_repo.has_rebase_state()
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines() == [
+        "B",
+        "A",
+        "C",
+    ]
     assert remote_head(remote) == base
 
 
@@ -533,6 +690,44 @@ def test_E_selectively_edits_the_displayed_commit(
     assert review(gr, monkeypatch, "E\nq\n") == 0
 
     assert calls == [(sha, True)]
+    assert "[E]dit hunks" in gr.key_legend()
+    assert "[d]rop" in gr.key_legend()
+
+
+@pytest.mark.parametrize(
+    ("key", "require_selection"), [("e", False), ("E", True)], ids=["edit", "selective"]
+)
+def test_edit_warns_when_later_commits_touch_the_same_lines(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    key: str,
+    require_selection: bool,
+) -> None:
+    """Risky edits ask for a second press before rewriting history."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=6)
+    sha = git_repo.output("rev-parse", "HEAD^")
+    calls: list[tuple[str, bool]] = []
+
+    def fake_edit(root, commit, require_selection=False):
+        calls.append((commit, require_selection))
+        return 0
+
+    monkeypatch.setattr(gr, "edit_commit", fake_edit)
+
+    assert review(gr, monkeypatch, f"{key}\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "touch this commit's lines" in out
+    assert f"press {key} again" in out
+    assert "edit cancelled" in out
+    assert calls == []
+
+    assert review(gr, monkeypatch, f"{key}\n{key}\nq\n") == 0
+
+    assert calls == [(sha, require_selection)]
 
 
 @pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
@@ -968,6 +1163,42 @@ def test_ai_assistant_confirmed_conflict_restores_the_history(
     assert len(calls) == 1
     assert pending_ref(git_repo) == ""
     git_repo.assert_no_transient_state()
+
+
+def test_ai_assistant_conflict_resolved_interactively_finishes_rewrite(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An assistant rewrite conflict can be resolved and continued in place."""
+    lines_repo(git_repo, tmp_path, target_line=2, later_line=2)
+    calls: list[str] = []
+    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
+    monkeypatch.setenv("GIT_EDITOR", "true")
+    resolver_calls = []
+
+    def resolve(root):
+        resolver_calls.append(root)
+        content = lines_text().replace("line02\n", "line02 resolved\n")
+        git_repo.file("lines.txt").write_text(content)
+        git_repo.run_git("add", "lines.txt")
+        return 0
+
+    monkeypatch.setattr(gr, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(gr, "run_conflicts", resolve)
+
+    assert review(gr, monkeypatch, "o\no\ny\nq\n") == 0
+
+    assert len(calls) == 1
+    assert len(resolver_calls) == 1
+    assert git_repo.file("lines.txt").read_text().splitlines()[1] == "line02 resolved"
+    assert git_repo.output("log", "--format=%s", "--reverse").splitlines()[-2:] == [
+        "target",
+        "later",
+    ]
+    assert not git_repo.has_rebase_state()
+    assert pending_ref(git_repo) == ""
 
 
 def test_ai_assistant_applies_without_asking_when_lines_are_far_apart(

@@ -51,8 +51,10 @@ interpretation: 'git edit -- HEAD' edits the file named HEAD, and
 
 When editing an older commit, unselected changes are stashed while the
 rewritten history is replayed. These stashes are left available for
-``git stash apply`` so the worktree remains clean. Merges in that history
-are preserved, but the edited commit itself cannot be a merge.
+``git stash apply`` so the worktree remains clean. If the replay conflicts
+in a terminal, git conflicts opens to resolve it and the rebase continues;
+quitting with conflicts left leaves the rebase in progress. Merges in that
+history are preserved, but the edited commit itself cannot be a merge.
 Binary changes cannot be hunk-selected: whole-commit mode keeps them
 automatically, even when no hunks are selected, and a binary <path> is
 rejected. Skip-worktree paths are kept as-is and cannot be hunk-selected.
