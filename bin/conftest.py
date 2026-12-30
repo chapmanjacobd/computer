@@ -173,6 +173,10 @@ def git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GitRepo:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
     monkeypatch.setenv("TZ", "UTC")
+    # Inherited opencode env overrides beat the repository's sequence.editor and
+    # core.editor config, so clear them for deterministic rebase tests.
+    monkeypatch.delenv("GIT_SEQUENCE_EDITOR", raising=False)
+    monkeypatch.delenv("GIT_EDITOR", raising=False)
     for key, value in GIT_IDENTITY.items():
         monkeypatch.setenv(key, value)
 
