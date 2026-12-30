@@ -30,9 +30,11 @@ Keys:
     y / a   approve the displayed commit and move to the next one; on the
             last commit, push the whole queue and quit
     u       unapprove the displayed commit
+    d       drop the displayed commit from local history
     p       push the oldest run of approved commits
     ]       next commit             [  previous commit
     e       edit the displayed commit with git edit
+    E       selectively edit files and hunks with git edit
     A       amend the displayed commit into its parent, approve the result,
             and move to the next commit
     o       edit the displayed commit with OpenCode
@@ -74,9 +76,11 @@ KEYS = """\
 y / a   approve the displayed commit and move to the next one;
         on the last commit, push the whole queue and quit
 u       unapprove the displayed commit
+d       drop the displayed commit from local history
 p       push the oldest run of approved commits
 ]       next commit                [  previous commit
 e       edit the displayed commit with git edit
+E       selectively edit files and hunks with git edit
 A       amend the displayed commit into its parent, approve the result,
         and move to the next commit
 o       edit the displayed commit with OpenCode
@@ -90,7 +94,7 @@ def key_legend():
     """Return the compact key footer shown under the displayed commit."""
     return (
         " [y]/[a]pprove   [u]napprove   [p]ush approved   [i] rebase\n"
-        " [e]dit   [A]mend   [o] OpenCode   [c] Copilot"
+        " [e]dit   [E]xclude   [A]mend   [o] OpenCode   [c] Copilot"
         "   [ ] commit   [?] help   [q]uit"
     )
 
@@ -271,9 +275,13 @@ def sequence_editor(root):
     return "vi"
 
 
-def edit_commit(root, sha):
+def edit_commit(root, sha, require_selection=False):
     """Run git edit for *sha*."""
-    return subprocess.call(["git", "edit", sha], cwd=root)
+    args = ["git", "edit"]
+    if require_selection:
+        args.append("--require-selection")
+    args.append(sha)
+    return subprocess.call(args, cwd=root)
 
 
 def assistant_prompt(sha, subject):
@@ -579,6 +587,29 @@ def rewrite_commit(root, target, amended):
     try:
         stash_sha = stash_worktree(root)
         replace_target(root, target, amended)
+    finally:
+        if stash_sha:
+            restore_stash(root, stash_sha)
+
+
+def drop_commit(root, target):
+    """Remove *target* with git-drop, preserving unrelated worktree changes."""
+    stash_sha = None
+    try:
+        stash_sha = stash_worktree(root)
+        result = git(root, ["drop", target])
+        if result.stdout:
+            sys.stdout.write(result.stdout)
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+        if result.returncode != 0:
+            if rebase_in_progress(root):
+                aborted = git(root, ["rebase", "--abort"])
+                if aborted.returncode != 0:
+                    raise ReviewError(
+                        "drop conflicted and the original history could not be restored"
+                    )
+            raise ReviewError("could not drop the displayed commit")
     finally:
         if stash_sha:
             restore_stash(root, stash_sha)
@@ -1253,7 +1284,27 @@ class Reviewer:
             self.notice("this commit is not approved")
         return True
 
-    def edit_current(self):
+    def drop_current(self):
+        """Drop the displayed commit from local history."""
+        sha = self.current
+        position = self.index
+        subject = self.subject(sha)
+        approved_subjects = {
+            self.subject(commit) for commit in self.approved if commit != sha
+        }
+        try:
+            drop_commit(self.root, sha)
+        except (OSError, ReviewError) as exc:
+            self.notice(str(exc))
+            return True
+
+        self.refresh()
+        self.reconcile_approvals(approved_subjects)
+        self.index = min(position, max(len(self.commits) - 1, 0))
+        self.notice(f"dropped {short_sha(sha)}: {subject}")
+        return True
+
+    def edit_current(self, require_selection=False):
         """Edit the displayed commit with git edit."""
         try:
             blocked = local_changes_block_edit(self.root)
@@ -1268,7 +1319,14 @@ class Reviewer:
             return False
 
         approved_subjects = {self.subject(sha) for sha in self.approved}
-        result = edit_commit(self.root, self.current)
+        if require_selection:
+            result = edit_commit(
+                self.root,
+                self.current,
+                require_selection=True,
+            )
+        else:
+            result = edit_commit(self.root, self.current)
         if result != 0:
             self.notice(f"git edit exited with status {result}")
         self.refresh()
@@ -1541,10 +1599,14 @@ class Reviewer:
                     break
             elif key == "u":
                 redraw = self.unapprove_current()
+            elif key == "d":
+                redraw = self.drop_current()
             elif key == "p":
                 redraw = self.push_approved()
             elif key == "e":
                 redraw = self.edit_current()
+            elif key == "E":
+                redraw = self.edit_current(require_selection=True)
             elif key == "A":
                 last = self.index + 1 == len(self.commits)
                 redraw = self.amend_current()

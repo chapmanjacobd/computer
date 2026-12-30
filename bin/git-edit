@@ -30,7 +30,9 @@ drops that path's changes, or the whole commit's changes when no <path>
 is given; the dropped changes are saved in a stash.
 
 With --require-selection, selecting no hunks leaves the commit unchanged
-instead.
+instead. After a successful rewrite, unselected changes in tracked paths
+are restored and those whole paths are marked skip-worktree; paths absent
+from the replacement commit are added to .git/info/exclude.
 
 With <path>, only that file's changes in the commit are editable and
 the rest of the commit is kept as-is. <path> is relative to the current
@@ -219,6 +221,70 @@ def stash_worktree(env, message):
     if not after or after == before or worktree_has_changes(env):
         raise AmeditError("could not save the working tree and index in a stash")
     return after
+
+
+def drop_stash(env, stash_sha):
+    """Drop a stash identified by its object ID."""
+    stashes = git_out(["stash", "list", "--format=%H"], env=env).decode().splitlines()
+    try:
+        index = stashes.index(stash_sha)
+    except ValueError as exc:
+        raise AmeditError(f"could not find stash {stash_sha} to remove") from exc
+    git_run(["stash", "drop", f"stash@{{{index}}}"], env=env)
+
+
+def preserve_unselected(env, stash_sha, paths):
+    """Restore selected-out content and hide each affected whole path."""
+    if stash_sha:
+        result = _git(
+            ["stash", "apply", stash_sha],
+            env=env,
+            capture=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            detail = result.stderr.decode("utf-8", "replace").strip()
+            raise AmeditError(
+                f"could not restore unselected changes from {stash_sha}"
+                + (f": {detail}" if detail else "")
+            )
+
+    path_env = env.copy()
+    path_env["GIT_LITERAL_PATHSPECS"] = "1"
+    tracked = []
+    untracked = []
+    for path in paths:
+        result = _git(
+            ["ls-files", "--error-unmatch", "--", path],
+            env=path_env,
+            capture=True,
+            check=False,
+        )
+        if result.returncode == 0:
+            tracked.append(path)
+        elif result.returncode == 1:
+            untracked.append(path)
+        else:
+            detail = result.stderr.decode("utf-8", "replace").strip()
+            raise AmeditError(detail or f"could not inspect {path}")
+
+    if tracked:
+        git_run(["update-index", "--skip-worktree", "--", *tracked], env=env)
+    if untracked:
+        result = _git(
+            ["ignore-local", *untracked],
+            env=env,
+            capture=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            detail = result.stderr.decode("utf-8", "replace").strip()
+            raise AmeditError(
+                "could not add unselected paths to .git/info/exclude"
+                + (f": {detail}" if detail else "")
+            )
+    if stash_sha:
+        drop_stash(env, stash_sha)
 
 
 def report_interrupt(env, *, rebasing, keep_rebase, target, baseline_stash):
@@ -804,11 +870,22 @@ def main(argv):
                 ) from exc
             raise
 
+        newhead = git_out(["rev-parse", "HEAD"], env=real_env).strip().decode()
+        affected = split_z(
+            git_out(
+                ["diff", "--name-only", "-z", newhead, target],
+                env=real_env,
+            )
+        )
+
         if not rebasing:
             stash_sha = stash_worktree(
                 real_env,
                 f"{PROG}: unselected changes from {target[:12]}",
             )
+            if require_selection:
+                preserve_unselected(real_env, stash_sha, affected)
+                stash_sha = None
             if stash_sha:
                 print(
                     f"{PROG}: unselected changes are in stash {stash_sha}",
@@ -818,8 +895,6 @@ def main(argv):
                 report_dropped(target, path, stash_sha)
             return 0
 
-        newhead = git_out(["rev-parse", "HEAD"], env=real_env).strip().decode()
-        affected = split_z(git_out(["diff", "--name-only", "-z", newhead, target], env=real_env))
         stash_sha = None
         if affected:
             old_stash = rev_parse_optional("refs/stash", real_env)
@@ -883,7 +958,10 @@ def main(argv):
             return 1
         keep_rebase = False
 
-        if stash_sha:
+        if require_selection:
+            preserve_unselected(real_env, stash_sha, affected)
+            stash_sha = None
+        elif stash_sha:
             print(
                 f"{PROG}: unselected changes are in stash {stash_sha}",
                 file=sys.stderr,

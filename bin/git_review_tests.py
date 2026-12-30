@@ -387,6 +387,21 @@ def test_u_unapproves_the_displayed_commit(
     assert remote_head(remote) == base
 
 
+def test_d_drops_the_displayed_commit_and_replays_later_commits(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dropping a commit rewrites local history without pushing it."""
+    remote, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("first.txt", "first\n", "first")
+    git_repo.commit_file("second.txt", "second\n", "second")
+
+    assert review(gr, monkeypatch, "d\nq\n") == 0
+
+    assert remote_head(remote) == base
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD") == "second"
+    assert not git_repo.file("first.txt").exists()
+
+
 def test_i_reorders_approved_first_and_keeps_approvals(
     gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -499,6 +514,25 @@ def test_e_edits_the_whole_commit(gr, git_repo: GitRepo, tmp_path: Path, monkeyp
     assert review(gr, monkeypatch, "e\nq\n") == 0
 
     assert calls == [sha]
+
+
+def test_E_selectively_edits_the_displayed_commit(
+    gr, git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E invokes git edit in selective file/hunk mode."""
+    pushed_base(git_repo, tmp_path)
+    sha = git_repo.commit_file("file.txt", "one\n", "change the file")
+    calls: list[tuple[str, bool]] = []
+
+    def fake_edit(root, commit, require_selection=False):
+        calls.append((commit, require_selection))
+        return 0
+
+    monkeypatch.setattr(gr, "edit_commit", fake_edit)
+
+    assert review(gr, monkeypatch, "E\nq\n") == 0
+
+    assert calls == [(sha, True)]
 
 
 @pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])

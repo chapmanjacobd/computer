@@ -438,6 +438,64 @@ def test_require_selection_leaves_head_unchanged(
     repo.assert_no_transient_state()
 
 
+def test_require_selection_restores_unselected_hunks_and_marks_path_skip_worktree(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Selected hunks become the commit while the original file stays on disk."""
+    repo = git_repo
+    repo.commit_file("file.txt", numbered(), "base")
+    target = repo.commit_file("file.txt", two_hunks(), "target")
+
+    answer_add_p(monkeypatch, "y\nn\n")
+    assert ge.main([target, "--require-selection"]) == 0
+
+    assert repo.run_git("show", "HEAD:file.txt").stdout == first_hunk_only()
+    assert repo.file("file.txt").read_text() == two_hunks()
+    assert repo.output("status", "--porcelain") == ""
+    assert repo.output("ls-files", "-t", "--", "file.txt") == "S file.txt"
+
+
+def test_require_selection_preserves_unselected_hunks_across_replayed_commits(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Selective editing of an older commit restores the original tree."""
+    repo = git_repo
+    repo.commit_file("file.txt", numbered(), "base")
+    target = repo.commit_file("file.txt", two_hunks(), "target")
+    repo.commit_file("later.txt", "later\n", "later")
+
+    answer_add_p(monkeypatch, "y\nn\n")
+    assert ge.main([target, "--require-selection"]) == 0
+
+    assert repo.run_git("show", "HEAD^:file.txt").stdout == first_hunk_only()
+    assert repo.file("file.txt").read_text() == two_hunks()
+    assert repo.output("status", "--porcelain") == ""
+    assert repo.output("ls-files", "-t", "--", "file.txt") == "S file.txt"
+
+
+def test_require_selection_ignores_an_unselected_added_file(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An added file excluded from the replacement commit becomes local-only."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.file("base.txt").write_text("changed\n")
+    repo.file("new.txt").write_text("new\n")
+    repo.run_git("add", "base.txt", "new.txt")
+    repo.run_git("commit", "-m", "target")
+    target = repo.rev_parse()
+
+    monkeypatch.setenv("HOME", str(repo.path.parent))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(repo.path.parent / ".config"))
+    answer_add_p(monkeypatch, "y\nn\n")
+    assert ge.main([target, "--require-selection"]) == 0
+
+    assert repo.run_git("show", "HEAD:new.txt", check=False).returncode != 0
+    assert repo.file("new.txt").read_text() == "new\n"
+    assert repo.run_git("check-ignore", "-q", "new.txt", check=False).returncode == 0
+    assert repo.output("status", "--porcelain") == ""
+
+
 def test_selecting_nothing_drops_path_changes_from_head(
     git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
