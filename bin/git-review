@@ -41,7 +41,7 @@ Keys:
     E       edit the displayed commit's index with git edit
     a       amend the displayed commit into its parent, approve the result,
             and move to the next commit
-    A       absorb the displayed commit into its parent, approve the result,
+    A       absorb the prior commit into the displayed one, approve the result,
             and move to the next commit
     o       edit the displayed commit with OpenCode
     c       edit the displayed commit with Copilot
@@ -89,7 +89,7 @@ e       edit the displayed commit's tree with git edit
 E       edit the displayed commit's index with git edit
 a       amend the displayed commit into its parent, approve the result,
         and move to the next commit
-A       absorb the displayed commit into its parent, approve the result,
+A       absorb the prior commit into the displayed one, approve the result,
         and move to the next commit
 o       edit the displayed commit with OpenCode
 c       edit the displayed commit with Copilot
@@ -797,11 +797,11 @@ def collect_assistant_edit(root, assistant, target, prompt):
 
 
 def fold_into_parent(root, sha, parent, command):
-    """Run *command* to fold *sha* into *parent*, preserving local changes."""
+    """Run *command* to fold the selected commits, preserving local changes."""
     parent_parent = first_parent(root, parent)
     stash_sha = stash_worktree(root)
     try:
-        endpoints = [sha, parent] if command == "absorb" else [parent, sha]
+        endpoints = [parent, sha]
         result = git(root, [command, *endpoints, "--yes", "--no-backup"])
         if result.stdout:
             sys.stdout.write(result.stdout)
@@ -1526,16 +1526,22 @@ class Reviewer:
         self.pending_edit = None
         clear_pending(self.root)
 
-    def fold_current(self, command, verb):
-        """Fold the displayed commit into its parent and queue the result."""
+    def fold_current(self, command):
+        """Apply the selected fold action and queue the result."""
         sha = self.current
         position = self.index
         parent = first_parent(self.root, sha)
         if parent is None or parent not in self.commits:
-            self.notice(f"the oldest unpushed commit has no parent to {verb} into")
+            if command == "absorb":
+                self.notice("the displayed commit has no prior commit to absorb into")
+            else:
+                self.notice("the oldest unpushed commit has no parent to amend into")
             return True
         if is_merge(self.root, sha) or is_merge(self.root, parent):
-            self.notice(f"cannot {verb} a merge commit into its parent")
+            if command == "absorb":
+                self.notice("cannot absorb a merge commit into the displayed commit")
+            else:
+                self.notice("cannot amend a merge commit into its parent")
             return True
 
         approved_subjects = {self.subject(commit) for commit in self.approved}
@@ -1551,12 +1557,18 @@ class Reviewer:
         self.reconcile_approvals(approved_subjects)
         self.approved.add(amended)
         self.persist_approvals()
-        self.notice(
-            f"{verb}ed {short_sha(sha)} into {short_sha(parent)}: "
-            f"{self.subject(amended)}"
-        )
-        # The amended commit absorbs the displayed one, so resume at the commit
-        # that approving the displayed one would have moved to.
+        if command == "absorb":
+            self.notice(
+                f"absorbed {short_sha(parent)} into {short_sha(sha)}: "
+                f"{self.subject(amended)}"
+            )
+        else:
+            self.notice(
+                f"amended {short_sha(sha)} into {short_sha(parent)}: "
+                f"{self.subject(amended)}"
+            )
+        # The resulting commit replaces both endpoints, so resume at the
+        # commit that approving the displayed one would reach.
         self.index = position
         return True
 
@@ -1754,14 +1766,14 @@ class Reviewer:
                 redraw = self.edit_current(edit_index=True, key="E")
             elif key == "a":
                 last = self.index + 1 == len(self.commits)
-                redraw = self.fold_current("amend", "amend")
+                redraw = self.fold_current("amend")
                 if last and self.index >= len(self.commits):
                     self.index = max(len(self.commits) - 1, 0)
                     self.finish_review()
                     break
             elif key == "A":
                 last = self.index + 1 == len(self.commits)
-                redraw = self.fold_current("absorb", "absorb")
+                redraw = self.fold_current("absorb")
                 if last and self.index >= len(self.commits):
                     self.index = max(len(self.commits) - 1, 0)
                     self.finish_review()
