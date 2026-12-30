@@ -263,6 +263,53 @@ def test_employer_contribution_cannot_exceed_total_401k_limit():
         )
 
 
+def test_employer_contribution_requires_solo_401k_allocation():
+    args = make_args(
+        annual_savings=10000.0,
+        annual_income=100000.0,
+        solo_401k_employer_rate=0.20,
+        solo_401k_limit=70000.0,
+        emergency_fund_target=0.0,
+    )
+    balances = {account: 0.0 for account in account_names(args)}
+    without_solo = {
+        name: float(name == "brokerage_primary") for name in account_names(args)
+    }
+    allocated = savings.allocate_fixed_savings(args, without_solo, balances)
+    assert allocated["_employer_contribution"] == pytest.approx(0.0)
+    assert allocated["_employer_contribution_by_owner"]["primary"] == pytest.approx(
+        0.0
+    )
+    with_solo = {
+        name: float(name == "solo_401k_primary") for name in account_names(args)
+    }
+    allocated = savings.allocate_fixed_savings(args, with_solo, balances)
+    assert allocated["_employer_contribution"] == pytest.approx(20000.0)
+
+
+def test_allocation_report_includes_solo_employer_contribution():
+    args = make_args(
+        annual_savings=10000.0,
+        annual_income=100000.0,
+        solo_401k_employer_rate=0.20,
+        solo_401k_limit=70000.0,
+        employee_401k_limit=10000.0,
+        roth_ira_limit=7000.0,
+        emergency_fund_target=0.0,
+        standard_deduction=0.0,
+        state_standard_deduction=0.0,
+        state_tax_rate=0.0,
+        federal_brackets=[[1000000.0, 0.20]],
+    )
+    allocation = {
+        name: float(name == "solo_401k_primary") for name in account_names(args)
+    }
+    assert savings._allocation_with_dollars(args, allocation) == (
+        "Solo 401k (primary) $30,000 (94%) | "
+        "Brokerage (primary) $2,000 (6%)"
+    )
+
+
 def test_roth_beats_taxable_when_capital_gains_are_taxed():
     args = make_args(
         ltcg_bracket0_limit=0.0,

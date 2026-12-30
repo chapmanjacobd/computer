@@ -854,16 +854,9 @@ def _new_annual_usage(args: dict, year: int) -> dict[str, float]:
         "annual_solo_by_owner": {},
         "annual_hsa": 0.0,
         "annual_hsa_by_owner": {},
-        "employer_contribution": sum(
-            _solo_401k_employer_contribution(args, age, inflation_factor, year, owner)
-            for owner in _owners(args)
-        ),
-        "employer_contribution_by_owner": {
-            owner: _solo_401k_employer_contribution(
-                args, age, inflation_factor, year, owner
-            )
-            for owner in _owners(args)
-        },
+        "employer_contribution": 0.0,
+        "employer_contribution_by_owner": {owner: 0.0 for owner in _owners(args)},
+        "solo_employer_active": {owner: False for owner in _owners(args)},
     }
 
 
@@ -906,6 +899,13 @@ def _apply_account_cash(
         usage["annual_roth_ira_by_owner"][owner] = used_roth_ira + amount
         return amount, cash - amount
     if base == "solo_401k":
+        if cash > 0.0 and not usage["solo_employer_active"].get(owner, False):
+            employer = _solo_401k_employer_contribution(
+                args, age, inflation_factor, year, owner
+            )
+            usage["employer_contribution"] += employer
+            usage["employer_contribution_by_owner"][owner] = employer
+            usage["solo_employer_active"][owner] = True
         used_401k = usage["annual_401k_by_owner"].get(owner, 0.0)
         used_solo = usage["annual_solo_by_owner"].get(owner, 0.0)
         employee_room = max(
@@ -2297,10 +2297,18 @@ def optimize_allocation(
 def _allocation_with_dollars(args: dict, allocation: dict[str, float]) -> str:
     resolved = _config_with_defaults(args)
     contributions = _effective_allocation_contributions(resolved, allocation)
-    total = sum(contributions[name] for name in _account_names(resolved))
+    employer_by_owner = contributions.get("_employer_contribution_by_owner", {})
+    amounts = {}
+    for name in _account_names(resolved):
+        base, owner = _base_account(name)
+        amount = contributions[name]
+        if base == "solo_401k":
+            amount += employer_by_owner.get(owner, 0.0)
+        amounts[name] = amount
+    total = sum(amounts.values())
     parts = []
     for name in _account_names(resolved):
-        amount = contributions[name]
+        amount = amounts[name]
         if amount > 1e-9:
             base, owner = _base_account(name)
             share = amount / total if total > 0.0 else 0.0
