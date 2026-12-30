@@ -496,6 +496,147 @@ def test_require_selection_ignores_an_unselected_added_file(
     assert repo.output("status", "--porcelain") == ""
 
 
+def test_preserve_unselected_keeps_stash_when_apply_would_conflict(
+    git_repo,
+) -> None:
+    """A conflicted restore leaves a clean tree and keeps the stash intact."""
+    repo = git_repo
+    repo.commit_file("file.txt", "base\n", "base")
+    repo.commit_file("file.txt", "amended\n", "amended")
+    repo.file("file.txt").write_text("unselected\n")
+    repo.run_git("stash", "push", "-m", "unselected")
+    stash = repo.rev_parse("refs/stash")
+    repo.run_git("rm", "-q", "file.txt")
+    repo.run_git("commit", "-m", "delete file")
+
+    with pytest.raises(ge.AmeditError) as excinfo:
+        ge.preserve_unselected(repo.env, stash, ["file.txt"])
+
+    assert "history was rewritten" in str(excinfo.value)
+    assert stash in str(excinfo.value)
+    assert repo.rev_parse("refs/stash") == stash
+    assert repo.output("status", "--porcelain") == ""
+    assert repo.run_git("show", "HEAD:file.txt", check=False).returncode != 0
+
+
+def test_require_selection_resolves_rebase_conflict_with_git_conflicts(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interactive conflict is resolved and the rebase continues automatically."""
+    repo = git_repo
+    repo.commit_file("file.txt", numbered(), "base")
+    target = repo.commit_file("file.txt", two_hunks(), "target")
+    repo.file("file.txt").write_text(
+        two_hunks().replace("second-change\n", "later-change\n")
+    )
+    repo.file("later.txt").write_text("later\n")
+    repo.run_git("add", "file.txt", "later.txt")
+    repo.run_git("commit", "-m", "later changes same line")
+    calls = []
+
+    def resolve(env):
+        calls.append(env)
+        repo.file("file.txt").write_text(first_hunk_only())
+        repo.run_git("add", "file.txt")
+        return 0
+
+    monkeypatch.setenv("GIT_EDITOR", "true")
+    monkeypatch.setattr(ge, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(ge, "run_conflicts", resolve)
+    answer_add_p(monkeypatch, "y\nn\n")
+    assert ge.main([target, "--require-selection"]) == 0
+
+    assert len(calls) == 1
+    assert repo.run_git("show", "HEAD^:file.txt").stdout == first_hunk_only()
+    assert repo.run_git("show", "HEAD:file.txt").stdout == first_hunk_only()
+    assert repo.file("file.txt").read_text() == two_hunks()
+    assert repo.output("status", "--porcelain") == ""
+    assert repo.output("ls-files", "-t", "--", "file.txt") == "S file.txt"
+
+
+def test_require_selection_leaves_conflicted_rebase_resumable(
+    git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without an interactive resolver the conflict remains for a later continue."""
+    repo = git_repo
+    repo.commit_file("file.txt", numbered(), "base")
+    target = repo.commit_file("file.txt", two_hunks(), "target")
+    repo.file("file.txt").write_text(
+        two_hunks().replace("second-change\n", "later-change\n")
+    )
+    repo.run_git("commit", "-am", "later changes same line")
+
+    monkeypatch.setattr(ge, "interactive_terminal", lambda: False)
+    answer_add_p(monkeypatch, "y\nn\n")
+    assert ge.main([target, "--require-selection"]) == 1
+
+    err = capsys.readouterr().err
+    assert "rebase stopped" in err
+    assert "git rebase --continue" in err
+    assert repo.has_rebase_state()
+    repo.run_git("rebase", "--abort")
+
+
+def test_require_selection_ignores_literal_glob_named_file_in_worktree(
+    git_repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An unselected added file with glob characters is excluded literally."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    linked = tmp_path / "linked"
+    repo.run_git("worktree", "add", "-q", "-b", "side", str(linked))
+    linked_repo = type(repo)(linked)
+    linked_repo.file("base.txt").write_text("changed\n")
+    linked_repo.file("*.txt").write_text("glob file\n")
+    linked_repo.run_git("add", "base.txt", "*.txt")
+    linked_repo.run_git("commit", "-m", "target")
+    target = linked_repo.rev_parse()
+    monkeypatch.chdir(linked)
+
+    answer_add_p(monkeypatch, "n\ny\n")
+    assert ge.main([target, "--require-selection"]) == 0
+
+    assert linked_repo.run_git("show", "HEAD:base.txt").stdout == "changed\n"
+    assert "*.txt" not in linked_repo.output(
+        "ls-tree", "-r", "--name-only", "HEAD"
+    ).splitlines()
+    assert linked_repo.file("*.txt").read_text() == "glob file\n"
+    assert linked_repo.output("status", "--porcelain") == ""
+    assert linked_repo.git_path("info/exclude").read_text().splitlines()[-1] == r"\*.txt"
+
+
+def test_require_selection_handles_unselected_rename_paths(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both sides of an unselected rename are restored and hidden."""
+    repo = git_repo
+    repo.file("old.txt").write_text(numbered())
+    repo.file("other.txt").write_text("base\n")
+    repo.run_git("add", "old.txt", "other.txt")
+    repo.run_git("commit", "-m", "base")
+    repo.run_git("mv", "old.txt", "new.txt")
+    repo.file("new.txt").write_text(two_hunks())
+    repo.file("other.txt").write_text("changed\n")
+    repo.run_git("add", "-A")
+    repo.run_git("commit", "-m", "target")
+    target = repo.rev_parse()
+
+    # Unselect the rename's addition and deletion, keep the unrelated edit.
+    answer_add_p(monkeypatch, "n\nn\ny\n")
+    assert ge.main([target, "--require-selection"]) == 0
+
+    assert repo.run_git("show", "HEAD:old.txt").stdout == numbered()
+    assert "new.txt" not in repo.output(
+        "ls-tree", "-r", "--name-only", "HEAD"
+    ).splitlines()
+    assert repo.run_git("show", "HEAD:other.txt").stdout == "changed\n"
+    assert not repo.file("old.txt").exists()
+    assert repo.file("new.txt").read_text() == two_hunks()
+    assert repo.output("status", "--porcelain") == ""
+    assert repo.output("ls-files", "-t", "--", "old.txt") == "S old.txt"
+    assert repo.run_git("check-ignore", "-q", "new.txt", check=False).returncode == 0
+
+
 def test_selecting_nothing_drops_path_changes_from_head(
     git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

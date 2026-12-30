@@ -173,6 +173,70 @@ def abort_rebase(env):
     return True
 
 
+def unmerged_paths(env):
+    """Return the paths that still have unmerged index entries."""
+    return split_z(
+        git_out(
+            ["diff", "--name-only", "--diff-filter=U", "-z"],
+            env=env,
+        )
+    )
+
+
+def interactive_terminal():
+    """Return whether an interactive conflict resolver can be launched."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def conflicts_command():
+    """Build the command that opens the user's conflict resolver."""
+    sibling = Path(__file__).resolve().with_name("git-conflicts")
+    if sibling.is_file():
+        return [sys.executable, str(sibling)]
+    return ["git", "conflicts"]
+
+
+def run_conflicts(env):
+    """Open the interactive conflict resolver and return its status."""
+    try:
+        return subprocess.run(conflicts_command(), env=env, check=False).returncode
+    except OSError as exc:
+        print(f"{PROG}: could not launch git conflicts: {exc}", file=sys.stderr)
+        return 127
+
+
+def finish_rebase(env):
+    """Continue an in-progress rebase, offering conflict resolution.
+
+    Returns "finished", "aborted", or "stopped". In a stopped state the
+    rebase is left in place so the user can resolve or abort it later.
+    """
+    while True:
+        if not rebase_in_progress(env):
+            return "finished"
+        if unmerged_paths(env):
+            if not interactive_terminal():
+                return "stopped"
+            status = run_conflicts(env)
+            if not rebase_in_progress(env):
+                return "aborted"
+            if status != 0 or unmerged_paths(env):
+                return "stopped"
+        try:
+            git_run(["rebase", "--continue"], env=env)
+        except AmeditError:
+            if not rebase_in_progress(env):
+                return "aborted"
+            if unmerged_paths(env):
+                continue
+            return "stopped"
+        if not rebase_in_progress(env):
+            return "finished"
+        if unmerged_paths(env):
+            continue
+        return "stopped"
+
+
 def sync_index(env):
     """Unstage the leftovers of a rewritten commit; safe to repeat."""
     try:
@@ -233,9 +297,55 @@ def drop_stash(env, stash_sha):
     git_run(["stash", "drop", f"stash@{{{index}}}"], env=env)
 
 
+def stash_applies_cleanly(env, stash_sha):
+    """Return whether the stash can be applied to the current HEAD."""
+    merged = _git(
+        ["merge-tree", "--write-tree", "--no-messages", "HEAD", stash_sha],
+        env=env,
+        capture=True,
+        check=False,
+    )
+    if merged.returncode != 0:
+        return False
+    untracked = _git(
+        ["ls-tree", "-r", "-z", "--name-only", f"{stash_sha}^3"],
+        env=env,
+        capture=True,
+        check=False,
+    )
+    if untracked.returncode != 0:
+        return True
+    literal_env = env.copy()
+    literal_env["GIT_LITERAL_PATHSPECS"] = "1"
+    for path in split_z(untracked.stdout):
+        tracked = _git(
+            ["ls-files", "--error-unmatch", "--", path],
+            env=literal_env,
+            capture=True,
+            check=False,
+        )
+        if tracked.returncode != 1 or os.path.exists(path):
+            return False
+    return True
+
+
+def ignore_local_command():
+    """Build the command that updates the repository-local exclude file."""
+    sibling = Path(__file__).resolve().with_name("git-ignore-local")
+    if sibling.is_file():
+        return [sys.executable, str(sibling), "--literal", "--"]
+    return ["git", "ignore-local", "--literal", "--"]
+
+
 def preserve_unselected(env, stash_sha, paths):
     """Restore selected-out content and hide each affected whole path."""
     if stash_sha:
+        if not stash_applies_cleanly(env, stash_sha):
+            raise AmeditError(
+                "history was rewritten, but unselected changes could not be "
+                f"applied cleanly; they remain in stash {stash_sha}; run "
+                f"'git stash apply {stash_sha}' to restore them manually"
+            )
         result = _git(
             ["stash", "apply", stash_sha],
             env=env,
@@ -243,10 +353,13 @@ def preserve_unselected(env, stash_sha, paths):
             check=False,
         )
         if result.returncode != 0:
+            _git(["reset", "--hard", "HEAD"], env=env, capture=True, check=False)
             detail = result.stderr.decode("utf-8", "replace").strip()
             raise AmeditError(
-                f"could not restore unselected changes from {stash_sha}"
-                + (f": {detail}" if detail else "")
+                "history was rewritten, but unselected changes could not be "
+                f"applied cleanly; they remain in stash {stash_sha}; run "
+                f"'git stash apply {stash_sha}' to restore them manually"
+                + (f" ({detail})" if detail else "")
             )
 
     path_env = env.copy()
@@ -271,10 +384,10 @@ def preserve_unselected(env, stash_sha, paths):
     if tracked:
         git_run(["update-index", "--skip-worktree", "--", *tracked], env=env)
     if untracked:
-        result = _git(
-            ["ignore-local", *untracked],
+        result = subprocess.run(
+            [*ignore_local_command(), *untracked],
             env=env,
-            capture=True,
+            capture_output=True,
             check=False,
         )
         if result.returncode != 0:
@@ -873,7 +986,7 @@ def main(argv):
         newhead = git_out(["rev-parse", "HEAD"], env=real_env).strip().decode()
         affected = split_z(
             git_out(
-                ["diff", "--name-only", "-z", newhead, target],
+                ["diff", "--no-renames", "--name-only", "-z", newhead, target],
                 env=real_env,
             )
         )
@@ -943,9 +1056,8 @@ def main(argv):
             return 1
 
         keep_rebase = True
-        try:
-            git_run(["rebase", "--continue"], env=real_env)
-        except AmeditError:
+        outcome = finish_rebase(real_env)
+        if outcome == "stopped":
             print(
                 f"{PROG}: rebase stopped; resolve it and run 'git rebase --continue'",
                 file=sys.stderr,
@@ -957,6 +1069,11 @@ def main(argv):
                 )
             return 1
         keep_rebase = False
+        if outcome == "aborted":
+            print(f"{PROG}: rebase aborted; the original history was restored", file=sys.stderr)
+            if stash_sha:
+                print(f"{PROG}: unselected changes remain in stash {stash_sha}", file=sys.stderr)
+            return 1
 
         if require_selection:
             preserve_unselected(real_env, stash_sha, affected)
