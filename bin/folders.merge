@@ -6,7 +6,7 @@ from library.utils import arggroups, argparse_utils, consts, devices, path_utils
 from library.utils.log_utils import log
 
 
-usage = """library mv [--replace] [--no-replace] [--simulate] SOURCES ... DESTINATION
+usage = """folders.merge [--replace] [--no-replace] [--simulate] SOURCES ... DESTINATION
 
     Merge multiple folders with the same file tree into a single folder.
 

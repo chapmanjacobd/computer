@@ -146,7 +146,7 @@ def human_bytes_iec(value: int) -> str:
 def get_messages(api: Api, path: str, field: str, color: str,
                  max_age: int = 0) -> str:
     data = api.get_json(path)
-    messages = data.get(field, []) if isinstance(data, dict) else []
+    messages = (data.get(field) or []) if isinstance(data, dict) else []
     lines = [
         f"{message.get('when', '')} {message.get('message', '')}"
         for message in messages
@@ -275,6 +275,10 @@ def recent_change_line(api: Api, event: dict[str, Any],
 
 
 def main(argv: list[str]) -> int:
+    if any(arg in ("-h", "--help") for arg in argv):
+        print(__doc__)
+        return 0
+
     init_colors()
     verbose = bool(argv and argv[0] == "-v")
     debug = bool(os.environ.get("DEBUG"))

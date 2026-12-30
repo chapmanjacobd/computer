@@ -189,3 +189,29 @@ def test_wrong_api_key_reports_the_api_error(api_address: str) -> None:
 
     assert result.returncode == 1
     assert "Error from Syncthing API" in result.stderr
+
+
+def test_null_error_list_is_ignored(api_address: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(RESPONSES, "system/error", {"errors": None})
+
+    result = run_status(api_address)
+
+    assert result.returncode == 0, result.stderr
+    assert "ERRORS:" not in result.stdout
+
+
+def test_help_prints_usage_without_api() -> None:
+    env = os.environ.copy()
+    env.pop("SYNCTHING_API_KEY", None)
+    env["SYNCTHING_CONFIG_FILE"] = "/nonexistent/config.xml"
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--help"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    assert "SYNCTHING_ADDRESS" in result.stdout

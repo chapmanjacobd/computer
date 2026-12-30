@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 import argparse
 import contextlib
 import curses
@@ -733,7 +733,7 @@ def main(stdscr):  # pragma: no cover - curses entry point, exercised manually
 if __name__ == "__main__":  # pragma: no cover - CLI wrapper around curses
     if len(sys.argv) < 2:
         print("Error: Missing database path.")
-        print("Usage: python sqlite_ncdu_analyzer.py <db_path>")
+        print("Usage: sqlite.diskusage <db_path>")
         sys.exit(1)
 
     db_path_check = sys.argv[1]
