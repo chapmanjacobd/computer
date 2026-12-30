@@ -6,6 +6,9 @@ filing_status = "mfj"
 projection_years = 30
 emergency_fund_target = 30000
 emergency_fund_return = 0.03
+retirement_expense_low = 1500
+retirement_expense_high = 3000
+retirement_success_simulations = 50
 
 # Existing balances are optional; omitted accounts start at zero.
 # starting_brokerage = 0

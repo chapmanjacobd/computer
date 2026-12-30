@@ -956,6 +956,20 @@ def test_harvest_plan_is_printed_when_harvesting_enabled(capsys):
     assert "Average lifetime LTCG harvested: $300" in out
 
 
+def test_retirement_expense_columns_are_evenly_spaced_and_rounded():
+    args = make_args(retirement_expense_low=1500.0, retirement_expense_high=3000.0)
+    assert savings._retirement_expense_columns(args) == [1500, 2000, 2500, 3000]
+    args.update(retirement_expense_low=1000.0, retirement_expense_high=2000.0)
+    assert savings._retirement_expense_columns(args) == [1000, 1333, 1667, 2000]
+
+
+def test_retirement_success_rows_require_every_expense_level_above_threshold():
+    assert savings._qualifying_retirement_rows(
+        [40, 42],
+        [[0.31, 0.45, 0.60, 0.90], [0.31, 0.30, 0.70, 0.90]],
+    ) == [(40, [0.31, 0.45, 0.60, 0.90])]
+
+
 def test_inactive_schedule_does_not_fall_back_to_scalar_income():
     args = make_args(
         annual_savings=None,
@@ -1116,6 +1130,15 @@ def test_invalid_terminal_withdrawal_years_is_rejected(tmp_path):
     config = tmp_path / "invalid_terminal_years.toml"
     config.write_text("annual_savings = 1000\nterminal_withdrawal_years = 0\n")
     with pytest.raises(ValueError, match="terminal_withdrawal_years"):
+        savings.load_toml_config(str(config))
+
+
+def test_invalid_retirement_expense_bounds_are_rejected(tmp_path):
+    config = tmp_path / "invalid_retirement_expenses.toml"
+    config.write_text(
+        "retirement_expense_low = 3000\nretirement_expense_high = 1500\n"
+    )
+    with pytest.raises(ValueError, match="retirement_expense_high"):
         savings.load_toml_config(str(config))
 
 

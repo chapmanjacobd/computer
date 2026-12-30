@@ -2043,6 +2043,82 @@ def _run_allocation_trial(
     ]
 
 
+def _retirement_expense_columns(args: dict) -> list[int]:
+    low = float(args.get("retirement_expense_low", 1500.0))
+    high = float(args.get("retirement_expense_high", 3000.0))
+    if low < 0.0 or high < 0.0:
+        raise ValueError("retirement expense bounds must be non-negative")
+    if high < low:
+        raise ValueError("retirement_expense_high must be at least the low bound")
+    return [round(low + (high - low) * index / 3.0) for index in range(4)]
+
+
+def _qualifying_retirement_rows(
+    ages: list[int], probabilities: list[list[float]]
+) -> list[tuple[int, list[float]]]:
+    return [
+        (age, row)
+        for age, row in zip(ages, probabilities)
+        if min(row) > 0.30
+    ]
+
+
+def _retirement_success_trial(
+    payload: tuple[dict, int, dict[str, float], list[tuple[int, int]]],
+) -> list[float]:
+    args, seed, allocation, scenarios = payload
+    stock, inflation = make_market_paths(args, random.Random(seed))
+    results = []
+    for retirement_age, monthly_expenses in scenarios:
+        scenario_args = args.copy()
+        scenario_args["retirement_start_age"] = retirement_age
+        scenario_args["retirement_monthly_expenses"] = monthly_expenses
+        result = simulate_allocation(
+            scenario_args,
+            allocation,
+            stock_returns=stock,
+            inflation_rates=inflation,
+        )
+        results.append(float(result["retirement_success"]))
+    return results
+
+
+def retirement_success_table(
+    args: dict,
+    allocation: dict[str, float],
+    simulations: int | None = None,
+    seed: int | None = None,
+    workers: int = DEFAULT_WORKERS,
+) -> tuple[list[int], list[tuple[int, list[float]]]]:
+    """Return qualifying retirement ages and success rates by expense column."""
+    simulations, seed = _monte_carlo_options(args, simulations, seed)
+    expenses = _retirement_expense_columns(args)
+    table_args = args.copy()
+    table_args["projection_years"] = max(
+        int(args["projection_years"]),
+        81 - _starting_age(args),
+    )
+    ages = list(range(40, 81, 2))
+    scenarios = [(age, expense) for age in ages for expense in expenses]
+    if not scenarios:
+        return expenses, []
+    payloads = (
+        (table_args, _derive_seed(seed, index), allocation, scenarios)
+        for index in range(simulations)
+    )
+    trials = _run_trials(payloads, _retirement_success_trial, workers)
+    probabilities = []
+    for scenario_index in range(len(scenarios)):
+        probabilities.append(
+            mean(trial[scenario_index] for trial in trials)
+        )
+    probability_rows = []
+    for age_index, age in enumerate(ages):
+        start = age_index * len(expenses)
+        probability_rows.append(probabilities[start : start + len(expenses)])
+    return expenses, _qualifying_retirement_rows(ages, probability_rows)
+
+
 def _objective_value(result: dict[str, float], objective: str) -> float:
     if objective in {"median", "mean", "p10", "p25"}:
         return result["npv"]
@@ -2445,6 +2521,39 @@ def print_allocation_results(
             )
 
 
+def print_retirement_success_results(
+    args: dict,
+    allocation: dict[str, float],
+    simulations: int,
+    seed: int,
+    workers: int,
+) -> None:
+    expenses, rows = retirement_success_table(
+        args,
+        allocation,
+        simulations=simulations,
+        seed=seed,
+        workers=workers,
+    )
+    print(
+        "\nRetirement success probability "
+        f"(recommended allocation; {simulations} simulations; "
+        "rows require >30% at every expense level):"
+    )
+    print("Monthly expenses are base-dollar inputs and increase with modeled inflation.")
+    if not rows:
+        print("No retirement ages met the 30% minimum success threshold.")
+        return
+    table = [
+        [age, *(f"{probability:.1%}" for probability in probabilities)]
+        for age, probabilities in rows
+    ]
+    headers = ["Retirement age"] + [
+        f"Monthly expenses: {_currency(expense)}" for expense in expenses
+    ]
+    print(tabulate(table, headers=headers, tablefmt="simple"))
+
+
 def default_config() -> dict:
     """Return a fresh copy of the built-in configuration defaults."""
     defaults = {
@@ -2499,6 +2608,9 @@ def default_config() -> dict:
         "retirement_start_age": None,
         "retirement_annual_expenses": None,
         "retirement_monthly_expenses": None,
+        "retirement_expense_low": 1500.0,
+        "retirement_expense_high": 3000.0,
+        "retirement_success_simulations": 50,
         "social_security_claim_age": 67,
         "social_security_annual_benefit": 0.0,
         "retirement_withdrawal_order": None,
@@ -2531,6 +2643,11 @@ def load_toml_config(filepath: str) -> dict:
     defaults.update(data)
     defaults["projection_years"] = int(defaults["projection_years"])
     defaults["rmd_start_age"] = int(defaults["rmd_start_age"])
+    defaults["retirement_success_simulations"] = int(
+        defaults["retirement_success_simulations"]
+    )
+    if defaults["retirement_success_simulations"] < 1:
+        raise ValueError("retirement_success_simulations must be at least 1")
     if defaults["rmd_start_age"] < min(UNIFORM_LIFETIME):
         raise ValueError("rmd_start_age must be at least 70")
     defaults["federal_brackets_mfj"] = _normalize_brackets(
@@ -2576,6 +2693,7 @@ def load_toml_config(filepath: str) -> dict:
         and float(defaults["annual_savings"]) < 0
     ):
         raise ValueError("annual_savings must be non-negative")
+    _retirement_expense_columns(defaults)
     for schedule_name in ("incomes", "expenses", "contribution_schedules"):
         _schedule_entries(defaults, schedule_name)
         for entry in _schedule_entries(defaults, schedule_name):
@@ -2694,6 +2812,18 @@ def main() -> None:
         objective=args.objective,
     )
     print_allocation_results(config, summaries, args.objective, args.top, raw)
+    retirement_simulations = (
+        args.simulations
+        if args.simulations is not None
+        else config["retirement_success_simulations"]
+    )
+    print_retirement_success_results(
+        config,
+        optimized,
+        simulations=retirement_simulations,
+        seed=seed,
+        workers=args.workers,
+    )
 
 
 if __name__ == "__main__":
