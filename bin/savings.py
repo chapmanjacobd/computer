@@ -8,7 +8,9 @@ backward compatibility, or derived from income, expenses, and current taxes.
 Age-based schedule tables can replace the scalar income and expense values.
 Traditional solo 401(k) contributions are grossed up for their current-year
 tax deduction, while plan values are reported as after-tax net present value
-(NPV).
+(NPV). At the terminal age, traditional balances are taxed as if spread over
+the remaining withdrawal horizon (configured by ``terminal_withdrawal_years``
+or the RMD life-expectancy factor) instead of being liquidated in one year.
 
 This is an educational planning model, not tax advice.  Tax brackets,
 contribution limits, and account rules are configurable in TOML. Employer
@@ -982,11 +984,12 @@ def allocate_fixed_savings(
     annual_cash = _annual_savings(args, year)
     contributions = dict.fromkeys(_account_names(args), 0.0)
     usage = _new_annual_usage(args, year)
-    brokerage_weights = {
-        account: weights[account]
+    brokerage_accounts = [
+        account
         for account in _account_names(args)
         if _base_account(account)[0] == "brokerage"
-    }
+    ]
+    brokerage_weights = {account: weights[account] for account in brokerage_accounts}
     unused = sum(annual_cash * weight for weight in brokerage_weights.values())
     for account in _account_names(args):
         base, _ = _base_account(account)
@@ -1000,18 +1003,67 @@ def allocate_fixed_savings(
         unused += remainder
 
     total_brokerage_weight = sum(brokerage_weights.values())
-    for account, weight in brokerage_weights.items():
-        contributions[account] = (
-            unused * (weight / total_brokerage_weight)
-            if total_brokerage_weight > 0.0
-            else 0.0
-        )
-    contributions["_cash_remaining"] = unused if total_brokerage_weight <= 0.0 else 0.0
+    if total_brokerage_weight > 0.0:
+        for account, weight in brokerage_weights.items():
+            contributions[account] = unused * (weight / total_brokerage_weight)
+    elif brokerage_accounts:
+        share = unused / len(brokerage_accounts)
+        for account in brokerage_accounts:
+            contributions[account] = share
+    contributions["_cash_remaining"] = unused if not brokerage_accounts else 0.0
     contributions["_employer_contribution"] = usage["employer_contribution"]
     contributions["_employer_contribution_by_owner"] = usage[
         "employer_contribution_by_owner"
     ]
     return contributions
+
+
+def _config_with_defaults(args: dict) -> dict:
+    if (
+        "roth_ira_limit" in args
+        and "emergency_fund_target" in args
+        and "federal_brackets_mfj" in args
+    ):
+        return args
+    merged = default_config()
+    merged.update(args)
+    return merged
+
+
+def _effective_allocation_contributions(
+    args: dict, allocation: dict[str, float], year: int = 0
+) -> dict[str, float]:
+    """Return the actual account contributions after caps and overflow."""
+    resolved = _config_with_defaults(args)
+    weights = _normalize_allocation(resolved, allocation)
+    balances = dict.fromkeys(_account_names(resolved), 0.0)
+    return allocate_fixed_savings(resolved, weights, balances, year)
+
+
+def _effective_cash_allocation(
+    args: dict, allocation: dict[str, float], year: int = 0
+) -> dict[str, float]:
+    """Normalize a split to the cash actually assigned after caps and overflow."""
+    resolved = _config_with_defaults(args)
+    weights = _normalize_allocation(resolved, allocation)
+    contributions = _effective_allocation_contributions(resolved, weights, year)
+    inflation_factor = _inflation_factor(resolved, year)
+    cash_by_account = {}
+    for name in _account_names(resolved):
+        base, owner = _base_account(name)
+        amount = contributions[name]
+        if base == "solo_401k":
+            amount = pretax_cash_cost(
+                resolved,
+                amount,
+                inflation_factor=inflation_factor,
+                annual_income=_annual_income(resolved, year, owner),
+            )
+        cash_by_account[name] = max(0.0, amount)
+    total = sum(cash_by_account.values())
+    if total <= 0.0:
+        return weights
+    return {name: amount / total for name, amount in cash_by_account.items()}
 
 
 def _sample_return(rng: random.Random, mean_return: float, volatility: float) -> float:
@@ -1122,6 +1174,38 @@ def _rmd_tax(
     )
 
 
+def _terminal_withdrawal_years(args: dict, terminal_age: float) -> float:
+    """Return the horizon for spreading a terminal traditional balance."""
+    configured = args.get("terminal_withdrawal_years")
+    if configured is not None:
+        years = float(configured)
+        if years <= 0.0:
+            raise ValueError("terminal_withdrawal_years must be positive")
+        return years
+    start_age = int(args.get("rmd_start_age", 73))
+    age = max(math.floor(terminal_age), start_age)
+    return _rmd_factor(args, age)
+
+
+def _terminal_traditional_tax(
+    args: dict,
+    balance: float,
+    retirement_income: float,
+    inflation_factor: float,
+    terminal_age: float,
+) -> float:
+    """Estimate tax on a traditional balance spread over remaining withdrawals."""
+    balance = max(0.0, float(balance))
+    if balance <= 0.0:
+        return 0.0
+    years = _terminal_withdrawal_years(args, terminal_age)
+    annual_withdrawal = balance / years
+    annual_tax = _incremental_ordinary_tax(
+        args, annual_withdrawal, retirement_income, inflation_factor
+    )
+    return min(balance, annual_tax * years)
+
+
 def _terminal_after_tax_value(
     args: dict,
     balances: dict[str, float],
@@ -1155,11 +1239,12 @@ def _terminal_after_tax_value(
     brokerage = max(0.0, brokerage_balance - brokerage_tax)
 
     solo_balance = total("solo_401k")
-    solo_tax = _incremental_ordinary_tax(
+    solo_tax = _terminal_traditional_tax(
         args,
         solo_balance,
         retirement_income,
         inflation_factor,
+        terminal_age,
     )
     hsa_balance = total("hsa")
     hsa_tax = 0.0
@@ -2134,16 +2219,24 @@ def optimize_allocation(
         annual_savings / 200.0,
     )
     passes = max(1, int(args.get("optimization_passes", 3)))
-    starts = [_normalize_allocation(args, start) for start in _seed_allocations(args)]
+    starts = [
+        _effective_cash_allocation(args, _normalize_allocation(args, start))
+        for start in _seed_allocations(args)
+    ]
     cache = {}
 
     def key(allocation):
         return tuple(round(allocation[name], 12) for name in _account_names(args))
 
+    def canonical(candidate):
+        return _effective_cash_allocation(
+            args, _normalize_allocation(args, candidate)
+        )
+
     def evaluate(candidates):
+        normalized = [canonical(candidate) for candidate in candidates]
         unique = []
-        for candidate in candidates:
-            candidate = _normalize_allocation(args, candidate)
+        for candidate in normalized:
             if key(candidate) not in cache:
                 cache[key(candidate)] = None
                 unique.append(candidate)
@@ -2160,10 +2253,7 @@ def optimize_allocation(
             cache.update(
                 {key(candidate): by_key[key(candidate)] for candidate in unique}
             )
-        return [
-            cache[key(_normalize_allocation(args, candidate))]
-            for candidate in candidates
-        ]
+        return [cache[key(candidate)] for candidate in normalized]
 
     best_allocation = starts[0]
     best_summary = evaluate([best_allocation])[0]
@@ -2205,15 +2295,18 @@ def optimize_allocation(
 
 
 def _allocation_with_dollars(args: dict, allocation: dict[str, float]) -> str:
-    weights = _normalize_allocation(args, allocation)
-    annual_savings = _annual_savings(args, 0)
+    resolved = _config_with_defaults(args)
+    contributions = _effective_allocation_contributions(resolved, allocation)
+    total = sum(contributions[name] for name in _account_names(resolved))
     parts = []
-    for name in _account_names(args):
-        if weights[name] > 1e-9:
+    for name in _account_names(resolved):
+        amount = contributions[name]
+        if amount > 1e-9:
             base, owner = _base_account(name)
+            share = amount / total if total > 0.0 else 0.0
             parts.append(
                 f"{ACCOUNT_LABELS[base]} ({owner}) "
-                f"{_currency(weights[name] * annual_savings)} ({weights[name]:.0%})"
+                f"{_currency(amount)} ({share:.0%})"
             )
     return " | ".join(parts)
 
@@ -2278,7 +2371,7 @@ def print_allocation_results(
         tabulate(
             rows,
             headers=[
-                "Annual allocation",
+                "Annual contributions",
                 "Median NPV",
                 "P10 NPV",
                 "P75 NPV",
@@ -2292,7 +2385,7 @@ def print_allocation_results(
     )
     best = summaries[0]
     recommendation = _allocation_with_dollars(args, best["allocation"])
-    print(f"\nRecommended annual allocation: {recommendation}")
+    print(f"\nRecommended annual contributions: {recommendation}")
     if raw and args.get("ltcg_harvesting", "none") != "none":
         plan = _harvest_plan_rows(args, raw[0])
         if plan:
@@ -2377,6 +2470,7 @@ def default_config() -> dict:
         "roth_conversions": [],
         "ltcg_harvesting": "none",
         "rmd_start_age": 73,
+        "terminal_withdrawal_years": None,
         "rmd_reinvest_after_tax": True,
         "early_withdrawal_penalty_rate": 0.10,
         "early_withdrawal_penalty_age": 59.5,
@@ -2415,6 +2509,12 @@ def load_toml_config(filepath: str) -> dict:
     if "federal_brackets" in defaults:
         defaults["federal_brackets"] = _normalize_brackets(defaults["federal_brackets"])
     defaults["early_withdrawal_penalty_rate"] = _early_withdrawal_penalty_rate(defaults)
+    if defaults.get("terminal_withdrawal_years") is not None:
+        defaults["terminal_withdrawal_years"] = float(
+            defaults["terminal_withdrawal_years"]
+        )
+        if defaults["terminal_withdrawal_years"] <= 0.0:
+            raise ValueError("terminal_withdrawal_years must be positive")
     _discount_rate(defaults)
     status = str(defaults.get("filing_status", "mfj")).lower()
     if status not in {"mfj", "single", "s", "mfs", "married_filing_separately"}:

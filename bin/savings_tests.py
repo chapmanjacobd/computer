@@ -125,6 +125,79 @@ def test_allocation_honors_shared_401k_limit():
     assert allocated["_cash_remaining"] == pytest.approx(0.0)
 
 
+def test_fixed_allocation_sweeps_overflow_to_brokerage_without_weight():
+    args = make_args(
+        annual_savings=10000.0,
+        roth_ira_limit=4000.0,
+        emergency_fund_target=0.0,
+    )
+    allocation = {
+        name: float(name == "roth_ira_primary")
+        for name in savings._account_names(args)
+    }
+    balances = {name: 0.0 for name in savings._account_names(args)}
+    allocated = savings.allocate_fixed_savings(args, allocation, balances)
+    assert allocated["roth_ira_primary"] == pytest.approx(4000.0)
+    assert allocated["brokerage_primary"] == pytest.approx(6000.0)
+    assert allocated["_cash_remaining"] == pytest.approx(0.0)
+
+
+def test_allocation_report_shows_capped_contributions():
+    args = make_args(
+        annual_savings=40000.0,
+        annual_income=100000.0,
+        roth_ira_limit=7000.0,
+        employee_401k_limit=23500.0,
+        solo_401k_limit=23500.0,
+        roth_401k_limit=23500.0,
+        emergency_fund_target=0.0,
+        standard_deduction=0.0,
+        state_standard_deduction=0.0,
+        state_tax_rate=0.0,
+        federal_brackets=[[1000000.0, 0.20]],
+    )
+    allocation = {
+        "roth_ira_primary": 9000.0,
+        "solo_401k_primary": 1000.0,
+        "roth_401k_primary": 29000.0,
+        "brokerage_primary": 1000.0,
+    }
+    for name in savings._account_names(args):
+        allocation.setdefault(name, 0.0)
+    assert savings._allocation_with_dollars(args, allocation) == (
+        "Roth IRA (primary) $7,000 (17%) | "
+        "Solo 401k (primary) $1,250 (3%) | "
+        "Roth 401k (primary) $22,250 (55%) | "
+        "Brokerage (primary) $9,750 (24%)"
+    )
+
+
+def test_optimizer_canonicalizes_allocation_within_limits():
+    args = make_args(
+        annual_savings=30000.0,
+        projection_years=1,
+        optimization_step=1000.0,
+        optimization_passes=1,
+        roth_ira_limit=5000.0,
+        employee_401k_limit=10000.0,
+        solo_401k_limit=10000.0,
+        roth_401k_limit=10000.0,
+        emergency_fund_target=0.0,
+        standard_deduction=0.0,
+        state_standard_deduction=0.0,
+        state_tax_rate=0.0,
+        federal_brackets=[[1000000.0, 0.0]],
+    )
+    allocation, summary = savings.optimize_allocation(
+        args, simulations=2, seed=5, objective="median"
+    )
+    contributions = savings._effective_allocation_contributions(args, allocation)
+    assert contributions["roth_ira_primary"] <= 5000.0 + 1e-6
+    assert contributions["solo_401k_primary"] <= 10000.0 + 1e-6
+    assert contributions["roth_401k_primary"] <= 10000.0 + 1e-6
+    assert summary["allocation"] == allocation
+
+
 def test_ineligible_hsa_is_skipped_and_cash_reaches_brokerage():
     args = make_args(annual_savings=5000.0, hsa_eligible=False)
     balances = {account: 0.0 for account in account_names()}
@@ -335,6 +408,31 @@ def test_no_early_withdrawal_penalty_at_penalty_free_age():
     assert result["terminal_withdrawal_age"] == pytest.approx(60.0)
     assert result["early_withdrawal_penalty"] == pytest.approx(0.0)
     assert result["final_value"] == pytest.approx(1000.0)
+
+
+def test_terminal_traditional_tax_spreads_withdrawals_over_horizon():
+    args = make_args(
+        annual_savings=0.0,
+        starting_age=60,
+        projection_years=1,
+        solo_401k_balance=1_000_000.0,
+        retirement_taxable_income=0.0,
+        federal_brackets=[[100000.0, 0.10], [float("inf"), 0.20]],
+        terminal_withdrawal_years=10.0,
+        standard_deduction=0.0,
+        state_standard_deduction=0.0,
+        state_tax_rate=0.0,
+    )
+    result = savings.simulate_strategy(
+        args,
+        expand_order(
+            "solo_401k", "roth_ira", "roth_401k", "emergency_fund", "brokerage", "hsa"
+        ),
+        stock_returns=[0.0],
+        inflation_rates=[0.0],
+    )
+    assert result["terminal_tax"] == pytest.approx(100_000.0)
+    assert result["final_value"] == pytest.approx(900_000.0)
 
 
 def test_market_path_length_must_match_projection():
@@ -940,6 +1038,13 @@ def test_invalid_schedule_configuration_is_rejected(tmp_path):
         "annual_savings = 1000\nincomes = [{ start_age = 40, end_age = 30, annual_amount = 1 }]\n"
     )
     with pytest.raises(ValueError, match="end_age"):
+        savings.load_toml_config(str(config))
+
+
+def test_invalid_terminal_withdrawal_years_is_rejected(tmp_path):
+    config = tmp_path / "invalid_terminal_years.toml"
+    config.write_text("annual_savings = 1000\nterminal_withdrawal_years = 0\n")
+    with pytest.raises(ValueError, match="terminal_withdrawal_years"):
         savings.load_toml_config(str(config))
 
 
