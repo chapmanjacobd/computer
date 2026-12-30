@@ -3,7 +3,6 @@
 import os
 
 import pytest
-
 import savings
 
 os.chdir(os.path.dirname(__file__))
@@ -556,6 +555,31 @@ def test_solo_401k_supports_employer_contributions_and_catchup():
             + allocated["_employer_contribution_by_owner"][owner]
             <= 77500.0 + 1e-9
         )
+
+
+def test_roth_401k_contribution_activates_solo_employer_contribution():
+    args = make_args(
+        annual_income=30000.0,
+        annual_savings=18000.0,
+        solo_401k_employer_rate=0.20,
+    )
+    balances = {account: 0.0 for account in account_names(args)}
+    allocated = savings.allocate_savings(
+        args,
+        expand_order(
+            "roth_401k",
+            "solo_401k",
+            "roth_ira",
+            "emergency_fund",
+            "brokerage",
+            "hsa",
+            args=args,
+        ),
+        balances,
+    )
+    assert allocated["_employer_contribution"] == pytest.approx(6000.0)
+    assert allocated["roth_401k_primary"] == pytest.approx(18000.0)
+    assert allocated["solo_401k_primary"] == pytest.approx(0.0)
 
 
 def test_market_paths_are_monthly():

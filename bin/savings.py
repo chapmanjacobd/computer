@@ -860,6 +860,25 @@ def _new_annual_usage(args: dict, year: int) -> dict[str, float]:
     }
 
 
+def _activate_solo_employer_contribution(
+    args: dict,
+    age: int,
+    inflation_factor: float,
+    year: int,
+    owner: str,
+    cash: float,
+    usage: dict[str, float],
+) -> None:
+    if cash <= 0.0 or usage["solo_employer_active"].get(owner, False):
+        return
+    employer = _solo_401k_employer_contribution(
+        args, age, inflation_factor, year, owner
+    )
+    usage["employer_contribution"] += employer
+    usage["employer_contribution_by_owner"][owner] = employer
+    usage["solo_employer_active"][owner] = True
+
+
 def _apply_account_cash(
     args: dict,
     account: str,
@@ -899,13 +918,9 @@ def _apply_account_cash(
         usage["annual_roth_ira_by_owner"][owner] = used_roth_ira + amount
         return amount, cash - amount
     if base == "solo_401k":
-        if cash > 0.0 and not usage["solo_employer_active"].get(owner, False):
-            employer = _solo_401k_employer_contribution(
-                args, age, inflation_factor, year, owner
-            )
-            usage["employer_contribution"] += employer
-            usage["employer_contribution_by_owner"][owner] = employer
-            usage["solo_employer_active"][owner] = True
+        _activate_solo_employer_contribution(
+            args, age, inflation_factor, year, owner, cash, usage
+        )
         used_401k = usage["annual_401k_by_owner"].get(owner, 0.0)
         used_solo = usage["annual_solo_by_owner"].get(owner, 0.0)
         employee_room = max(
@@ -916,10 +931,10 @@ def _apply_account_cash(
             0.0,
             _solo_401k_total_limit(args, age, inflation_factor, owner)
             - usage["employer_contribution_by_owner"].get(owner, 0.0)
-            - used_solo,
+            - used_401k,
         )
         owner_income = _annual_income(args, year, owner)
-        earned_income_room = max(0.0, owner_income - used_solo)
+        earned_income_room = max(0.0, owner_income - used_401k)
         maximum = min(employee_room, total_room, earned_income_room)
         amount = gross_contribution_for_cash(
             args,
@@ -940,6 +955,9 @@ def _apply_account_cash(
         usage["annual_401k_by_owner"][owner] = used_401k + amount
         return amount, max(0.0, cash - cost)
     if base == "roth_401k":
+        _activate_solo_employer_contribution(
+            args, age, inflation_factor, year, owner, cash, usage
+        )
         used_401k = usage["annual_401k_by_owner"].get(owner, 0.0)
         employee_room = max(
             0.0,
@@ -950,7 +968,17 @@ def _apply_account_cash(
             _owner_limit(args, "roth_401k_limit", owner, inflation_factor)
             + _catchup(args, "employee_401k_catchup", age, inflation_factor),
         )
-        amount = min(cash, employee_room, account_room)
+        total_room = max(
+            0.0,
+            _solo_401k_total_limit(args, age, inflation_factor, owner)
+            - usage["employer_contribution_by_owner"].get(owner, 0.0)
+            - used_401k,
+        )
+        owner_income = _annual_income(args, year, owner)
+        earned_income_room = max(0.0, owner_income - used_401k)
+        amount = min(
+            cash, employee_room, account_room, total_room, earned_income_room
+        )
         usage["annual_401k"] += amount
         usage["annual_401k_by_owner"][owner] = used_401k + amount
         return amount, cash - amount
