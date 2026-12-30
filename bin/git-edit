@@ -315,6 +315,19 @@ def drop_stash(env, stash_sha):
     git_run(["stash", "drop", f"stash@{{{index}}}"], env=env)
 
 
+def stash_untracked_paths(env, stash_sha):
+    """Return the untracked paths recorded in the stash's third parent."""
+    untracked = _git(
+        ["ls-tree", "-r", "-z", "--name-only", f"{stash_sha}^3"],
+        env=env,
+        capture=True,
+        check=False,
+    )
+    if untracked.returncode != 0:
+        return []
+    return split_z(untracked.stdout)
+
+
 def stash_applies_cleanly(env, stash_sha):
     """Return whether the stash can be applied to the current HEAD."""
     merged = _git(
@@ -325,17 +338,9 @@ def stash_applies_cleanly(env, stash_sha):
     )
     if merged.returncode != 0:
         return False
-    untracked = _git(
-        ["ls-tree", "-r", "-z", "--name-only", f"{stash_sha}^3"],
-        env=env,
-        capture=True,
-        check=False,
-    )
-    if untracked.returncode != 0:
-        return True
     literal_env = env.copy()
     literal_env["GIT_LITERAL_PATHSPECS"] = "1"
-    for path in split_z(untracked.stdout):
+    for path in stash_untracked_paths(env, stash_sha):
         tracked = _git(
             ["ls-files", "--error-unmatch", "--", path],
             env=literal_env,
@@ -355,8 +360,26 @@ def ignore_local_command():
     return ["git", "ignore-local", "--literal", "--"]
 
 
+def rollback_preserved(env, hidden, untracked_paths):
+    """Return the worktree and index to HEAD after a failed restore."""
+    if hidden:
+        _git(
+            ["update-index", "--no-skip-worktree", "--", *hidden],
+            env=env,
+            capture=True,
+            check=False,
+        )
+    _git(["reset", "--hard", "HEAD"], env=env, capture=True, check=False)
+    for path in untracked_paths:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def preserve_unselected(env, stash_sha, paths):
     """Restore selected-out content and hide each affected whole path."""
+    recorded_untracked = stash_untracked_paths(env, stash_sha) if stash_sha else []
     if stash_sha:
         if not stash_applies_cleanly(env, stash_sha):
             raise AmeditError(
@@ -371,7 +394,7 @@ def preserve_unselected(env, stash_sha, paths):
             check=False,
         )
         if result.returncode != 0:
-            _git(["reset", "--hard", "HEAD"], env=env, capture=True, check=False)
+            rollback_preserved(env, [], recorded_untracked)
             detail = result.stderr.decode("utf-8", "replace").strip()
             raise AmeditError(
                 "history was rewritten, but unselected changes could not be "
@@ -384,38 +407,62 @@ def preserve_unselected(env, stash_sha, paths):
     path_env["GIT_LITERAL_PATHSPECS"] = "1"
     tracked = []
     untracked = []
-    for path in paths:
-        result = _git(
-            ["ls-files", "--error-unmatch", "--", path],
-            env=path_env,
-            capture=True,
-            check=False,
-        )
-        if result.returncode == 0:
-            tracked.append(path)
-        elif result.returncode == 1:
-            untracked.append(path)
-        else:
-            detail = result.stderr.decode("utf-8", "replace").strip()
-            raise AmeditError(detail or f"could not inspect {path}")
-
-    if tracked:
-        git_run(["update-index", "--skip-worktree", "--", *tracked], env=env)
-    if untracked:
-        result = subprocess.run(
-            [*ignore_local_command(), *untracked],
-            env=env,
-            capture_output=True,
-            check=False,
-        )
-        if result.returncode != 0:
-            detail = result.stderr.decode("utf-8", "replace").strip()
-            raise AmeditError(
-                "could not add unselected paths to .git/info/exclude"
-                + (f": {detail}" if detail else "")
+    hidden = []
+    try:
+        for path in paths:
+            result = _git(
+                ["ls-files", "--error-unmatch", "--", path],
+                env=path_env,
+                capture=True,
+                check=False,
             )
+            if result.returncode == 0:
+                tracked.append(path)
+            elif result.returncode == 1:
+                untracked.append(path)
+            else:
+                detail = result.stderr.decode("utf-8", "replace").strip()
+                raise AmeditError(detail or f"could not inspect {path}")
+
+        if tracked:
+            hidden = tracked
+            git_run(["update-index", "--skip-worktree", "--", *tracked], env=env)
+        if untracked:
+            result = subprocess.run(
+                [*ignore_local_command(), *untracked],
+                env=env,
+                capture_output=True,
+                check=False,
+            )
+            if result.returncode != 0:
+                detail = result.stderr.decode("utf-8", "replace").strip()
+                raise AmeditError(
+                    "could not add unselected paths to .git/info/exclude"
+                    + (f": {detail}" if detail else "")
+                )
+    except (AmeditError, OSError) as exc:
+        if stash_sha:
+            recorded = set(recorded_untracked)
+            rollback_preserved(
+                env,
+                hidden,
+                [path for path in untracked if path in recorded],
+            )
+            raise AmeditError(
+                "history was rewritten, but unselected changes could not be "
+                f"hidden cleanly; they remain in stash {stash_sha}; run "
+                f"'git stash apply {stash_sha}' to restore them manually"
+                + (f" ({exc})" if str(exc) else "")
+            ) from exc
+        raise
     if stash_sha:
-        drop_stash(env, stash_sha)
+        try:
+            drop_stash(env, stash_sha)
+        except AmeditError as exc:
+            raise AmeditError(
+                "history was rewritten and unselected changes were restored, "
+                f"but stash {stash_sha} could not be removed: {exc}"
+            ) from exc
 
 
 def report_interrupt(env, *, rebasing, keep_rebase, target, baseline_stash):

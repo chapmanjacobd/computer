@@ -538,6 +538,63 @@ def test_preserve_unselected_keeps_stash_when_apply_would_conflict(
     assert repo.run_git("show", "HEAD:file.txt", check=False).returncode != 0
 
 
+def test_preserve_unselected_rolls_back_when_hiding_fails(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure after applying the stash restores the clean HEAD state."""
+    repo = git_repo
+    repo.commit_file("file.txt", "base\n", "base")
+    repo.file("file.txt").write_text("changed\n")
+    repo.file("new.txt").write_text("new\n")
+    repo.run_git(
+        "stash", "push", "-u", "-m", "unselected", "--", "file.txt", "new.txt"
+    )
+    stash = repo.rev_parse("refs/stash")
+
+    monkeypatch.setattr(
+        ge,
+        "ignore_local_command",
+        lambda: [sys.executable, "-c", "raise SystemExit(1)"],
+    )
+    with pytest.raises(ge.AmeditError) as excinfo:
+        ge.preserve_unselected(repo.env, stash, ["file.txt", "new.txt"])
+
+    message = str(excinfo.value)
+    assert "remain in stash" in message
+    assert stash in message
+    assert repo.rev_parse("refs/stash") == stash
+    assert repo.output("status", "--porcelain") == ""
+    assert repo.file("file.txt").read_text() == "base\n"
+    assert not repo.file("new.txt").exists()
+    assert not repo.output("ls-files", "-v", "--", "file.txt").startswith("S ")
+
+
+def test_preserve_unselected_reports_stash_drop_failure(
+    git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restored tree with a leftover stash is reported clearly."""
+    repo = git_repo
+    repo.commit_file("file.txt", "base\n", "base")
+    repo.file("file.txt").write_text("changed\n")
+    repo.run_git("stash", "push", "-m", "unselected")
+    stash = repo.rev_parse("refs/stash")
+
+    def fail_drop(env, stash_sha):
+        raise ge.AmeditError("drop failed")
+
+    monkeypatch.setattr(ge, "drop_stash", fail_drop)
+    with pytest.raises(ge.AmeditError) as excinfo:
+        ge.preserve_unselected(repo.env, stash, ["file.txt"])
+
+    message = str(excinfo.value)
+    assert "unselected changes were restored" in message
+    assert "could not be removed" in message
+    assert stash in message
+    assert repo.rev_parse("refs/stash") == stash
+    assert repo.file("file.txt").read_text() == "changed\n"
+    assert repo.output("ls-files", "-v", "--", "file.txt").startswith("S ")
+
+
 def test_preserve_tree_resolves_rebase_conflict_with_git_conflicts(
     git_repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
