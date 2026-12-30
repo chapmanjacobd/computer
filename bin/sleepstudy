@@ -17,8 +17,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from library.utils import argparse_utils
-
 DEFAULT_INTERVAL = 0.1
 
 
@@ -64,7 +62,7 @@ def positive_float(text: str) -> float:
 
 
 def parse_args():
-    parser = argparse_utils.ArgumentParser(description="Aggregate kernel function sleep counts for processes.")
+    parser = argparse.ArgumentParser(description="Aggregate kernel function sleep counts for processes.")
     parser.add_argument("--aggregate-system", "-a", action="store_true", help="Group by kernel function instead of PID.")
     parser.add_argument("--time", "-t", type=positive_float, default=4.1, help="Profiling time in seconds")
     parser.add_argument("--interval", "-i", type=positive_float, default=DEFAULT_INTERVAL, help="Seconds between samples")
