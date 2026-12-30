@@ -4,6 +4,7 @@ set -l skip_fetch 0
 set -l assume_yes 0
 set -l stash_days 30
 set -l imerge_days 30
+set -l backup_days 3
 set -l target
 
 for arg in $argv
@@ -18,6 +19,12 @@ for arg in $argv
             set stash_days (string replace -- '--stash-days=' '' $arg)
             if not string match -qr '^[0-9]+$' -- "$stash_days"
                 echo "git tidy: --stash-days expects a whole number of days" >&2
+                return 2
+            end
+        case '--backup-days=*'
+            set backup_days (string replace -- '--backup-days=' '' $arg)
+            if not string match -qr '^[0-9]+$' -- "$backup_days"
+                echo "git tidy: --backup-days expects a whole number of days" >&2
                 return 2
             end
         case '--imerge-days=*'
@@ -84,6 +91,12 @@ set -l current_branch (git symbolic-ref --quiet --short HEAD 2>/dev/null)
 set -l deletable_branches
 set -l worktree_branches
 
+for line in (git worktree list --porcelain 2>/dev/null)
+    if string match -q 'branch refs/heads/*' -- "$line"
+        set -a worktree_branches (string replace 'branch refs/heads/' '' -- "$line")
+    end
+end
+
 if test -n "$target"
     if not git rev-parse --verify --quiet "$target^{commit}" >/dev/null 2>&1
         echo "git tidy: merge target does not resolve: $target" >&2
@@ -94,12 +107,6 @@ if test -n "$target"
     set -l protected_branch $target
     if test (count $target_parts) -gt 1
         set protected_branch $target_parts[2]
-    end
-
-    for line in (git worktree list --porcelain 2>/dev/null)
-        if string match -q 'branch refs/heads/*' -- "$line"
-            set -a worktree_branches (string replace 'branch refs/heads/' '' -- "$line")
-        end
     end
 
     set -l all_branches (git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null)
@@ -204,6 +211,58 @@ if test -n "$target"
     end
 else
     echo "No default branch found; skipping merged local branch cleanup."
+end
+
+set -l backup_lines (git for-each-ref --format='%(refname:short)%09%(objectname)%09%(committerdate:unix)' refs/heads/backup 2>/dev/null)
+set -l old_backup_branches
+set -l old_backup_ages
+set -l old_backup_shas
+if test (count $backup_lines) -gt 0
+    set -l now (date +%s)
+    for line in $backup_lines
+        set -l fields (string split \t -- "$line")
+        if test (count $fields) -ne 3
+            continue
+        end
+        if not string match -q 'backup/*' -- "$fields[1]"
+            continue
+        end
+        if not string match -qr '^[0-9]+$' -- "$fields[3]"
+            continue
+        end
+        set -l age_days (math -s0 "($now - $fields[3]) / 86400")
+        if test $age_days -ge $backup_days
+            if test "$fields[1]" != "$current_branch"; and not contains -- "$fields[1]" $worktree_branches
+                set -a old_backup_branches "$fields[1]"
+                set -a old_backup_ages "$age_days"
+                set -a old_backup_shas "$fields[2]"
+            end
+        end
+    end
+end
+
+if test (count $old_backup_branches) -gt 0
+    echo "Old backup branches (older than $backup_days days; auto-dropping):"
+    for i in (seq (count $old_backup_branches))
+        printf '  %s (%s days old)\n' $old_backup_branches[$i] $old_backup_ages[$i]
+    end
+
+    if test $dry_run -eq 1
+        echo "dry run: would drop the old backup branches above"
+    else
+        for i in (seq (count $old_backup_branches))
+            set -l branch $old_backup_branches[$i]
+            set -l current_sha (git rev-parse --verify --quiet "$branch^{commit}" 2>/dev/null)
+            if test "$current_sha" != "$old_backup_shas[$i]"
+                echo "git tidy: backup branch moved during review; skipping: $branch" >&2
+                set maintenance_status 1
+                continue
+            end
+            if not git branch -D -- "$branch"
+                set maintenance_status 1
+            end
+        end
+    end
 end
 
 if test -n "$target"

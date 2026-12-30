@@ -80,6 +80,71 @@ def test_no_fetch_works_without_a_remote(git_repo, run_fish) -> None:
     assert "Fetching" not in result.stderr
 
 
+def test_old_backup_branches_are_auto_dropped(git_repo, run_fish, monkeypatch) -> None:
+    """Old backup branches are dropped without a confirmation prompt."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("checkout", "-q", "-b", "backup/old")
+    repo.commit_file("old.txt", "old\n", "old backup")
+    repo.run_git("checkout", "-q", "main")
+    repo.run_git("checkout", "-q", "-b", "other-old")
+    repo.commit_file("other.txt", "other\n", "other old branch")
+    repo.run_git("checkout", "-q", "main")
+
+    now = str(int(time.time()))
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"{now} +0000")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{now} +0000")
+    repo.run_git("checkout", "-q", "-b", "backup/fresh")
+    repo.commit_file("fresh.txt", "fresh\n", "fresh backup")
+    repo.run_git("checkout", "-q", "main")
+
+    result = run_fish("git-tidy", "main", "--no-fetch", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert not branch_exists(repo, "backup/old")
+    assert branch_exists(repo, "backup/fresh")
+    assert branch_exists(repo, "other-old")
+    assert "auto-dropping" in result.stdout
+    assert "backup/old" in result.stdout
+
+
+def test_old_backup_branches_are_kept_in_dry_run(git_repo, run_fish) -> None:
+    """Dry-run reports old backup branches without deleting them."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("checkout", "-q", "-b", "backup/old")
+    repo.commit_file("old.txt", "old\n", "old backup")
+    repo.run_git("checkout", "-q", "main")
+
+    result = run_fish("git-tidy", "main", "--dry-run", "--no-fetch", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert branch_exists(repo, "backup/old")
+    assert "dry run: would drop the old backup branches above" in result.stdout
+
+
+def test_old_backup_branches_in_use_are_kept(git_repo, run_fish, tmp_path: Path) -> None:
+    """Current and worktree backup branches are never dropped."""
+    repo = git_repo
+    repo.commit_file("base.txt", "base\n", "base")
+    repo.run_git("checkout", "-q", "-b", "backup/current")
+    repo.commit_file("current.txt", "current\n", "current backup")
+    repo.run_git("checkout", "-q", "main")
+    repo.run_git("checkout", "-q", "-b", "backup/worktree")
+    repo.commit_file("worktree.txt", "worktree\n", "worktree backup")
+    repo.run_git("checkout", "-q", "main")
+
+    worktree = tmp_path.parent / f"{tmp_path.name}-worktree"
+    repo.run_git("worktree", "add", "-q", str(worktree), "backup/worktree")
+    repo.run_git("checkout", "-q", "backup/current")
+
+    result = run_fish("git-tidy", "main", "--no-fetch", cwd=repo.path, env=repo.env)
+
+    assert result.returncode == 0, result.stderr
+    assert branch_exists(repo, "backup/current")
+    assert branch_exists(repo, "backup/worktree")
+
+
 def test_interactive_refusal_keeps_branches(git_repo, run_fish) -> None:
     """Answering no to the confirmation skips deletion."""
     repo = git_repo
