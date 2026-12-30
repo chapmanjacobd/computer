@@ -664,20 +664,31 @@ def save_approvals(root, approved):
 
 
 def rewrite_commit(root, target, amended):
-    """Replace *target* with *amended*, preserving uncommitted worktree changes."""
-    stash_sha = None
+    """Replace *target* with *amended*, preserving uncommitted worktree changes.
+
+    Returns a warning when the history changed but restoring the stashed
+    worktree changes failed; the caller must still refresh the review.
+    """
+    stash_sha = stash_worktree(root)
     try:
-        stash_sha = stash_worktree(root)
         replace_target(root, target, amended)
     except ReviewError as exc:
         if stash_sha and rebase_in_progress(root):
             raise ReviewError(
                 f"{exc}; worktree changes are in stash {stash_sha}"
             ) from exc
+        if stash_sha:
+            try:
+                restore_stash(root, stash_sha)
+            except ReviewError as restore_exc:
+                raise ReviewError(f"{exc}; {restore_exc}") from restore_exc
         raise
-    finally:
-        if stash_sha and not rebase_in_progress(root):
+    if stash_sha and not rebase_in_progress(root):
+        try:
             restore_stash(root, stash_sha)
+        except ReviewError as exc:
+            return str(exc)
+    return None
 
 
 def drop_commit(root, target):
@@ -797,7 +808,11 @@ def collect_assistant_edit(root, assistant, target, prompt):
 
 
 def fold_into_parent(root, sha, parent, command):
-    """Run *command* to fold the selected commits, preserving local changes."""
+    """Fold the selected commits, preserving local changes.
+
+    Returns the replacement commit and an optional warning when restoring the
+    stashed worktree changes failed after history was rewritten.
+    """
     parent_parent = first_parent(root, parent)
     stash_sha = stash_worktree(root)
     try:
@@ -811,19 +826,30 @@ def fold_into_parent(root, sha, parent, command):
             raise ReviewError(
                 result.stderr.strip() or f"could not {command} the displayed commit"
             )
-    finally:
+        if parent_parent is None:
+            result = git(root, ["rev-list", "--max-parents=0", "HEAD"])
+        else:
+            result = git(
+                root,
+                ["rev-list", "--first-parent", "--reverse", f"{parent_parent}..HEAD"],
+            )
+        if result.returncode != 0 or not result.stdout.strip():
+            raise ReviewError(f"could not resolve the {command} commit")
+        amended = result.stdout.splitlines()[0]
+    except ReviewError as exc:
         if stash_sha and not rebase_in_progress(root):
+            try:
+                restore_stash(root, stash_sha)
+            except ReviewError as restore_exc:
+                raise ReviewError(f"{exc}; {restore_exc}") from restore_exc
+        raise
+    warning = None
+    if stash_sha and not rebase_in_progress(root):
+        try:
             restore_stash(root, stash_sha)
-    if parent_parent is None:
-        result = git(root, ["rev-list", "--max-parents=0", "HEAD"])
-    else:
-        result = git(
-            root,
-            ["rev-list", "--first-parent", "--reverse", f"{parent_parent}..HEAD"],
-        )
-    if result.returncode != 0 or not result.stdout.strip():
-        raise ReviewError(f"could not resolve the {command} commit")
-    return result.stdout.splitlines()[0]
+        except ReviewError as exc:
+            warning = str(exc)
+    return amended, warning
 
 
 REBASE_START = {"pick", "reword", "edit", "drop"}
@@ -1506,7 +1532,7 @@ class Reviewer:
     def finish_assistant_edit(self, pending):
         """Rewrite the history after the user has seen any conflict warning."""
         try:
-            rewrite_commit(self.root, pending.target, pending.amended)
+            warning = rewrite_commit(self.root, pending.target, pending.amended)
         except (OSError, ReviewError) as exc:
             self.notice(str(exc))
             if rebase_in_progress(self.root):
@@ -1516,6 +1542,8 @@ class Reviewer:
             clear_pending(self.root)
         self.refresh()
         self.reconcile_approvals(pending.approved_subjects)
+        if warning:
+            self.notice(warning)
         self.notice(
             f"updated {short_sha(pending.amended)}: {self.subject(pending.amended)}"
         )
@@ -1546,7 +1574,7 @@ class Reviewer:
 
         approved_subjects = {self.subject(commit) for commit in self.approved}
         try:
-            amended = fold_into_parent(self.root, sha, parent, command)
+            amended, warning = fold_into_parent(self.root, sha, parent, command)
         except (OSError, ReviewError) as exc:
             self.notice(str(exc))
             if rebase_in_progress(self.root):
@@ -1557,6 +1585,8 @@ class Reviewer:
         self.reconcile_approvals(approved_subjects)
         self.approved.add(amended)
         self.persist_approvals()
+        if warning:
+            self.notice(warning)
         if command == "absorb":
             self.notice(
                 f"absorbed {short_sha(parent)} into {short_sha(sha)}: "

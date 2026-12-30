@@ -12,7 +12,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-
 from conftest import GitRepo
 
 
@@ -1056,6 +1055,73 @@ def test_A_absorb_preserves_unrelated_worktree_changes(
     assert git_repo.file("unrelated.txt").read_text() == "keep\n"
     assert "?? unrelated.txt" in git_repo.output("status", "--short")
     git_repo.assert_no_transient_state()
+
+
+def test_a_refreshes_the_queue_when_restoring_stash_warns(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A fold that succeeded still refreshes when restoring its stash fails."""
+    _, base = pushed_base(git_repo, tmp_path)
+    git_repo.commit_file("a.txt", "a\n", "A")
+    git_repo.commit_file("b.txt", "b\n", "B")
+    git_repo.commit_file("c.txt", "c\n", "C")
+    git_repo.file("base.txt").write_text("local change\n")
+
+    def fail_restore(root, sha):
+        raise gr.ReviewError("restore boom")
+
+    monkeypatch.setattr(gr, "restore_stash", fail_restore)
+
+    assert review(gr, monkeypatch, "]\na\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "restore boom" in out
+    assert "amended" in out
+    assert git_repo.output("log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines() == [
+        "A",
+        "C",
+    ]
+    amended = git_repo.rev_parse("HEAD^")
+    assert gr.load_approvals(git_repo.path) == {amended}
+
+
+def test_ai_assistant_refreshes_when_restoring_stash_warns(
+    gr,
+    git_repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An assistant rewrite that succeeded still refreshes after a stash warning."""
+    lines_repo(git_repo, tmp_path, target_line=15, later_line=8)
+    calls: list[str] = []
+    git_repo.file("unrelated.txt").write_text("keep\n")
+    monkeypatch.setattr(gr, "run_assistant", assistant_editing_line(2, calls))
+
+    real_restore = gr.restore_stash
+    restore_calls: list[str] = []
+
+    def fail_restore(root, sha):
+        restore_calls.append(sha)
+        if len(restore_calls) == 2:
+            raise gr.ReviewError("restore boom")
+        real_restore(root, sha)
+
+    monkeypatch.setattr(gr, "restore_stash", fail_restore)
+
+    assert review(gr, monkeypatch, "o\nq\n") == 0
+
+    out = capsys.readouterr().out
+    assert "restore boom" in out
+    assert "updated" in out
+    assert "line02 edited" in git_repo.file("lines.txt").read_text() or "line02 edited" in git_repo.output(
+        "show", "HEAD^:lines.txt"
+    )
+    assert pending_ref(git_repo) == ""
 
 
 def test_ai_assistant_warns_before_starting_when_later_commits_touch_this_commit(
