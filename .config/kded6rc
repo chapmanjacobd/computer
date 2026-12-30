@@ -1,5 +1,8 @@
 [Module-appmenu]
 autoload=false
 
+[Module-inotify]
+autoload=false
+
 [PlasmaBrowserIntegration]
 shownCount=2
