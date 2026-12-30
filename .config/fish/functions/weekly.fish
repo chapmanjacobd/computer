@@ -1,5 +1,6 @@
 function weekly
     sudo journalctl --vacuum-time=10d
+    sudo find /var/lib/systemd/coredump -type f -mtime +10 -delete
 
     trash ~/sync/.stversions/*
 
