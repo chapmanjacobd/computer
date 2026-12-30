@@ -103,15 +103,13 @@ def open_pager(sock: str, pane: str) -> None:
     existing = tmux_text(
         sock, "show-options", "-w", "-t", window, "-v", "@scrollback_pager", check=False
     ).strip()
-    if (
-        existing
-        and tmux(
+    if existing:
+        found = tmux_text(
             sock, "display-message", "-p", "-t", existing, "#{pane_id}", check=False
-        ).returncode
-        == 0
-    ):
-        tmux(sock, "select-pane", "-t", existing)
-        return
+        ).strip()
+        if found == existing:
+            tmux(sock, "select-pane", "-t", existing)
+            return
 
     joined, mapping = snapshot(sock, pane)
     state_dir = tempfile.mkdtemp(prefix="tmux-scrollback.")
