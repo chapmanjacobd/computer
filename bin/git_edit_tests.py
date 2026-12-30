@@ -116,6 +116,20 @@ def test_chunks_yields_exact_and_partial_chunks() -> None:
     assert list(ge.chunks(range(3), 10)) == [range(3)]
 
 
+@pytest.mark.parametrize(
+    ("line", "action"),
+    [
+        (b"x\n", "abort"),
+        (b"q\n", "abort"),
+        (b"Q\n", "finish"),
+        (b"y\n", "pass"),
+    ],
+)
+def test_add_patch_action(line: bytes, action: str) -> None:
+    """The custom hunk-picker commands have distinct actions."""
+    assert ge.add_patch_action(line) == action
+
+
 def test_tree_entry_returns_present_blob_and_empty_for_missing(
     git_repo,
 ) -> None:

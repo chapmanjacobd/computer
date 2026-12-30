@@ -3,7 +3,11 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import pty
+import re
+import select
 import shlex
 import subprocess
 import sys
@@ -32,6 +36,9 @@ is given; the dropped changes are saved in a stash.
 With --preserve-tree, after a successful rewrite, unselected changes in
 tracked paths are restored and those whole paths are marked skip-worktree;
 paths absent from the replacement commit are added to .git/info/exclude.
+
+At a hunk prompt, x or q aborts without changing the commit. Uppercase Q
+declines all remaining hunks and continues the edit.
 
 With <path>, only that file's changes in the commit are editable and
 the rest of the commit is kept as-is. <path> is relative to the current
@@ -65,6 +72,16 @@ unreachable changes."""
 
 class AmeditError(Exception):
     pass
+
+
+def add_patch_action(line):
+    """Return the git-add-patch action for a command line."""
+    command = line.strip()
+    if command in (b"x", b"q"):
+        return "abort"
+    if command == b"Q":
+        return "finish"
+    return "pass"
 
 
 def _git(args, *, env=None, input=None, capture=False, check=True):
@@ -524,6 +541,115 @@ def report_dropped(commit, path, stash_sha):
     )
 
 
+def _write_fd(fd, data):
+    """Write all of *data* to a file descriptor."""
+    while data:
+        written = os.write(fd, data)
+        data = data[written:]
+
+
+def _add_patch_prompt_displayed(data):
+    """Return whether the end of *data* is a git-add-patch prompt."""
+    return re.search(rb"\]\? (?:\x1b\[[0-9;]*m)*$", data) is not None
+
+
+def run_add_patch(args, env):
+    """Run git add -p, adding abort and finish-all commands to its prompts."""
+    command = ["git", *args]
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return subprocess.run(command, env=env, check=False)
+
+    pid, master_fd = pty.fork()
+    if pid == 0:
+        try:
+            os.execvpe(command[0], command, env)
+        except OSError:
+            os._exit(127)
+
+    stdin_fd = sys.stdin.fileno()
+    stdout_fd = sys.stdout.fileno()
+    input_open = True
+    master_open = True
+    abort_requested = False
+    finish_remaining = False
+    input_buffer = b""
+    output_tail = b""
+    child_status = None
+
+    def interrupt_child():
+        try:
+            _write_fd(master_fd, b"\x03")
+        except OSError:
+            pass
+
+    try:
+        while master_open:
+            readable = [master_fd]
+            if input_open:
+                readable.append(stdin_fd)
+            ready, _, _ = select.select(readable, [], [])
+
+            if master_fd in ready:
+                try:
+                    output = os.read(master_fd, 4096)
+                except OSError as exc:
+                    if exc.errno == errno.EIO:
+                        master_open = False
+                        continue
+                    raise
+                if not output:
+                    master_open = False
+                    continue
+                _write_fd(stdout_fd, output)
+                if finish_remaining:
+                    output_tail = (output_tail + output)[-128:]
+                    if _add_patch_prompt_displayed(output_tail):
+                        _write_fd(master_fd, b"n\n")
+
+            if input_open and stdin_fd in ready:
+                data = os.read(stdin_fd, 4096)
+                if not data:
+                    input_open = False
+                    continue
+                input_buffer += data
+                while b"\n" in input_buffer and input_open:
+                    line, input_buffer = input_buffer.split(b"\n", 1)
+                    line += b"\n"
+                    action = add_patch_action(line)
+                    if action == "abort":
+                        abort_requested = True
+                        input_open = False
+                        interrupt_child()
+                    elif action == "finish":
+                        finish_remaining = True
+                        input_open = False
+                        _write_fd(master_fd, b"n\n")
+                    else:
+                        _write_fd(master_fd, line)
+    except KeyboardInterrupt:
+        abort_requested = True
+        interrupt_child()
+        raise
+    finally:
+        if abort_requested and master_open:
+            interrupt_child()
+        try:
+            _, child_status = os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+        os.close(master_fd)
+
+    if abort_requested:
+        raise KeyboardInterrupt
+    if child_status is None:
+        returncode = 1
+    elif os.WIFEXITED(child_status):
+        returncode = os.WEXITSTATUS(child_status)
+    else:
+        returncode = -os.WTERMSIG(child_status)
+    return subprocess.CompletedProcess(command, returncode)
+
+
 def edit_todo(path):
     todo = Path(path)
     text = todo.read_text(encoding="utf-8", errors="surrogateescape")
@@ -924,7 +1050,7 @@ def main(argv):
                 for chunk in chunks(binary):
                     git_run(["add", "-f", "--", *chunk], env=temp_env)
 
-        subprocess.run(["git", *add_args], env=temp_env, check=False)
+        run_add_patch(add_args, temp_env)
 
         if path is not None:
             empty_additions = [] if path_in_parent else [path]
