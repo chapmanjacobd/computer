@@ -6,16 +6,26 @@ set -eu
 
 case "$1" in
 open)
-    exec tmux -S "$3" display-popup -B -E -w 100% -h 100% -c "$4" \
+    # Ignore repeated C-t e presses while this client already has a pager.
+    lock="${TMPDIR:-/tmp}/tmux-scrollback-$(id -u)-$(printf '%s' "$4" | tr / _)"
+    if [ -e "$lock" ]; then
+        pid=$(cat "$lock" 2>/dev/null || true)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            exit 0
+        fi
+    fi
+    printf '%s\n' "$$" > "$lock"
+    trap 'rm -f "$lock"' EXIT
+    tmux -S "$3" display-popup -B -E -w 100% -h 100% -c "$4" \
         "$0" render "$2" "$3"
     ;;
 render)
     # -e keeps colours, -J re-joins wrapped lines so less -S can chop them,
     # -S - starts at the top of the history. Drop the blank rows below the
-    # content that capture-pane pads with, so less -F can quit on short output.
+    # content that capture-pane pads with so +G lands on real output.
     tmux -S "$3" capture-pane -p -e -J -S - -t "$2" |
         sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' |
-        less -FSRX
+        less -SRX +G
     ;;
 *)
     echo "usage: $0 open|render PANE_ID SOCKET [CLIENT_TTY]" >&2
