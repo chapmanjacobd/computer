@@ -3240,7 +3240,7 @@ def _qualifying_retirement_rows(
     return [
         (age, row)
         for age, row in zip(ages, probabilities)
-        if min(row) > 0.30
+        if min(row) > 0.60
     ]
 
 
