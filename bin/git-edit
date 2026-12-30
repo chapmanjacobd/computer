@@ -29,10 +29,9 @@ version (deleted if the commit added it). Selecting no hunks therefore
 drops that path's changes, or the whole commit's changes when no <path>
 is given; the dropped changes are saved in a stash.
 
-With --preserve-tree, selecting no hunks leaves the commit unchanged
-instead. After a successful rewrite, unselected changes in tracked paths
-are restored and those whole paths are marked skip-worktree; paths absent
-from the replacement commit are added to .git/info/exclude.
+With --preserve-tree, after a successful rewrite, unselected changes in
+tracked paths are restored and those whole paths are marked skip-worktree;
+paths absent from the replacement commit are added to .git/info/exclude.
 
 With <path>, only that file's changes in the commit are editable and
 the rest of the commit is kept as-is. <path> is relative to the current
@@ -941,14 +940,7 @@ def main(argv):
         )
         unselected = _git(unchanged, env=temp_env, capture=True, check=False)
         dropped = unselected.returncode == 0
-        if dropped:
-            if preserve_tree:
-                if rebasing:
-                    abort_rebase(real_env)
-                    rebasing = False
-                print(f"{PROG}: no changes; commit unchanged", file=sys.stderr)
-                return 0
-        elif unselected.returncode > 1:
+        if not dropped and unselected.returncode > 1:
             raise AmeditError("could not inspect the selected changes")
 
         selection = _git(

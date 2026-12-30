@@ -397,34 +397,36 @@ def test_skip_worktree_path_is_refused(git_repo, capsys: pytest.CaptureFixture[s
     repo.assert_no_transient_state()
 
 
-def test_preserve_tree_leaves_an_older_commit_unchanged(
+def test_preserve_tree_rewrites_an_older_commit_with_no_selected_hunks(
     git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """With --preserve-tree, declining every hunk changes nothing."""
+    """With --preserve-tree, declining every hunk still rewrites the commit."""
     repo = git_repo
     repo.commit_file("file.txt", numbered(), "base")
     target = repo.commit_file("file.txt", two_hunks(), "target")
     repo.commit_file("later.txt", "later\n", "later")
-    before = repo.rev_parse()
 
     answer_add_p(monkeypatch, "n\nn\nn\n")
     assert ge.main([target, "--preserve-tree"]) == 0
 
-    assert repo.rev_parse() == before
+    assert repo.rev_parse() != target
     assert repo.output("log", "--format=%s", "--reverse").splitlines() == [
         "base",
         "target",
         "later",
     ]
+    assert repo.run_git("show", "HEAD^:file.txt").stdout == numbered()
+    assert repo.file("file.txt").read_text() == two_hunks()
     assert repo.output("status", "--porcelain") == ""
-    assert "commit unchanged" in capsys.readouterr().err
+    assert repo.output("ls-files", "-t", "--", "file.txt") == "S file.txt"
+    assert "commit unchanged" not in capsys.readouterr().err
     repo.assert_no_transient_state()
 
 
-def test_preserve_tree_leaves_head_unchanged(
+def test_preserve_tree_rewrites_head_with_no_selected_hunks(
     git_repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """With --preserve-tree, declining every hunk in HEAD is a no-op."""
+    """With --preserve-tree, declining every hunk in HEAD still rewrites it."""
     repo = git_repo
     repo.commit_file("file.txt", numbered(), "base")
     target = repo.commit_file("file.txt", two_hunks(), "target")
@@ -432,9 +434,12 @@ def test_preserve_tree_leaves_head_unchanged(
     answer_add_p(monkeypatch, "n\nn\nn\n")
     assert ge.main(["HEAD", "--preserve-tree"]) == 0
 
-    assert repo.rev_parse() == target
+    assert repo.rev_parse() != target
+    assert repo.run_git("diff", "--quiet", "HEAD^", "HEAD", check=False).returncode == 0
+    assert repo.file("file.txt").read_text() == two_hunks()
     assert repo.output("status", "--porcelain") == ""
-    assert "commit unchanged" in capsys.readouterr().err
+    assert repo.output("ls-files", "-t", "--", "file.txt") == "S file.txt"
+    assert "commit unchanged" not in capsys.readouterr().err
     repo.assert_no_transient_state()
 
 
