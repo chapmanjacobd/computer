@@ -7,7 +7,7 @@ Values and inline comments are preserved verbatim. Semantics are verified by
 comparing `git config --file <f> --list --null` before and after.
 
 Usage:
-    gitconfig_fmt.py [--check] FILE...
+    gitconfig.format [--check] FILE...
 """
 
 from __future__ import annotations
