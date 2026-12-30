@@ -1,34 +1,34 @@
 #!/bin/sh
-# Open a pane's scrollback in less inside a tmux popup.
-#   scrollback open PANE_ID SOCKET CLIENT_TTY
-#   scrollback render PANE_ID SOCKET   (runs inside the popup)
+# Open a pane's scrollback in less as a floating pane in that window.
+#   scrollback open PANE_ID SOCKET
+#   scrollback render PANE_ID SOCKET   (runs inside the floating pane)
 set -eu
 
 case "$1" in
 open)
-    # Ignore repeated C-t e presses while this client already has a pager.
-    lock="${TMPDIR:-/tmp}/tmux-scrollback-$(id -u)-$(printf '%s' "$4" | tr / _)"
-    if [ -e "$lock" ]; then
-        pid=$(cat "$lock" 2>/dev/null || true)
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            exit 0
-        fi
+    win=$(tmux -S "$3" display-message -p -t "$2" '#{window_id}')
+    existing=$(tmux -S "$3" show-options -w -t "$win" -v @scrollback_pager 2>/dev/null || true)
+    if [ -n "$existing" ] &&
+       tmux -S "$3" display-message -p -t "$existing" '#{pane_id}' >/dev/null 2>&1; then
+        tmux -S "$3" select-pane -t "$existing"
+        exit 0
     fi
-    printf '%s\n' "$$" > "$lock"
-    trap 'rm -f "$lock"' EXIT
-    tmux -S "$3" display-popup -B -E -w 100% -h 100% -c "$4" \
-        "$0" render "$2" "$3"
+    new=$(tmux -S "$3" new-pane -t "$2" -P -F '#{pane_id}' -O -B none \
+        -x 100% -y 100% -X 0 -Y 0 "$0" render "$2" "$3")
+    tmux -S "$3" set-option -w -t "$win" @scrollback_pager "$new"
     ;;
 render)
     # -e keeps colours, -J re-joins wrapped lines so less -S can chop them,
     # -S - starts at the top of the history. Drop the blank rows below the
     # content that capture-pane pads with so +G lands on real output.
+    # --mouse lets the wheel scroll less in the floating pane; +G starts at
+    # the newest output.
     tmux -S "$3" capture-pane -p -e -J -S - -t "$2" |
         sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' |
-        less -SRX +G
+        less --mouse -SRX +G
     ;;
 *)
-    echo "usage: $0 open|render PANE_ID SOCKET [CLIENT_TTY]" >&2
+    echo "usage: $0 open|render PANE_ID SOCKET" >&2
     exit 2
     ;;
 esac
