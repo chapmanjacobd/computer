@@ -446,7 +446,6 @@ def main(argv: list[str]) -> int:
             "  sudo net-tune --apply\n"
             "  sudo net-tune --apply --persist\n"
             "  sudo net-tune --rollback /var/lib/netdiag/tune-host-20261203T170000Z.json"
-            "/var/lib/netdiag/tune-host-20261203T170000Z.json"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
