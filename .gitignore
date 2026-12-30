@@ -397,3 +397,4 @@
 /.config/netlify
 /.github/firefox/userscripts
 /.config/cloudflare
+/.config/systemd/user/unli-*
