@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -10,11 +11,20 @@ import signal
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 
 ANSI_RE = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
 )
 SCROLL_LINES = 5
+
+
+@dataclass
+class State:
+    top: int
+    cursor: int
+    line_count: int
+    prompts: list[int]
 
 
 def utf8(data: bytes) -> str:
@@ -48,122 +58,103 @@ def split_lines(data: str) -> list[str]:
     return lines
 
 
-def snapshot(sock: str, pane: str) -> tuple[list[str], list[int]]:
-    """Capture joined coloured lines and map raw screen rows to them."""
-    raw_lines = split_lines(tmux_text(sock, "capture-pane", "-p", "-N", "-S", "-", "-t", pane))
-    joined = split_lines(
-        tmux_text(sock, "capture-pane", "-p", "-e", "-J", "-S", "-", "-t", pane)
-    )
-    while joined and strip_ansi(joined[-1]).strip() == "":
-        joined.pop()
-
-    mapping = [0] * len(raw_lines)
-    raw_index = 0
-    for line_number, line in enumerate(joined, 1):
-        target = strip_ansi(line).rstrip()
-        if raw_index >= len(raw_lines):
-            return joined, mapping
-        start = raw_index
-        accumulated = ""
-        while raw_index < len(raw_lines):
-            accumulated += raw_lines[raw_index]
-            raw_index += 1
-            trimmed = accumulated.rstrip()
-            if trimmed == target:
-                for index in range(start, raw_index):
-                    mapping[index] = line_number
-                break
-            if len(trimmed) > len(target):
-                return joined, mapping
-        else:
-            return joined, mapping
-    return joined, mapping
-
-
-def copy_abs_row(sock: str, pane: str) -> int:
-    values = tmux_text(
-        sock,
-        "display-message",
-        "-p",
-        "-t",
-        pane,
-        "#{history_size} #{scroll_position} #{copy_cursor_y}",
-    ).split()
-    history_size, scroll_position, cursor_y = (int(value) for value in values)
-    return history_size - scroll_position + cursor_y
-
-
-def copy_view_top(sock: str, pane: str) -> int:
-    values = tmux_text(
-        sock,
-        "display-message",
-        "-p",
-        "-t",
-        pane,
-        "#{history_size} #{scroll_position}",
-    ).split()
-    history_size, scroll_position = (int(value) for value in values)
-    return history_size - scroll_position
-
-
-def previous_prompt_outside_view(sock: str, pane: str) -> int:
-    view_top = copy_view_top(sock, pane)
-    before = copy_abs_row(sock, pane)
-    while True:
-        tmux(sock, "send-keys", "-t", pane, "-X", "previous-prompt")
-        after = copy_abs_row(sock, pane)
-        if after == before:
-            tmux(sock, "send-keys", "-t", pane, "-X", "history-top")
-            return copy_abs_row(sock, pane)
-        if after < view_top:
-            return after
-        before = after
-
-
-def cleanup(sock: str, source: str, state_dir: str, cancel_source: bool) -> None:
-    if cancel_source:
-        tmux(sock, "send-keys", "-t", source, "-X", "cancel", check=False)
-    shutil.rmtree(state_dir, ignore_errors=True)
-
-
-def sync_pager(sock: str, pager: str, state_dir: str, absolute_row: int) -> None:
-    mapping_path = os.path.join(state_dir, "map")
-    try:
-        with open(mapping_path, encoding="ascii") as handle:
-            mapping = handle.read().splitlines()
-    except OSError:
-        return
-    if 0 <= absolute_row < len(mapping):
-        raw_line = mapping[absolute_row]
-        if raw_line.isdigit() and int(raw_line) > 0:
-            tmux(sock, "send-keys", "-t", pager, "-l", f"{int(raw_line)}g")
-
-
-def open_pager(sock: str, pane: str) -> None:
-    window = tmux_text(sock, "display-message", "-p", "-t", pane, "#{window_id}").strip()
-    existing = tmux_text(
-        sock, "show-options", "-w", "-t", window, "-v", "@scrollback_pager", check=False
+def option(sock: str, target: str, name: str, *, window: bool = False) -> str:
+    scope = "-w" if window else "-p"
+    return tmux_text(
+        sock, "show-options", scope, "-t", target, "-v", name, check=False
     ).strip()
-    if existing:
-        found = tmux_text(
-            sock, "display-message", "-p", "-t", existing, "#{pane_id}", check=False
-        ).strip()
-        if found == existing:
-            tmux(sock, "select-pane", "-t", existing)
-            return
 
-    joined, mapping = snapshot(sock, pane)
+
+def save_state(state_dir: str, state: State) -> None:
+    with open(os.path.join(state_dir, "state"), "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "top": state.top,
+                "cursor": state.cursor,
+                "line_count": state.line_count,
+                "prompts": state.prompts,
+            },
+            handle,
+        )
+
+
+def load_state(state_dir: str) -> State:
+    with open(os.path.join(state_dir, "state"), encoding="utf-8") as handle:
+        data = json.load(handle)
+    return State(
+        top=int(data["top"]),
+        cursor=int(data["cursor"]),
+        line_count=int(data["line_count"]),
+        prompts=[int(line) for line in data["prompts"]],
+    )
+
+
+def capture(sock: str, pane: str) -> tuple[list[str], list[int]]:
+    """Capture joined coloured lines and the line numbers of prompt markers."""
+    lines: list[str] = []
+    prompts: list[int] = []
+    output = tmux_text(
+        sock, "capture-pane", "-p", "-e", "-J", "-F", "-S", "-", "-t", pane
+    )
+    for raw in split_lines(output):
+        flags, _, content = raw.partition(" ")
+        lines.append(content)
+        if "P" in flags:
+            prompts.append(len(lines))
+    while lines and strip_ansi(lines[-1]).strip() == "":
+        lines.pop()
+    return lines, [line for line in prompts if line <= len(lines)]
+
+
+def pane_height(sock: str, pager: str) -> int:
+    return int(
+        tmux_text(sock, "display-message", "-p", "-t", pager, "#{pane_height}").strip()
+    )
+
+
+def show_line(sock: str, pager: str, line: int) -> None:
+    tmux(sock, "send-keys", "-t", pager, "-l", f"{line}g")
+
+
+def scroll_pager(
+    sock: str, pager: str, state_dir: str, delta: int, height: int
+) -> None:
+    state = load_state(state_dir)
+    offset = min(max(0, state.cursor - state.top), height - 1)
+    max_top = max(1, state.line_count - height + 1)
+    state.top = max(1, min(state.top + delta, max_top))
+    state.cursor = max(1, min(state.line_count, state.top + offset))
+    save_state(state_dir, state)
+    show_line(sock, pager, state.top)
+
+
+def open_pager(sock: str, pane: str) -> str:
+    window = tmux_text(sock, "display-message", "-p", "-t", pane, "#{window_id}").strip()
+    existing = option(sock, window, "@scrollback_pager", window=True)
+    if existing and tmux(sock, "select-pane", "-t", existing, check=False).returncode == 0:
+        return existing
+
+    lines, prompts = capture(sock, pane)
     state_dir = tempfile.mkdtemp(prefix="tmux-scrollback.")
     try:
         with open(os.path.join(state_dir, "content"), "w", encoding="utf-8") as handle:
-            if joined:
-                handle.write("\n".join(joined) + "\n")
-        with open(os.path.join(state_dir, "map"), "w", encoding="ascii") as handle:
-            handle.write("\n".join(str(line) for line in mapping) + "\n")
-
-        if tmux_text(sock, "display-message", "-p", "-t", pane, "#{pane_in_mode}").strip() != "0":
-            tmux(sock, "send-keys", "-t", pane, "-X", "cancel", check=False)
-        tmux(sock, "copy-mode", "-t", pane)
+            if lines:
+                handle.write("\n".join(lines) + "\n")
+        height = int(
+            tmux_text(
+                sock, "display-message", "-p", "-t", pane, "#{window_height}"
+            ).strip()
+        )
+        line_count = len(lines)
+        save_state(
+            state_dir,
+            State(
+                top=max(1, line_count - height + 1),
+                cursor=max(1, line_count),
+                line_count=line_count,
+                prompts=prompts,
+            ),
+        )
 
         script = os.path.realpath(__file__)
         pager = tmux_text(
@@ -187,78 +178,41 @@ def open_pager(sock: str, pane: str) -> None:
             "0",
             script,
             "render",
-            pane,
-            sock,
             state_dir,
         ).strip()
         tmux(sock, "set-option", "-w", "-t", window, "@scrollback_pager", pager)
-        tmux(sock, "set-option", "-p", "-t", pager, "@scrollback_source", pane)
         tmux(sock, "set-option", "-p", "-t", pager, "@scrollback_state", state_dir)
+        return pager
     except Exception:
-        cleanup(sock, pane, state_dir, True)
+        shutil.rmtree(state_dir, ignore_errors=True)
         raise
 
 
 def mouse_pager(sock: str, action: str, pager: str) -> None:
-    source = tmux_text(
-        sock, "show-options", "-p", "-t", pager, "-v", "@scrollback_source", check=False
-    ).strip()
-    if not source:
+    state_dir = option(sock, pager, "@scrollback_state")
+    if not state_dir:
         return
-
-    state_dir = tmux_text(
-        sock, "show-options", "-p", "-t", pager, "-v", "@scrollback_state", check=False
-    ).strip()
-    if action in ("up", "down"):
-        command = "scroll-up" if action == "up" else "scroll-down"
-        tmux(
-            sock,
-            "send-keys",
-            "-t",
-            source,
-            "-X",
-            "-N",
-            str(SCROLL_LINES),
-            command,
-        )
-    else:
-        raise ValueError(f"unknown mouse action: {action}")
-    sync_pager(sock, pager, state_dir, copy_view_top(sock, source))
+    height = pane_height(sock, pager)
+    delta = -SCROLL_LINES if action == "up" else SCROLL_LINES
+    scroll_pager(sock, pager, state_dir, delta, height)
 
 
 def page_pager(sock: str, action: str, pane: str) -> None:
-    source = tmux_text(
-        sock, "show-options", "-p", "-t", pane, "-v", "@scrollback_source", check=False
-    ).strip()
-    if not source:
-        open_pager(sock, pane)
-        window = tmux_text(sock, "display-message", "-p", "-t", pane, "#{window_id}").strip()
-        pager = tmux_text(
-            sock, "show-options", "-w", "-t", window, "-v", "@scrollback_pager", check=False
-        ).strip()
-        if pager:
-            page_pager(sock, action, pager)
+    state_dir = option(sock, pane, "@scrollback_state")
+    pager = pane
+    if not state_dir:
+        pager = open_pager(sock, pane)
+        state_dir = option(sock, pager, "@scrollback_state")
+    if not state_dir:
         return
-
-    state_dir = tmux_text(
-        sock, "show-options", "-p", "-t", pane, "-v", "@scrollback_state", check=False
-    ).strip()
-    tmux(sock, "send-keys", "-t", source, "-X", action)
-    sync_pager(sock, pane, state_dir, copy_view_top(sock, source))
+    height = pane_height(sock, pager)
+    delta = -height if action == "page-up" else height
+    scroll_pager(sock, pager, state_dir, delta, height)
 
 
-def render_pager(sock: str, source: str, state_dir: str) -> None:
-    cleaned = False
-
-    def do_cleanup() -> None:
-        nonlocal cleaned
-        if not cleaned:
-            cleaned = True
-            cleanup(sock, source, state_dir, True)
-
-    def handle_signal(signum: int, frame: object) -> None:
-        do_cleanup()
-        sys.exit(0)
+def render_pager(state_dir: str) -> None:
+    def handle_signal(_signum: int, _frame: object) -> None:
+        raise SystemExit(0)
 
     for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, handle_signal)
@@ -269,42 +223,45 @@ def render_pager(sock: str, source: str, state_dir: str) -> None:
             check=False,
         )
     finally:
-        do_cleanup()
+        shutil.rmtree(state_dir, ignore_errors=True)
 
 
-def key_pager(sock: str, action: str, pager: str) -> None:
-    source = tmux_text(
-        sock, "show-options", "-p", "-t", pager, "-v", "@scrollback_source", check=False
-    ).strip()
-    if not source:
+def key_pager(sock: str, action: str, pane: str) -> None:
+    state_dir = option(sock, pane, "@scrollback_state")
+    if not state_dir:
         if action == "prev":
-            open_pager(sock, pager)
+            open_pager(sock, pane)
         else:
-            tmux(sock, "send-keys", "-t", pager, "C-Down")
+            tmux(sock, "send-keys", "-t", pane, "C-Down")
         return
 
-    state_dir = tmux_text(
-        sock, "show-options", "-p", "-t", pager, "-v", "@scrollback_state", check=False
-    ).strip()
+    state = load_state(state_dir)
     if action == "prev":
-        after = previous_prompt_outside_view(sock, source)
+        previous = [line for line in state.prompts if line < state.top]
+        if previous:
+            line = previous[-1]
+        elif state.line_count:
+            line = 1
+        else:
+            return
     else:
-        before = copy_abs_row(sock, source)
-        tmux(sock, "send-keys", "-t", source, "-X", "next-prompt")
-        after = copy_abs_row(sock, source)
-    if action == "next" and after == before:
-        tmux(sock, "send-keys", "-t", pager, "q")
-        return
-
-    sync_pager(sock, pager, state_dir, after)
+        following = [line for line in state.prompts if line > state.cursor]
+        if not following:
+            tmux(sock, "send-keys", "-t", pane, "q")
+            return
+        line = following[0]
+    state.top = line
+    state.cursor = line
+    save_state(state_dir, state)
+    show_line(sock, pane, line)
 
 
 def main() -> None:
     args = sys.argv[1:]
     if len(args) == 3 and args[0] == "open":
         open_pager(args[2], args[1])
-    elif len(args) == 4 and args[0] == "render":
-        render_pager(args[2], args[1], args[3])
+    elif len(args) == 2 and args[0] == "render":
+        render_pager(args[1])
     elif len(args) == 4 and args[0] == "key" and args[1] in ("prev", "next"):
         key_pager(args[3], args[1], args[2])
     elif len(args) == 4 and args[0] == "mouse" and args[1] in ("up", "down"):
