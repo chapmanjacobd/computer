@@ -1268,7 +1268,6 @@ abbr -a -- gitdifffiles 'git-diff-branch --name-status'
 abbr -a -- gitmerge git.merge
 abbr -a -- gitrebase git.rebase
 abbr -a -- gitrestore git.restore
-abbr -a -- wip 'commit (git-wip-message --staged) && git show HEAD'
 abbr -a -- last_non_empty_output kitten @ get-text --ansi --extent=last_non_empty_output --self
 abbr -a -- gdu 'git diff (git originhead)'
 abbr -a -- gls git log --patch --stat
@@ -1479,3 +1478,4 @@ abbr -a -- gwd worktree delete
 abbr -a -- gwm worktree merge
 abbr -a -- wipa 'git add -u; commit (git-wip-message --staged)'
 abbr -a -- p git review
+abbr -a -- wip 'commit (git-wip-message --staged)'
