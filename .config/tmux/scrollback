@@ -189,8 +189,7 @@ def key_pager(sock: str, action: str, pager: str) -> None:
     ).strip()
     if not source:
         if action == "prev":
-            tmux(sock, "copy-mode", "-t", pager)
-            tmux(sock, "send-keys", "-t", pager, "-X", "previous-prompt")
+            open_pager(sock, pager)
         else:
             tmux(sock, "send-keys", "-t", pager, "C-Down")
         return
