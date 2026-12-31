@@ -1,0 +1,14 @@
+# User-managed executable directories, in lookup order.
+# System directories are inherited from the host environment.
+# git-scripts is installed by .github/setup-git-scripts.sh.
+~/github/xk/git-scripts
+~/.opencode/bin
+~/.local/bin
+~/bin
+# The Android SDK command-line tools are installed separately from android-tools.
+~/.local/share/android/Sdk/cmdline-tools/latest/bin
+# The Go toolchain and Go-installed binaries are managed by setup-server.sh.
+/usr/local/go/bin
+~/.local/share/go/bin
+/usr/share/bpftrace/tools
+~/phone/.shortcuts/tasks

@@ -6,7 +6,28 @@ if [ -f /etc/bashrc ]; then
 fi
 
 # User specific aliases and functions
-export PATH="$HOME/github/xk/git-scripts:$HOME/bin:${XDG_DATA_HOME:-$HOME/.local/share}/cargo/bin:$PATH"
+path_file="${XDG_CONFIG_HOME:-$HOME/.config}/path"
+if [ -r "$path_file" ]; then
+    path_entries=()
+    while IFS= read -r path_entry || [ -n "$path_entry" ]; do
+        path_entry="${path_entry#"${path_entry%%[![:space:]]*}"}"
+        path_entry="${path_entry%"${path_entry##*[![:space:]]}"}"
+        [ -n "$path_entry" ] || continue
+        [[ "$path_entry" == \#* ]] && continue
+        case "$path_entry" in
+            "~/"*) path_entry="$HOME/${path_entry:2}" ;;
+        esac
+        path_entries+=("$path_entry")
+    done < "$path_file"
+
+    for ((i=${#path_entries[@]} - 1; i >= 0; i--)); do
+        case ":$PATH:" in
+            *":${path_entries[i]}:"*) ;;
+            *) PATH="${path_entries[i]}:$PATH" ;;
+        esac
+    done
+    export PATH
+fi
 export GOPATH="${XDG_DATA_HOME:-$HOME/.local/share}/go"
 export VISUAL=nano
 export EDITOR="$VISUAL"

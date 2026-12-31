@@ -2,8 +2,30 @@
 # from /etc/profile.d/ccache.sh, which is POSIX-only and never read by fish.
 # Put them first explicitly so gcc, g++, cc, c++ and the cross compilers such
 # as aarch64-linux-gnu-gcc go through ccache instead of /usr/bin.
-fish_add_path --path --move /usr/lib64/ccache
-fish_add_path --path --move "$HOME/github/xk/git-scripts"
+set --prepend PATH /usr/lib64/ccache
+
+set -l config_home "$HOME/.config"
+if set -q XDG_CONFIG_HOME; and test -n "$XDG_CONFIG_HOME"
+    set config_home "$XDG_CONFIG_HOME"
+end
+set -l path_file "$config_home/path"
+if test -r "$path_file"
+    set -l path_entries
+    while read -l path_entry
+        set path_entry (string trim -- "$path_entry")
+        test -n "$path_entry"; or continue
+        string match -q -- '#*' "$path_entry"; and continue
+        switch "$path_entry"
+            case '~/*'
+                set path_entry "$HOME/"(string sub --start 3 -- "$path_entry")
+        end
+        contains -- "$path_entry" $PATH; or set --append path_entries "$path_entry"
+    end < "$path_file"
+
+    if test (count $path_entries) -gt 0
+        set --prepend PATH $path_entries
+    end
+end
 
 if not status --is-interactive
     return 0
