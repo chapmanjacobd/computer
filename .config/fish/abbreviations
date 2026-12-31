@@ -287,7 +287,6 @@ abbr -a -- grepmv 'mv (rg -i --files-with-matches src) dest'
 abbr -a -- now lb playback now
 abbr -a -- next lb playback next
 abbr -a -- torrent lb torrent dump
-abbr -a -- p systemctl status
 abbr -a -- pu systemctl status --user
 abbr -a -- reboot sudo systemctl reboot
 abbr -a -- symlinks.dangling.delete sudo symlinks -r -d .
@@ -1479,3 +1478,4 @@ abbr -a -- gwc worktree clean
 abbr -a -- gwd worktree delete
 abbr -a -- gwm worktree merge
 abbr -a -- wipa 'git add -u; commit (git-wip-message --staged)'
+abbr -a -- p git review
