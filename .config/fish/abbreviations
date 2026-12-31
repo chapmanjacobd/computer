@@ -1271,7 +1271,6 @@ abbr -a -- gitrebase git.rebase
 abbr -a -- gitrestore git.restore
 abbr -a -- wip 'commit (git-wip-message --staged) && git show HEAD'
 abbr -a -- last_non_empty_output kitten @ get-text --ansi --extent=last_non_empty_output --self
-abbr -a -- wipa 'git add -u; commit (git-wip-message --staged) && git show HEAD'
 abbr -a -- gdu 'git diff (git originhead)'
 abbr -a -- gls git log --patch --stat
 abbr -a -- git.largestblobs "git rev-list --objects --all | git cat-file --batch-check='%(objecttype) %(objectname) %(objectsize) %(rest)' | awk '/^blob/ {print substr(\$0, 6)}' | sort --numeric-sort --key=2 | cut -f-12,41- | numfmt --field=2 --to=iec-i --suffix=B --padding=7 --round=nearest"
@@ -1479,3 +1478,4 @@ abbr -a -- gws worktree switch
 abbr -a -- gwc worktree clean
 abbr -a -- gwd worktree delete
 abbr -a -- gwm worktree merge
+abbr -a -- wipa 'git add -u; commit (git-wip-message --staged)'
