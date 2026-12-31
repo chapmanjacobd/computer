@@ -1,5 +1,5 @@
 function worktree.merge --description 'Merge a worktree branch, then remove the worktree and branch'
-    set -l target (command git-worktree-merge $argv)
+    set -l target (command git-wt merge $argv)
     set -l rc $status
     test $rc -eq 0; or return $rc
 

@@ -1,4 +1,4 @@
 # Defined interactively
 function skippedworktree --wraps='git ls-files'
-    git-ls-filter S $argv
+    git-ls --status S $argv
 end

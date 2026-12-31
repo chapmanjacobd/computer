@@ -559,7 +559,7 @@ abbr -a -- ffsmall.audio audio.shrink
 abbr -a -- image-folder-ask-keep folders.images.ask
 abbr -a -- unlidisk unli.disk
 abbr -a -- is_vertical_video video.is.vertical
-abbr -a -- gitignore-local git-ignore-local
+abbr -a -- gitignore-local 'git-ignore --local'
 abbr -a -- img_radial_gradient image.gradient.radial
 abbr -a -- not-fish prompt.minimal
 abbr -a -- standuphorizontally standup.horizontal
@@ -588,7 +588,7 @@ abbr -a -- json2yaml json.to.yaml
 abbr -a -- cb_append_html cb.append.html
 abbr -a -- cb_htmlfile cb.file.html
 abbr -a -- vpn_nl vpn.nl
-abbr -a -- git-eol-reset git-reset-eol
+abbr -a -- git-eol-reset 'git-eol-ignore --reset'
 abbr -a -- ansible-repl ansible.repl
 abbr -a -- ytm.url yt.print.url
 abbr -a -- gitupstream git-upstream
@@ -718,7 +718,7 @@ abbr -a -- gsgdalinfo gdalinfo.gcs
 abbr -a -- gsogr ogrinfo.gcs
 abbr -a -- redarc_pics redarc.pics
 abbr -a -- video.to.keyframes.slow.images video.to.images
-abbr -a -- gitdiffall git-diff-branches
+abbr -a -- gitdiffall 'git-diff-branch --all'
 abbr -a -- zombies ps.zombies
 abbr -a -- sqlite-tables sqlite.tables
 abbr -a -- filehandles file.handles
@@ -793,7 +793,7 @@ abbr -a -- jqf json.fzf
 abbr -a -- trash-inspect trash.inspect
 abbr -a -- trash-restore-d-folder trash.restore.d.folder
 abbr -a -- ffvcs video.to.contactsheet
-abbr -a -- getignore git-ignore-get
+abbr -a -- getignore 'git-ignore --get'
 abbr -a -- brightness_lg_get brightness.lg.get
 abbr -a -- brightness_get brightness.get
 abbr -a -- mpvprop mpv.get
@@ -1260,12 +1260,12 @@ abbr -a -- gl git log --oneline --decorate --first-parent --stat
 abbr -a -- git.clean git clean -fd --interactive
 
 abbr -a -- gitedit git-edit
-abbr -a -- gitamendundo git-amend-undo
+abbr -a -- gitamendundo 'git-amend --undo'
 abbr -a -- gitfilehistory git-file-history
 abbr -a -- gitkeep git-keep
 abbr -a -- gitmain git-main
 abbr -a -- gitblame git.blame
-abbr -a -- gitdifffiles git-changed-files
+abbr -a -- gitdifffiles 'git-diff-branch --name-status'
 abbr -a -- gitmerge git.merge
 abbr -a -- gitrebase git.rebase
 abbr -a -- gitrestore git.restore
@@ -1367,7 +1367,7 @@ abbr -a -- changedtype 'git typechanged'
 abbr -a -- deleted.staged 'git deleted --staged'
 abbr -a -- modified.staged 'git modified --staged'
 abbr -a -- changedtype.staged 'git typechanged --staged'
-abbr -a -- git-rename 'git branch-rename'
+abbr -a -- git-rename 'git rename'
 
 # Compatibility aliases for extensionless script renames (old name -> new name)
 abbr -a -- area.py area

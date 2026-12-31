@@ -1,4 +1,4 @@
 # Defined interactively
 function assumedunchanged --wraps='git ls-files'
-    git-ls-filter h $argv
+    git-ls --status h $argv
 end
