@@ -24,7 +24,11 @@ if you wanna be my lover you gotta get with my friends:
     bash .github/setup-server.sh
     bash .github/setup-fedora.sh
 
-The setup scripts run `bash .github/setup-git-scripts.sh`, which pulls
-[git-scripts](https://github.com/chapmanjacobd/git-scripts) into
-`~/github/xk/git-scripts`. The checkout is added to `PATH`, so its commands
-are discovered directly from the repository.
+## Notable tmux helpers
+
+- [`.config/tmux/scrollback`](https://github.com/chapmanjacobd/computer/blob/main/.config/tmux/scrollback)
+  opens a pane's scrollback in `less` as a floating tmux pane and adds
+  prompt-aware navigation.
+- [`.config/tmux/kitty-new-tab`](https://github.com/chapmanjacobd/computer/blob/main/.config/tmux/kitty-new-tab)
+  opens a new kitty tab in the current tmux pane's directory.
+- Related helpers live in [`.config/tmux/next-prompt-or-cancel`](https://github.com/chapmanjacobd/computer/blob/main/.config/tmux/next-prompt-or-cancel).
