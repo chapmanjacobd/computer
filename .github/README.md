@@ -26,4 +26,5 @@ if you wanna be my lover you gotta get with my friends:
 
 The setup scripts run `bash .github/setup-git-scripts.sh`, which pulls
 [git-scripts](https://github.com/chapmanjacobd/git-scripts) into
-`~/github/xk/git-scripts` and links its commands into `~/.local/bin`.
+`~/github/xk/git-scripts`. The checkout is added to `PATH`, so its commands
+are discovered directly from the repository.

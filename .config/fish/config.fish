@@ -3,6 +3,7 @@
 # Put them first explicitly so gcc, g++, cc, c++ and the cross compilers such
 # as aarch64-linux-gnu-gcc go through ccache instead of /usr/bin.
 fish_add_path --path --move /usr/lib64/ccache
+fish_add_path --path --move "$HOME/github/xk/git-scripts"
 
 if not status --is-interactive
     return 0

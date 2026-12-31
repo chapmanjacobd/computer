@@ -12,12 +12,12 @@ else
     git clone https://github.com/chapmanjacobd/git-scripts.git "$repo"
 fi
 
-mkdir -p "$install_dir"
-for script in "$repo"/git-* "$repo"/gitconfig.format; do
-    [ -f "$script" ] && [ -x "$script" ] || continue
-    name="$(basename "$script")"
-    case "$name" in
-        *.test.sh|git-x-test.sh|*_tests.py) continue ;;
+# Remove links created by older versions of this script. Commands are now
+# discovered directly from the checkout through PATH.
+for link in "$install_dir"/git-* "$install_dir"/gitconfig.format; do
+    [ -L "$link" ] || continue
+    target="$(readlink "$link")"
+    case "$target" in
+        "$repo"/git-*|"$repo"/gitconfig.format) unlink "$link" ;;
     esac
-    ln -sfn "$script" "$install_dir/$name"
 done
