@@ -218,6 +218,34 @@ def test_next_version_must_increase() -> None:
         go_release._next_version(Version.parse("1.2.3"), "v1.2.2", None)
 
 
+def test_update_pyproject_version_preserves_formatting() -> None:
+    text = (
+        "# project metadata\n"
+        "[tool.ruff]\n"
+        'version = "9.9.9"\n'
+        "\n"
+        "[project]\n"
+        'name = "example"\n'
+        'version = "0.0.0"  # current\n'
+    )
+    result = go_release.update_pyproject_version(text, "1.2.3")
+    assert result == (
+        text.replace('version = "0.0.0"', 'version = "1.2.3"'),
+        "0.0.0",
+    )
+
+
+def test_update_pyproject_version_falls_back_to_poetry() -> None:
+    text = '[tool.poetry]\nversion = "0.1.0"\n'
+    result = go_release.update_pyproject_version(text, "0.2.0")
+    assert result == ('[tool.poetry]\nversion = "0.2.0"\n', "0.1.0")
+
+
+def test_update_pyproject_version_ignores_missing_version() -> None:
+    text = '[project]\nname = "example"\ndynamic = ["version"]\n'
+    assert go_release.update_pyproject_version(text, "1.2.3") is None
+
+
 def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """Run git in *repo* and return the completed process."""
     return subprocess.run(
@@ -445,3 +473,57 @@ def test_explicit_version_must_increase(
     assert go_release.main(["-x", "--no-confirm", "v1.2.3"]) == 1
     assert go_release.main(["-x", "--no-confirm", "v1.2.2"]) == 1
     assert run_git(repo, "tag", "--list").stdout.strip() == "v1.2.3"
+
+
+def test_pyproject_version_is_updated_and_committed(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pyproject = repo / "pyproject.toml"
+    pyproject.write_text('[project]\nname = "example"\nversion = "0.0.0"\n')
+    run_git(repo, "add", "pyproject.toml")
+    run_git(repo, "commit", "-q", "-m", "add pyproject")
+    run_git(repo, "push", "-q")
+    monkeypatch.chdir(repo)
+
+    assert go_release.main(["-x", "--no-confirm", "-q", "patch"]) == 0
+    assert 'version = "0.1.0"' in pyproject.read_text()
+    assert run_git(repo, "status", "--porcelain").stdout == ""
+    tag_target = run_git(repo, "rev-list", "-n1", "v0.1.0").stdout.strip()
+    assert tag_target == run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert "Release v0.1.0" in run_git(repo, "log", "-1", "--format=%s").stdout
+    remote_head = run_git(
+        repo.parent / "remote.git",
+        "--git-dir",
+        str(repo.parent / "remote.git"),
+        "rev-parse",
+        "main",
+    )
+    assert remote_head.stdout.strip() == tag_target
+
+    assert go_release.main(["-x", "--no-confirm", "-q", "patch"]) == 0
+    assert 'version = "0.1.1"' in pyproject.read_text()
+    assert sorted(run_git(repo, "tag", "--list").stdout.splitlines()) == [
+        "v0.1.0",
+        "v0.1.1",
+    ]
+
+
+def test_dry_run_previews_pyproject_update_without_modifying_it(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pyproject = repo / "pyproject.toml"
+    original = '[project]\nname = "example"\nversion = "0.0.0"\n'
+    pyproject.write_text(original)
+    run_git(repo, "add", "pyproject.toml")
+    run_git(repo, "commit", "-q", "-m", "add pyproject")
+    monkeypatch.chdir(repo)
+    head_before = run_git(repo, "rev-parse", "HEAD").stdout
+
+    assert go_release.main([]) == 0
+    assert pyproject.read_text() == original
+    assert run_git(repo, "rev-parse", "HEAD").stdout == head_before
+    output = capsys.readouterr().out
+    assert "Pyproject:        0.0.0 -> 0.1.0" in output

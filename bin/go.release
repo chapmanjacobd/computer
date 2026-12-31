@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Tag and push a Go module release, bumping the latest git tag.
 
-Go module versions live in git tags, so unlike cargo-release this does not
-create a version-bump commit. It finds the highest semver tag reachable from
-HEAD, computes the next version, creates an annotated (or signed) tag, and
+Go module versions live in git tags. It finds the highest semver tag reachable
+from HEAD, computes the next version, updates ``pyproject.toml`` if it has a
+version field, commits that change, creates an annotated (or signed) tag, and
 pushes the branch and tag.
 
 Examples:
@@ -28,6 +28,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 BUMP_LEVELS = ("release", "patch", "minor", "major", "alpha", "beta", "rc")
 PRERELEASE_LEVELS = ("alpha", "beta", "rc")
@@ -46,6 +47,12 @@ VERSION_CAPTURE = (
     r"(?:-[0-9A-Za-z.-]+)?"
     r"(?:\+[0-9A-Za-z.-]+)?"
     r")"
+)
+PYPROJECT_SECTIONS = ("project", "tool.poetry")
+SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+PYPROJECT_VERSION_RE = re.compile(
+    r"^(?P<prefix>\s*version\s*=\s*)(?P<quote>['\"])(?P<version>[^'\"]*)"
+    r"(?P=quote)(?P<suffix>\s*(?:#.*)?)$"
 )
 
 
@@ -245,6 +252,50 @@ def tag_pattern_and_regex(
     return pattern, re.compile("".join(regex_parts))
 
 
+def update_pyproject_version(text: str, version: str) -> tuple[str, str] | None:
+    """Update the version field in pyproject.toml *text*.
+
+    Prefers the PEP 621 ``[project]`` table and falls back to
+    ``[tool.poetry]``. Formatting, comments, and line endings are preserved.
+
+    Returns:
+        A ``(new_text, previous_version)`` pair, or ``None`` if no supported
+        version field exists.
+    """
+    lines = text.splitlines(keepends=True)
+    matches: dict[str, tuple[int, re.Match[str], str]] = {}
+    section: str | None = None
+    for index, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        ending = line[len(body) :]
+        section_match = SECTION_RE.match(body)
+        if section_match is not None:
+            section = section_match.group(1).strip()
+            continue
+        if section not in PYPROJECT_SECTIONS:
+            continue
+        version_match = PYPROJECT_VERSION_RE.match(body)
+        if version_match is not None and section not in matches:
+            matches[section] = (index, version_match, ending)
+
+    for section in PYPROJECT_SECTIONS:
+        found = matches.get(section)
+        if found is None:
+            continue
+        index, version_match, ending = found
+        old_version = version_match.group("version")
+        lines[index] = (
+            version_match.group("prefix")
+            + version_match.group("quote")
+            + version
+            + version_match.group("quote")
+            + version_match.group("suffix")
+            + ending
+        )
+        return "".join(lines), old_version
+    return None
+
+
 def _run(
     cmd: Sequence[str],
     *,
@@ -413,6 +464,7 @@ def _print_preview(
     next_version: Version,
     tag_name: str,
     branch: str,
+    pyproject_update: tuple[Path, str, str] | None = None,
 ) -> None:
     if args.quiet:
         return
@@ -422,6 +474,9 @@ def _print_preview(
     print(f"{'New version:':<17} {next_version}")
     print(f"{'New tag:':<17} {tag_name}")
     print(f"{'Branch:':<17} {branch}")
+    if pyproject_update is not None:
+        _, old_version, _ = pyproject_update
+        print(f"{'Pyproject:':<17} {old_version} -> {next_version}")
     if args.no_tag:
         print(f"{'Tag:':<17} (disabled with --no-tag)")
     if args.no_push:
@@ -507,6 +562,18 @@ def release(args: argparse.Namespace) -> None:
     if not args.no_tag and _tag_exists(tag_name):
         raise ReleaseError(f"tag {tag_name!r} already exists")
 
+    pyproject_update: tuple[Path, str, str] | None = None
+    pyproject_path = (
+        Path(_git_output("rev-parse", "--show-toplevel")) / "pyproject.toml"
+    )
+    if pyproject_path.is_file():
+        original_text = pyproject_path.read_text()
+        result = update_pyproject_version(original_text, str(next_version))
+        if result is not None:
+            updated_text, old_version = result
+            if old_version != str(next_version):
+                pyproject_update = (pyproject_path, old_version, updated_text)
+
     _print_preview(
         args,
         prev_tag=prev_tag,
@@ -514,6 +581,7 @@ def release(args: argparse.Namespace) -> None:
         next_version=next_version,
         tag_name=tag_name,
         branch=branch,
+        pyproject_update=pyproject_update,
     )
 
     if not args.execute:
@@ -524,6 +592,16 @@ def release(args: argparse.Namespace) -> None:
 
     if not args.no_confirm and not _confirm(tag_name):
         raise ReleaseError("release cancelled")
+
+    if pyproject_update is not None:
+        path, _, updated_text = pyproject_update
+        path.write_text(updated_text)
+        add_cmd = ["git", "add", "--", str(path)]
+        _print_command(add_cmd, args.verbose)
+        _run(add_cmd, capture=True)
+        commit_cmd = ["git", "commit", "-m", f"Release {tag_name}", "--", str(path)]
+        _print_command(commit_cmd, args.verbose)
+        _run(commit_cmd, capture=True)
 
     if not args.no_tag:
         tag_cmd = [
@@ -572,8 +650,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="go.release",
         description=(
             "Tag and push a Go module release, bumping the highest semver tag "
-            "reachable from HEAD. Go versions live in git tags, so no "
-            "version-bump commit is created."
+            "reachable from HEAD. If pyproject.toml has a version field, it is "
+            "updated and committed before tagging."
         ),
         epilog=(
             "LEVEL is one of: patch (default), minor, major, release, alpha, "
