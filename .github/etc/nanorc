@@ -35,11 +35,13 @@ bind ^V paste all
 bind ^/ comment main
 bind ^A home main
 bind ^C copy main
+bind ^D delete main
 bind ^E end main
 bind M-E execute main
 # Keep Tab bound to insert/indent even if a system nanorc rebinds it.
 bind ^I tab main
 bind F5 refresh main
+bind F6 wordcount main
 bind ^l location all
 bind ^O insert main
 bind ^R replace main
@@ -47,11 +49,14 @@ bind ^s savefile main
 bind ^T gotoline main
 bind ^w exit all
 bind ^x cut main
-bind ^y redo main
+bind ^y paste main
 bind ^z undo main
+bind M-D chopwordright main
 bind M-R redo main
+bind M-Z redo main
 bind M-U undo main
 bind ^H chopwordleft main
+bind ^Space mark main
 bind M-A mark main
 
 unbind M-B all
