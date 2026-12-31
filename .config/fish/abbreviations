@@ -1473,3 +1473,4 @@ abbr -a -- squash 'git amend (git rev-list --first-parent "@{u}..HEAD" | tail -n
 abbr -a -- unpush git push-until --force HEAD^
 abbr -a -- unmounted blockdevices.py --unmounted
 abbr -a -- ps.waiting.io "ps -eo pid,ppid,stat,wchan:32,comm,args | awk 'NR==1 || \$3 ~ /D/'"
+abbr -a -- tmux.reload tmux source-file /home/xk/.config/tmux/tmux.conf
