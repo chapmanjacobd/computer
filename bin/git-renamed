@@ -1,7 +1,0 @@
-#!/usr/bin/env fish
-# Print renamed paths in the working tree, a commit, or a revision range.
-# Ranges walk history, so renames that were later changed or deleted are still
-# reported. Old paths are printed by default; pass --field=new or --field=both
-# to change.
-set -l dir (dirname (status --current-filename))
-exec $dir/git-files --class=R --field=old --staged --log $argv

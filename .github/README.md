@@ -5,6 +5,7 @@ if you wanna be my lover you gotta get with my friends:
 - [cb](https://github.com/niedzielski/cb)
 - [move lines of text](https://github.com/chapmanjacobd/computer/blob/main/.config/fish/functions/lines.mv.fish)
 - [filter file](https://github.com/chapmanjacobd/computer/blob/main/.config/fish/functions/file.lines.filter.fish)
+- [git-scripts](https://github.com/chapmanjacobd/git-scripts)
 - [phone](https://github.com/chapmanjacobd/phone)
 
 ## Setup
@@ -22,3 +23,7 @@ if you wanna be my lover you gotta get with my friends:
 
     bash .github/setup-server.sh
     bash .github/setup-fedora.sh
+
+The setup scripts run `bash .github/setup-git-scripts.sh`, which pulls
+[git-scripts](https://github.com/chapmanjacobd/git-scripts) into
+`~/github/xk/git-scripts` and links its commands into `~/.local/bin`.

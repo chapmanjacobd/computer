@@ -1,6 +1,0 @@
-#!/usr/bin/env fish
-# Defined interactively
-git add .
-# Name the stash so an interrupted or forgotten checkpoint stays findable.
-echo "git checkpoint: stashing; find it later with: git stash list" >&2
-git stash push --keep-index -m "checkpoint: "(date -Iseconds)

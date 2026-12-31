@@ -75,6 +75,8 @@ sudo systemctl enable --now sshd
 
 # rm -r ~/.local/share/kactivitymanagerd && touch ~/.local/share/kactivitymanagerd && sudo chmod -x /usr/libexec/kactivitymanagerd  # Plasma 6 does not like this...
 
+bash .github/setup-git-scripts.sh
+
 for dep in $(cat .github/cargo_installed); do
     cargo install --locked $dep
 done

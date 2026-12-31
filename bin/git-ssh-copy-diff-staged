@@ -1,4 +1,0 @@
-#!/usr/bin/env fish
-# Apply the staged diff from the same path on a remote host.
-set -l dir (string escape -- $PWD)
-ssh $argv "cd $dir; git diff --staged" | git apply -

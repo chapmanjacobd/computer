@@ -1,3 +1,0 @@
-#!/usr/bin/env fish
-# Print untracked paths in the working tree.
-exec git-files --class='??' --status $argv

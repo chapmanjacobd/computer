@@ -1,3 +1,0 @@
-#!/usr/bin/env fish
-# Defined interactively
-git reset && git ls-files -z --deleted | xargs -0 git checkout --

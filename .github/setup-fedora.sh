@@ -35,6 +35,7 @@ for dep in $(cat .github/pip_installed); do
     python -m pip install $dep
 done
 python -m pip install yt-dlp pipenv catt library
+bash .github/setup-git-scripts.sh
 
 #rsync -ah --info=progress2 --no-inc-recursive /run/media/xk/backup/xk/ ~/
 cd ~ && sudo restorecon -vR .

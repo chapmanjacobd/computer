@@ -1,5 +1,0 @@
-#!/usr/bin/env fish
-# Print type-changed paths in the working tree, a commit, or a revision range.
-# Ranges walk history, so type changes later reverted are still reported.
-set -l dir (dirname (status --current-filename))
-exec $dir/git-files --class=T --unstaged --log $argv

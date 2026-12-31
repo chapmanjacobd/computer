@@ -124,6 +124,8 @@ flatpak install --user -y flathub com.github.tchx84.Flatseal
 flatpak install --user -y flathub org.freedesktop.Platform.GStreamer.gstreamer-vaapi/x86_64/23.08
 flatpak install --user -y flathub org.freedesktop.Platform.ffmpeg-full/x86_64/24.08
 
+bash .github/setup-git-scripts.sh
+
 for dep in $(cat .github/cargo_installed); do
     cargo install $dep
 done

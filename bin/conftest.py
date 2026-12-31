@@ -148,8 +148,11 @@ def run_fish():
         fish = shutil.which("fish")
         if fish is None:
             pytest.skip("fish is not available")
+        script_path = ROOT / script
+        if not script_path.exists():
+            script_path = Path(shutil.which(script) or script)
         return subprocess.run(
-            [fish, str(ROOT / script), *args],
+            [fish, str(script_path), *args],
             cwd=cwd,
             env=env if env is not None else os.environ.copy(),
             text=True,

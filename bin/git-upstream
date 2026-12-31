@@ -1,3 +1,0 @@
-#!/usr/bin/env fish
-# Defined interactively
-git branch --set-upstream-to=origin/$argv $argv
