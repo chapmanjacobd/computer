@@ -30,6 +30,7 @@ sudo zypper install copyq qgis
 
 pip3 install trash-cli pipenv tldr yt-dlp
 bash .github/setup-git-scripts.sh
+bash .github/setup-financial-planning.sh
 
 sudo zypper install -y https://zoom.us/client/latest/zoom_openSUSE_x86_64.rpm
 

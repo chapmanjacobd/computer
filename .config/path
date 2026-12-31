@@ -1,7 +1,8 @@
 # User-managed executable directories, in lookup order.
 # System directories are inherited from the host environment.
-# git-scripts is installed by .github/setup-git-scripts.sh.
+# git-scripts and financial-planning are installed by .github/setup-*.sh.
 ~/github/xk/git-scripts
+~/github/xk/financial-planning
 ~/.opencode/bin
 ~/.local/bin
 ~/bin

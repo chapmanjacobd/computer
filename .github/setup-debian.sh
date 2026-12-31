@@ -32,6 +32,7 @@ chsh -s /usr/bin/fish
 
 pipx install library trash-cli black datasette ipython ipdb isort memray mutmut pytest pycln pur pipdeptree pdm scalene sparseutils sqlite-utils ssort sshuttle torrentool yt-dlp
 bash .github/setup-git-scripts.sh
+bash .github/setup-financial-planning.sh
 # library cp --dry-run ~/.github/etc/ /etc/
 # sudo cp -a ~/.github/etc/. /etc/
 

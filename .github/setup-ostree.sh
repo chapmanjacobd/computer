@@ -125,6 +125,7 @@ flatpak install --user -y flathub org.freedesktop.Platform.GStreamer.gstreamer-v
 flatpak install --user -y flathub org.freedesktop.Platform.ffmpeg-full/x86_64/24.08
 
 bash .github/setup-git-scripts.sh
+bash .github/setup-financial-planning.sh
 
 for dep in $(cat .github/cargo_installed); do
     cargo install $dep

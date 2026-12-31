@@ -25,11 +25,15 @@ if test -r "$path_file"
     end
 end
 
-# git-scripts keeps its Fish completions next to the checkout.
-set -l git_scripts_completions "$HOME/github/xk/git-scripts/completions/fish"
-if test -d "$git_scripts_completions"
-    contains -- "$git_scripts_completions" $fish_complete_path
-    or set --global --append fish_complete_path "$git_scripts_completions"
+# Checkout tools keep their Fish completions next to the checkout.
+set -l checkout_completions \
+    "$HOME/github/xk/git-scripts/completions/fish" \
+    "$HOME/github/xk/financial-planning/completions/fish"
+for completions_dir in $checkout_completions
+    if test -d "$completions_dir"
+        contains -- "$completions_dir" $fish_complete_path
+        or set --global --append fish_complete_path "$completions_dir"
+    end
 end
 
 if test -d /usr/lib64/ccache
