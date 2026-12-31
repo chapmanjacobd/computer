@@ -92,6 +92,33 @@ def copy_abs_row(sock: str, pane: str) -> int:
     return history_size - scroll_position + cursor_y
 
 
+def copy_view_top(sock: str, pane: str) -> int:
+    values = tmux_text(
+        sock,
+        "display-message",
+        "-p",
+        "-t",
+        pane,
+        "#{history_size} #{scroll_position}",
+    ).split()
+    history_size, scroll_position = (int(value) for value in values)
+    return history_size - scroll_position
+
+
+def previous_prompt_outside_view(sock: str, pane: str) -> int:
+    view_top = copy_view_top(sock, pane)
+    before = copy_abs_row(sock, pane)
+    while True:
+        tmux(sock, "send-keys", "-t", pane, "-X", "previous-prompt")
+        after = copy_abs_row(sock, pane)
+        if after == before:
+            tmux(sock, "send-keys", "-t", pane, "-X", "history-top")
+            return copy_abs_row(sock, pane)
+        if after < view_top:
+            return after
+        before = after
+
+
 def cleanup(sock: str, source: str, state_dir: str, cancel_source: bool) -> None:
     if cancel_source:
         tmux(sock, "send-keys", "-t", source, "-X", "cancel", check=False)
@@ -197,13 +224,14 @@ def key_pager(sock: str, action: str, pager: str) -> None:
     state_dir = tmux_text(
         sock, "show-options", "-p", "-t", pager, "-v", "@scrollback_state", check=False
     ).strip()
-    before = copy_abs_row(sock, source)
-    command = "previous-prompt" if action == "prev" else "next-prompt"
-    tmux(sock, "send-keys", "-t", source, "-X", command)
-    after = copy_abs_row(sock, source)
-    if after == before:
-        if action == "next":
-            tmux(sock, "send-keys", "-t", pager, "q")
+    if action == "prev":
+        after = previous_prompt_outside_view(sock, source)
+    else:
+        before = copy_abs_row(sock, source)
+        tmux(sock, "send-keys", "-t", source, "-X", "next-prompt")
+        after = copy_abs_row(sock, source)
+    if action == "next" and after == before:
+        tmux(sock, "send-keys", "-t", pager, "q")
         return
 
     mapping_path = os.path.join(state_dir, "map")
