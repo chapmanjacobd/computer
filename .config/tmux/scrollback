@@ -14,6 +14,7 @@ import tempfile
 ANSI_RE = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
 )
+SCROLL_LINES = 5
 
 
 def utf8(data: bytes) -> str:
@@ -125,6 +126,19 @@ def cleanup(sock: str, source: str, state_dir: str, cancel_source: bool) -> None
     shutil.rmtree(state_dir, ignore_errors=True)
 
 
+def sync_pager(sock: str, pager: str, state_dir: str, absolute_row: int) -> None:
+    mapping_path = os.path.join(state_dir, "map")
+    try:
+        with open(mapping_path, encoding="ascii") as handle:
+            mapping = handle.read().splitlines()
+    except OSError:
+        return
+    if 0 <= absolute_row < len(mapping):
+        raw_line = mapping[absolute_row]
+        if raw_line.isdigit() and int(raw_line) > 0:
+            tmux(sock, "send-keys", "-t", pager, "-l", f"{int(raw_line)}g")
+
+
 def open_pager(sock: str, pane: str) -> None:
     window = tmux_text(sock, "display-message", "-p", "-t", pane, "#{window_id}").strip()
     existing = tmux_text(
@@ -185,6 +199,54 @@ def open_pager(sock: str, pane: str) -> None:
         raise
 
 
+def mouse_pager(sock: str, action: str, pager: str) -> None:
+    source = tmux_text(
+        sock, "show-options", "-p", "-t", pager, "-v", "@scrollback_source", check=False
+    ).strip()
+    if not source:
+        return
+
+    state_dir = tmux_text(
+        sock, "show-options", "-p", "-t", pager, "-v", "@scrollback_state", check=False
+    ).strip()
+    if action in ("up", "down"):
+        command = "scroll-up" if action == "up" else "scroll-down"
+        tmux(
+            sock,
+            "send-keys",
+            "-t",
+            source,
+            "-X",
+            "-N",
+            str(SCROLL_LINES),
+            command,
+        )
+    else:
+        raise ValueError(f"unknown mouse action: {action}")
+    sync_pager(sock, pager, state_dir, copy_view_top(sock, source))
+
+
+def page_pager(sock: str, action: str, pane: str) -> None:
+    source = tmux_text(
+        sock, "show-options", "-p", "-t", pane, "-v", "@scrollback_source", check=False
+    ).strip()
+    if not source:
+        open_pager(sock, pane)
+        window = tmux_text(sock, "display-message", "-p", "-t", pane, "#{window_id}").strip()
+        pager = tmux_text(
+            sock, "show-options", "-w", "-t", window, "-v", "@scrollback_pager", check=False
+        ).strip()
+        if pager:
+            page_pager(sock, action, pager)
+        return
+
+    state_dir = tmux_text(
+        sock, "show-options", "-p", "-t", pane, "-v", "@scrollback_state", check=False
+    ).strip()
+    tmux(sock, "send-keys", "-t", source, "-X", action)
+    sync_pager(sock, pane, state_dir, copy_view_top(sock, source))
+
+
 def render_pager(sock: str, source: str, state_dir: str) -> None:
     cleaned = False
 
@@ -234,16 +296,7 @@ def key_pager(sock: str, action: str, pager: str) -> None:
         tmux(sock, "send-keys", "-t", pager, "q")
         return
 
-    mapping_path = os.path.join(state_dir, "map")
-    try:
-        with open(mapping_path, encoding="ascii") as handle:
-            mapping = handle.read().splitlines()
-    except OSError:
-        return
-    if 0 <= after < len(mapping):
-        raw_line = mapping[after]
-        if raw_line.isdigit() and int(raw_line) > 0:
-            tmux(sock, "send-keys", "-t", pager, "-l", f"{int(raw_line)}g")
+    sync_pager(sock, pager, state_dir, after)
 
 
 def main() -> None:
@@ -254,8 +307,12 @@ def main() -> None:
         render_pager(args[2], args[1], args[3])
     elif len(args) == 4 and args[0] == "key" and args[1] in ("prev", "next"):
         key_pager(args[3], args[1], args[2])
+    elif len(args) == 4 and args[0] == "mouse" and args[1] in ("up", "down"):
+        mouse_pager(args[3], args[1], args[2])
+    elif len(args) == 3 and args[0] in ("page-up", "page-down"):
+        page_pager(args[2], args[0], args[1])
     else:
-        raise SystemExit("usage: scrollback open|render|key ...")
+        raise SystemExit("usage: scrollback open|render|key|mouse|page-up|page-down ...")
 
 
 if __name__ == "__main__":
