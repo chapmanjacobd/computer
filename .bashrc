@@ -62,3 +62,17 @@ then
 fi
 
 . "/home/xk/.local/share/cargo/env"
+
+if [ -d /usr/lib64/ccache ]; then
+    filtered_path=
+    IFS=: read -r -a existing_path_entries <<< "$PATH"
+    for path_entry in "${existing_path_entries[@]}"; do
+        [ "$path_entry" = /usr/lib64/ccache ] && continue
+        if [ -n "$filtered_path" ]; then
+            filtered_path+=:
+        fi
+        filtered_path+="$path_entry"
+    done
+    PATH="/usr/lib64/ccache:$filtered_path"
+    export PATH
+fi
