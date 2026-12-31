@@ -20,21 +20,37 @@
 # create a new, empty repository. Of course, it leaves all of your other
 # branches the same and untouched.
 #
-set -e
+set -eu
 
-USAGE="git-emtpy-branch <new-branch>"
+USAGE="$(basename "$0") <new-branch>"
 
-if [ $# != 1 ]; then
+if [ $# -ne 1 ]; then
 	echo "usage: $USAGE" >&2
+	exit 1
+fi
+
+branch=$1
+if ! git check-ref-format --branch "$branch" >/dev/null 2>&1; then
+	echo "error: invalid branch name: $branch" >&2
+	exit 1
+fi
+if git show-ref --verify --quiet "refs/heads/$branch"; then
+	echo "error: branch already exists: $branch" >&2
 	exit 1
 fi
 
 # Thanks to 'set -e' above, this will exit with a useful error message if we are
 # not in a git repository. Thus, there is no reason to check its output. Another
 # 'set -e' win!
-GITTOPLEVEL=`git rev-parse --show-toplevel`
-cd $GITTOPLEVEL
+GITTOPLEVEL=$(git rev-parse --show-toplevel)
+cd -- "$GITTOPLEVEL"
 
-git symbolic-ref HEAD refs/heads/$1
-rm .git/index
-git clean -fdxq
+if [ -n "$(git status --porcelain --ignored)" ] && [ "${FORCE:-}" != 1 ]; then
+	echo "error: working tree has changes; set FORCE=1 to discard" >&2
+	exit 1
+fi
+
+index=$(git rev-parse --git-path index)
+git symbolic-ref HEAD "refs/heads/$branch"
+rm -f -- "$index"
+git clean -ffdxq
