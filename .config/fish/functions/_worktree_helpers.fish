@@ -166,6 +166,43 @@ function _worktree_pr_branch --argument-names slug number
     printf '%s\n' $branch
 end
 
+# Configure a PR branch so `git pull` fetches the PR head ref. GitHub exposes
+# pull request refs separately from branch refs, so the fetch and merge refs
+# need to be configured explicitly.
+function _worktree_track_pr --argument-names repo branch remote number
+    if git -C "$repo" config --get "branch.$branch.remote" >/dev/null 2>&1
+        return 0
+    end
+
+    set -l fetch_spec "+refs/pull/$number/head:refs/remotes/$remote/pull/$number/head"
+    set -l has_fetch_spec 0
+    for existing in (git -C "$repo" config --get-all "remote.$remote.fetch" 2>/dev/null)
+        if test "$existing" = "$fetch_spec"
+            set has_fetch_spec 1
+            break
+        end
+    end
+
+    if test $has_fetch_spec -eq 0
+        git -C "$repo" config --add "remote.$remote.fetch" "$fetch_spec"
+        or begin
+            echo "zg: failed to configure PR fetch ref for #$number" >&2
+            return 1
+        end
+    end
+
+    git -C "$repo" config "branch.$branch.remote" "$remote"
+    or begin
+        echo "zg: failed to configure PR remote for $branch" >&2
+        return 1
+    end
+    git -C "$repo" config "branch.$branch.merge" "refs/pull/$number/head"
+    or begin
+        echo "zg: failed to configure PR ref for $branch" >&2
+        return 1
+    end
+end
+
 # Return 0 when the worktree path or its branch contains every keyword.
 # zoxide only matches path components, so this also makes a branch name
 # searchable when the worktree directory is not named after it.

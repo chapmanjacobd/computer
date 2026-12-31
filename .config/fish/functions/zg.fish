@@ -25,13 +25,14 @@ function _zg_open_url --argument-names url
         return 1
     end
 
+    set -l remote (_worktree_remote_for_id $repo $id)
+    if test -z "$remote"
+        echo "zg: no remote matching $id in $repo" >&2
+        return 1
+    end
+
     set -l base_ref
     if not git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"
-        set -l remote (_worktree_remote_for_id $repo $id)
-        if test -z "$remote"
-            echo "zg: no remote matching $id in $repo" >&2
-            return 1
-        end
         if not git -C "$repo" fetch -q -- $remote refs/pull/$number/head
             echo "zg: failed to fetch PR #$number from $remote" >&2
             return 1
@@ -40,6 +41,12 @@ function _zg_open_url --argument-names url
     end
 
     _worktree_ensure $repo $branch $base_ref
+    set -l ensure_status $status
+    if test $ensure_status -ne 0
+        return $ensure_status
+    end
+
+    _worktree_track_pr $repo $branch $remote $number
 end
 
 function zg --argument-names query --description 'Jump to or create a worktree for a branch or GitHub PR/Actions URL'

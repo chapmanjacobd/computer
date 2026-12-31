@@ -27,6 +27,10 @@ end
 set -g zg_url_existing_repo (zg_url_make_repo existing)
 set -g zg_url_existing_sha (git -C $zg_url_existing_repo rev-parse HEAD)
 set -g zg_url_existing_wt $zg_url_base/existing-worktree
+git init -q --bare $zg_url_base/existing-remote.git
+git -C $zg_url_existing_repo config "url.$zg_url_base/existing-remote.git.insteadOf" git@github.com:acme/existing.git
+git -C $zg_url_existing_repo push -q origin HEAD:refs/heads/main
+git -C $zg_url_existing_repo push -q origin HEAD:refs/pull/42/head
 git -C $zg_url_existing_repo worktree add -q -b pr-existing $zg_url_existing_wt HEAD
 
 git init -q --initial-branch=main $zg_url_base/created
@@ -74,8 +78,14 @@ end
 @test "normalizes ssh-scheme remotes" (_worktree_remote_url_id 'ssh://git@github.com/acme/widget.git') = 'github.com/acme/widget'
 @test "finds a local repository by remote identity" (_worktree_find_repo_by_id github.com/acme/existing) = $zg_url_existing_repo
 @test "jumps to an existing PR worktree" (zg_url_case pr-existing 'https://github.com/acme/existing/pull/42?email_source=x#frag') = "0 $zg_url_existing_wt $zg_url_existing_sha"
+@test "configures tracking for an existing PR worktree" (git -C $zg_url_existing_repo config --get branch.pr-existing.remote) = origin
+@test "configures the PR ref for an existing PR worktree" (git -C $zg_url_existing_repo config --get branch.pr-existing.merge) = refs/pull/42/head
+@test "pulls an existing PR worktree" (git -C $zg_url_existing_wt pull --ff-only -q; echo $status) = 0
 @test "jumps to an existing PR worktree from an Actions URL" (zg_url_case pr-existing 'https://github.com/acme/existing/actions/runs/100/job/200?pr=42') = "0 $zg_url_existing_wt $zg_url_existing_sha"
 @test "creates a missing PR worktree from the PR ref" (zg_url_case pr-created 'https://github.com/acme/created/pull/77') = "0 $zg_url_home/.git-worktrees/created/pr-created $zg_url_created_sha"
+@test "configures tracking for a new PR worktree" (git -C $zg_url_base/created config --get branch.pr-created.remote) = origin
+@test "configures the PR ref for a new PR worktree" (git -C $zg_url_base/created config --get branch.pr-created.merge) = refs/pull/77/head
+@test "pulls a new PR worktree" (git -C $zg_url_home/.git-worktrees/created/pr-created pull --ff-only -q; echo $status) = 0
 
 git -C $zg_url_existing_repo worktree remove --force $zg_url_existing_wt
 rm -rf $zg_url_base
