@@ -1005,7 +1005,6 @@ abbr -a -- trace_xattrs.bt trace.xattrs.bt
 abbr -a -- trU tr.unicode
 abbr -a -- torrent_dedupe_2.py torrent.dedupe2
 abbr -a -- torrent_dedupe_by_quality.py torrent.dedupe.by.quality
-abbr -a -- torrent_dedupe_date.py torrent.dedupe.date
 abbr -a -- syncthing_status.sh syncthing.status.sh
 abbr -a -- tablescrape.py html.to.csv
 abbr -a -- tailscale-connected.sh tailscale.status
@@ -1507,3 +1506,5 @@ abbr -a -- torrent.dupes lb fs torrents dedupe
 abbr -a -- torrent_dupes.py lb fs torrents dedupe
 abbr -a -- torrent.similar lb fs torrents dedupe --similar
 abbr -a -- torrent_similar.py lb fs torrents dedupe --similar
+abbr -a -- torrent.dedupe.date lb fs torrents dedupe --by-date
+abbr -a -- torrent_dedupe_date.py lb fs torrents dedupe --by-date
