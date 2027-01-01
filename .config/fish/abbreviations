@@ -1484,3 +1484,5 @@ abbr -a -- torrent_files2.py lb torrent match
 abbr -a -- sqlite.check lb database check
 abbr -a -- sqlite.check.quick lb database check
 abbr -a -- checkdb lb database check
+abbr -a -- sqlite.corrupt.check lb database check --full
+abbr -a -- sqlite-check lb database check --full
