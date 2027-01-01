@@ -1081,7 +1081,6 @@ abbr -a -- qbt_debug.py qbt.debug
 abbr -a -- qbt_file_counts.py qbt.file.counts
 abbr -a -- qbt_file_priority_0.py qbt.file.priority.0
 abbr -a -- qbt_file_sizes.py qbt.file.sizes
-abbr -a -- qbt_files_check.py qbt.files.check
 abbr -a -- qbt_hashes.py qbt.hashes
 abbr -a -- qbt_prioritize.py qbt.prioritize
 abbr -a -- qbt_set_defaults.py qbt.set.defaults
@@ -1479,3 +1478,5 @@ abbr -a -- gwm worktree merge
 abbr -a -- wipa 'git add -u; commit (git-wip-message --staged)'
 abbr -a -- p git review
 abbr -a -- wip 'commit (git-wip-message --staged)'
+abbr -a -- qbt.files.check lb torrent audit
+abbr -a -- qbt_files_check.py lb torrent audit
