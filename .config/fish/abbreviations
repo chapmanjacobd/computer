@@ -1075,7 +1075,6 @@ abbr -a -- qbt_hashes.py qbt.hashes
 abbr -a -- qbt_prioritize.py qbt.prioritize
 abbr -a -- qbt_set_defaults.py qbt.set.defaults
 abbr -a -- qbt_torrents_refresh.py qbt.torrents.refresh
-abbr -a -- qbt_torrents_trumped.py qbt.torrents.trumped
 abbr -a -- atlas_obscura_map.py json.to.sqlite.atlasobscura
 abbr -a -- battery_charge_limit.py battery.charge.limit
 abbr -a -- benchmark_fstree_read.py benchmark.fstree.read
@@ -1496,3 +1495,5 @@ abbr -a -- qbt.torrents.errors lb torrent errors
 abbr -a -- qbt_torrents_errors.py lb torrent errors
 abbr -a -- qbt.torrents.exfoliate lb torrent exfoliate
 abbr -a -- qbt_torrents_exfoliate.py lb torrent exfoliate
+abbr -a -- qbt.torrents.trumped lb torrent trumped
+abbr -a -- qbt_torrents_trumped.py lb torrent trumped

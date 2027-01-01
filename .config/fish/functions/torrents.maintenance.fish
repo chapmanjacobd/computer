@@ -8,8 +8,8 @@ function torrents.maintenance
 
     # tag items
     for s in 127.0.0.1:8080 $hosts
-        qbt.torrents.exfoliate --host $s
-        qbt.torrents.trumped --host $s
+        lb torrent exfoliate --host $s
+        lb torrent trumped --host $s
     end
     # remove tagged items
     for s in (servers.ssh.connectable $servers)
