@@ -1035,7 +1035,6 @@ abbr -a -- sqlite_blobify.py sqlite.blobify
 abbr -a -- sqlite_fill_hostname.py sqlite.fill.hostname
 abbr -a -- sqlite_random_time.py sqlite.random.time
 abbr -a -- sqlite_strip_enclosing_quotes.py sqlite.update.strip.enclosing.quotes
-abbr -a -- sqlite_tail.py sqlite.tail
 abbr -a -- sqlite_update.py sqlite.update
 abbr -a -- ssh-sync.sh ssh.sync
 abbr -a -- stickysync_local stickysync
@@ -1489,3 +1488,5 @@ abbr -a -- sqlite.fill.imdb lb database enrich imdb
 abbr -a -- sqlite.enrich.imdb.py lb database enrich imdb
 abbr -a -- sqlite.groupby.words lb database stats words
 abbr -a -- media.by.word.py lb database stats words
+abbr -a -- sqlite.tail lb database tail
+abbr -a -- sqlite_tail.py lb database tail
