@@ -1074,7 +1074,6 @@ abbr -a -- qbt_file_sizes.py qbt.file.sizes
 abbr -a -- qbt_hashes.py qbt.hashes
 abbr -a -- qbt_prioritize.py qbt.prioritize
 abbr -a -- qbt_set_defaults.py qbt.set.defaults
-abbr -a -- qbt_torrents_errors.py qbt.torrents.errors
 abbr -a -- qbt_torrents_exfoliate.py qbt.torrents.exfoliate
 abbr -a -- qbt_torrents_refresh.py qbt.torrents.refresh
 abbr -a -- qbt_torrents_trumped.py qbt.torrents.trumped
@@ -1494,3 +1493,5 @@ abbr -a -- qbt.file.counts lb torrent file-counts
 abbr -a -- qbt_file_counts.py lb torrent file-counts
 abbr -a -- qbt.file.priority.0 lb torrent file-priority
 abbr -a -- qbt_file_priority_0.py lb torrent file-priority
+abbr -a -- qbt.torrents.errors lb torrent errors
+abbr -a -- qbt_torrents_errors.py lb torrent errors
