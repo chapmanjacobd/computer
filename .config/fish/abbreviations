@@ -1010,7 +1010,6 @@ abbr -a -- torrent_dupes.py torrent.dupes
 abbr -a -- torrent_remove_trackers.py torrent.trackers.remove
 abbr -a -- torrent_rename_trackers.py torrent.trackers.rename
 abbr -a -- torrent_similar.py torrent.similar
-abbr -a -- torrent_sort.py torrent.sort
 abbr -a -- syncthing_status.sh syncthing.status.sh
 abbr -a -- tablescrape.py html.to.csv
 abbr -a -- tailscale-connected.sh tailscale.status
@@ -1502,3 +1501,5 @@ abbr -a -- torrent.promote lb torrent promote
 abbr -a -- torrent_promote.py lb torrent promote
 abbr -a -- torrent.exts lb fs torrents exts
 abbr -a -- torrent_exts.py lb fs torrents exts
+abbr -a -- torrent.sort lb fs torrents sort
+abbr -a -- torrent_sort.py lb fs torrents sort
