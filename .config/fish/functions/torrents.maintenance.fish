@@ -2,7 +2,7 @@ function torrents.maintenance
     set hosts (servers.ssh.connectable $servers | grep -v pakon | sed "s|\$|:8888|")
 
     ~/bin/qbt.hashes -v 127.0.0.1:8080 $hosts
-    ~/bin/qbt.file.sizes -v 127.0.0.1:8080 $hosts
+    lb torrent dedupe -v 127.0.0.1:8080 $hosts
 
     torrents.refresh
 
