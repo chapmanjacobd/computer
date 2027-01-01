@@ -1050,7 +1050,6 @@ abbr -a -- sortlength_folders.py paths.sort.by.depth
 abbr -a -- split_by_silence.sh audio.split.by.silence
 abbr -a -- spotify_playlists.py spotify.playlist.tracks
 abbr -a -- sqldiff sqlite.diff
-abbr -a -- sqlite.enrich.imdb.py sqlite.fill.imdb
 abbr -a -- random_files.py files.random
 abbr -a -- randomoji.py emoji.random
 abbr -a -- rclone-cron.sh rclone.cron
@@ -1487,3 +1486,5 @@ abbr -a -- sqlite.corrupt.check lb database check --full
 abbr -a -- sqlite-check lb database check --full
 abbr -a -- sqlite.to.duckdb lb database convert
 abbr -a -- sqlite2duckdb lb database convert
+abbr -a -- sqlite.fill.imdb lb database enrich imdb
+abbr -a -- sqlite.enrich.imdb.py lb database enrich imdb
