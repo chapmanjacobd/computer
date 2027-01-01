@@ -326,7 +326,6 @@ abbr -a -- cut10 lines.cut10.cb
 abbr -a -- cbwrap cb.wrap.cb
 abbr -a -- spaces chars.spaces.cb
 abbr -a -- tmuxcb tmux.cb
-abbr -a -- sqlite2duckdb sqlite.to.duckdb
 abbr -a -- browse_url search.web
 abbr -a -- zcat_remote zcat.web
 abbr -a -- allqb servers.qb
@@ -1486,3 +1485,5 @@ abbr -a -- sqlite.check.quick lb database check
 abbr -a -- checkdb lb database check
 abbr -a -- sqlite.corrupt.check lb database check --full
 abbr -a -- sqlite-check lb database check --full
+abbr -a -- sqlite.to.duckdb lb database convert
+abbr -a -- sqlite2duckdb lb database convert
