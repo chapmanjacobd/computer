@@ -541,7 +541,6 @@ abbr -a -- substack dl.substack
 abbr -a -- btrfs_check_delete_snapshot btrfs.snapshot.delete.check
 abbr -a -- trash-check trash.check
 abbr -a -- argo-check argo.check
-abbr -a -- sqlite-check sqlite.corrupt.check
 abbr -a -- checkdb sqlite.check.quick
 abbr -a -- with_lock with.lock
 abbr -a -- rand_block_prefix random.block
@@ -1483,3 +1482,4 @@ abbr -a -- torrent.files.add lb torrent match --add
 abbr -a -- torrent_files_add.py lb torrent match --add
 abbr -a -- torrent.files2 lb torrent match
 abbr -a -- torrent_files2.py lb torrent match
+abbr -a -- sqlite.check lb database check
