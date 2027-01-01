@@ -1003,7 +1003,6 @@ abbr -a -- trace_unlinks_size.bt trace.unlinks.size.bt
 abbr -a -- trace_writes.bt trace.writes.bt
 abbr -a -- trace_xattrs.bt trace.xattrs.bt
 abbr -a -- trU tr.unicode
-abbr -a -- torrent_dedupe_2.py torrent.dedupe2
 abbr -a -- torrent_dedupe_by_quality.py torrent.dedupe.by.quality
 abbr -a -- syncthing_status.sh syncthing.status.sh
 abbr -a -- tablescrape.py html.to.csv
@@ -1508,3 +1507,5 @@ abbr -a -- torrent.similar lb fs torrents dedupe --similar
 abbr -a -- torrent_similar.py lb fs torrents dedupe --similar
 abbr -a -- torrent.dedupe.date lb fs torrents dedupe --by-date
 abbr -a -- torrent_dedupe_date.py lb fs torrents dedupe --by-date
+abbr -a -- torrent.dedupe2 lb fs torrents dedupe --suffix-pairs
+abbr -a -- torrent_dedupe_2.py lb fs torrents dedupe --suffix-pairs
