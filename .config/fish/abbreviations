@@ -1446,11 +1446,11 @@ abbr -a -- qbt.files.check lb torrent audit
 abbr -a -- qbt_files_check.py lb torrent audit
 abbr -a -- torrent.files lb torrent match
 abbr -a -- torrent_files.py lb torrent match
-abbr -a -- torrent.files.add lb torrent match --add
-abbr -a -- torrent_files_add.py lb torrent match --add
+abbr -a -- torrent.files.add lb torrent match --add --threshold 95 --start --skip-checking
+abbr -a -- torrent_files_add.py lb torrent match --add --threshold 95 --start --skip-checking
 abbr -a -- torrent.files2 lb torrent match
 abbr -a -- torrent_files2.py lb torrent match
-abbr -a -- sqlite.check lb database check
+abbr -a -- sqlite.check lb database check --full
 abbr -a -- sqlite.check.quick lb database check
 abbr -a -- checkdb lb database check
 abbr -a -- sqlite.corrupt.check lb database check --full
@@ -1459,8 +1459,8 @@ abbr -a -- sqlite.to.duckdb lb database convert
 abbr -a -- sqlite2duckdb lb database convert
 abbr -a -- sqlite.fill.imdb lb database enrich imdb
 abbr -a -- sqlite.enrich.imdb.py lb database enrich imdb
-abbr -a -- sqlite.groupby.words lb database stats words
-abbr -a -- media.by.word.py lb database stats words
+abbr -a -- sqlite.groupby.words lb database stats words --all-rows
+abbr -a -- media.by.word.py lb database stats words --all-rows
 abbr -a -- sqlite.tail lb database tail
 abbr -a -- sqlite_tail.py lb database tail
 abbr -a -- qbt.xfer lb torrent xfer
