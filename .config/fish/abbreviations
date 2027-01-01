@@ -1093,7 +1093,6 @@ abbr -a -- depth lines.depth
 abbr -a -- detectstillimagevideo.sh video.detect.still
 abbr -a -- docker-compose-tail.sh docker.compose.tail
 abbr -a -- duckdb_fts.py duckdb.fts
-abbr -a -- duckdb_typecaster.py duckdb.typecaster
 abbr -a -- ebay_search.py search.ebay
 abbr -a -- ensure_newline.awk file.eof.newline
 abbr -a -- etasync sync.eta
@@ -1513,3 +1512,5 @@ abbr -a -- sqlite.update lb database update rows
 abbr -a -- sqlite_update.py lb database update rows
 abbr -a -- duckdb.schema lb database infer-types --create
 abbr -a -- duckdb_schema.py lb database infer-types --create
+abbr -a -- duckdb.typecaster lb database infer-types
+abbr -a -- duckdb_typecaster.py lb database infer-types
