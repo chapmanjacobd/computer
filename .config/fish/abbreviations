@@ -1072,7 +1072,6 @@ abbr -a -- qbt_computers_remaining.py qbt.computers.remaining
 abbr -a -- qbt_debug.py qbt.debug
 abbr -a -- qbt_file_sizes.py qbt.file.sizes
 abbr -a -- qbt_hashes.py qbt.hashes
-abbr -a -- qbt_prioritize.py qbt.prioritize
 abbr -a -- qbt_set_defaults.py qbt.set.defaults
 abbr -a -- qbt_torrents_refresh.py qbt.torrents.refresh
 abbr -a -- atlas_obscura_map.py json.to.sqlite.atlasobscura
@@ -1497,3 +1496,5 @@ abbr -a -- qbt.torrents.exfoliate lb torrent exfoliate
 abbr -a -- qbt_torrents_exfoliate.py lb torrent exfoliate
 abbr -a -- qbt.torrents.trumped lb torrent trumped
 abbr -a -- qbt_torrents_trumped.py lb torrent trumped
+abbr -a -- qbt.prioritize lb torrent prioritize
+abbr -a -- qbt_prioritize.py lb torrent prioritize

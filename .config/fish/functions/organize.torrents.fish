@@ -1,6 +1,6 @@
 # Defined interactively
 function organize.torrents
-    parallel server.ssh {} qbt.prioritize ::: $servers
+    parallel server.ssh {} lb torrent prioritize ::: $servers
 
     set rtorrent_files
     for torrent in (fd --no-ignore --max-depth=1 -e torrent --changed-before 5mins . ~/Downloads/)
