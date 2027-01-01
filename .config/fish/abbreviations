@@ -1057,7 +1057,6 @@ abbr -a -- sleepy_perf.py sleepstudy
 abbr -a -- sleepy_run.py sleepy
 abbr -a -- qbt_computers_remaining.py qbt.computers.remaining
 abbr -a -- qbt_debug.py qbt.debug
-abbr -a -- qbt_set_defaults.py qbt.set.defaults
 abbr -a -- qbt_torrents_refresh.py qbt.torrents.refresh
 abbr -a -- atlas_obscura_map.py json.to.sqlite.atlasobscura
 abbr -a -- battery_charge_limit.py battery.charge.limit
@@ -1516,3 +1515,5 @@ abbr -a -- sqlite.random.time lb database random-time
 abbr -a -- sqlite_random_time.py lb database random-time
 abbr -a -- sqlite.update.strip.enclosing.quotes lb database update strip-quotes
 abbr -a -- sqlite_strip_enclosing_quotes.py lb database update strip-quotes
+abbr -a -- qbt.set.defaults lb torrent set-defaults
+abbr -a -- qbt_set_defaults.py lb torrent set-defaults
