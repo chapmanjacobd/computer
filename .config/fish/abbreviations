@@ -1007,7 +1007,6 @@ abbr -a -- torrent_dedupe_2.py torrent.dedupe2
 abbr -a -- torrent_dedupe_by_quality.py torrent.dedupe.by.quality
 abbr -a -- torrent_dedupe_date.py torrent.dedupe.date
 abbr -a -- torrent_dupes.py torrent.dupes
-abbr -a -- torrent_rename_trackers.py torrent.trackers.rename
 abbr -a -- torrent_similar.py torrent.similar
 abbr -a -- syncthing_status.sh syncthing.status.sh
 abbr -a -- tablescrape.py html.to.csv
@@ -1504,3 +1503,5 @@ abbr -a -- torrent.sort lb fs torrents sort
 abbr -a -- torrent_sort.py lb fs torrents sort
 abbr -a -- torrent.trackers.remove lb fs torrents trackers remove
 abbr -a -- torrent_remove_trackers.py lb fs torrents trackers remove
+abbr -a -- torrent.trackers.rename lb fs torrents trackers rename
+abbr -a -- torrent_rename_trackers.py lb fs torrents trackers rename
