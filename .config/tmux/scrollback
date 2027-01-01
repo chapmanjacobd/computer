@@ -137,7 +137,11 @@ def open_pager(sock: str, pane: str) -> str:
         return existing
 
     lines, prompts = capture(sock, pane)
-    state_dir = tempfile.mkdtemp(prefix="tmux-scrollback.")
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    state_dir = tempfile.mkdtemp(
+        prefix="tmux-scrollback.",
+        dir=runtime_dir if runtime_dir and os.path.isdir(runtime_dir) else None,
+    )
     try:
         with open(os.path.join(state_dir, "content"), "w", encoding="utf-8") as handle:
             if lines:

@@ -19,7 +19,11 @@ from pathlib import Path
 from typing import Any
 
 NAME = "monitors"
-STATE_FILE = Path(os.environ.get("MONITOR_STATE_FILE", "/tmp/monitor_mode.dat"))
+STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+STATE_FILE = Path(
+    os.environ.get("MONITOR_STATE_FILE")
+    or STATE_HOME / "monitors" / "monitor_mode.dat"
+)
 
 USAGE = """\
 Usage: monitors [command]
@@ -258,7 +262,7 @@ def cmd_primary(target: str) -> int:
 def cmd_cycle() -> int:
     state = "all"
     if STATE_FILE.is_file():
-        state = STATE_FILE.read_text().strip() or "all"
+        state = STATE_FILE.read_text(encoding="utf-8").strip() or "all"
 
     connected = connected_outputs()
     internal = next(
@@ -284,7 +288,8 @@ def cmd_cycle() -> int:
         state = "all"
         cmd_extend(external, "right", internal)
 
-    STATE_FILE.write_text(state + "\n")
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(state + "\n", encoding="utf-8")
     return 0
 
 

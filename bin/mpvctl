@@ -6,20 +6,17 @@ mpvctl - control mpv via sockets
 
 mpvctl [next|previous|play-pause|play|pause|stop|{JSON...}]
 
-Requires socat and input-ipc-server=/tmp/mpvctl in your mpv.conf OR use
-my multisocket.lua script from my dotfiles if you want to control
-multiple mpv processes.
+Uses the socket in \$MPV_SOCKET, or the user's XDG runtime directory.
 EOF
 }
 
 mpv_send() {
-	for socket in /var/run/user/1000/mpv_socket $MPV_SOCKET; do {
-			[ -S "$socket" ]
-			socat - "$socket" <<-EOF
-				$1
-			EOF
-		} || continue
-	done
+	socket=${MPV_SOCKET:-${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/mpv.socket}}
+	[ -n "$socket" ] || socket="$HOME/.config/mpv/socket"
+	[ -S "$socket" ] || return 0
+	socat - "$socket" <<-EOF
+		$1
+	EOF
 }
 
 if ! command -v socat > /dev/null; then

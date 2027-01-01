@@ -760,7 +760,7 @@ Type=SIMPLE_ACTION_DATA
 ActionsCount=1
 
 [Data_4_14Actions0]
-CommandURL=echo 'multiply speed 1.1' | socat - /tmp/mpv_socket
+CommandURL=echo 'multiply speed 1.1' | socat - "$MPV_SOCKET"
 Type=COMMAND_URL
 
 [Data_4_14Conditions]
@@ -786,7 +786,7 @@ Type=SIMPLE_ACTION_DATA
 ActionsCount=1
 
 [Data_4_15Actions0]
-CommandURL=echo 'multiply speed 1/1.1' | socat - /tmp/mpv_socket
+CommandURL=echo 'multiply speed 1/1.1' | socat - "$MPV_SOCKET"
 Type=COMMAND_URL
 
 [Data_4_15Conditions]
@@ -812,7 +812,7 @@ Type=SIMPLE_ACTION_DATA
 ActionsCount=1
 
 [Data_4_16Actions0]
-CommandURL=echo 'set speed 1.0' | socat - /tmp/mpv_socket
+CommandURL=echo 'set speed 1.0' | socat - "$MPV_SOCKET"
 Type=COMMAND_URL
 
 [Data_4_16Conditions]

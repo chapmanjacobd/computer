@@ -19,7 +19,7 @@ audio-display=no
 deband=no
 tscale=oversample
 
-input-ipc-server=~/.config/mpv/socket
+input-ipc-server=/run/user/1000/mpv.socket
 
 ytdl-raw-options=check-formats=
 ytdl-format=bestvideo[height<=576][fps<=?31][vcodec!=?vp9]+bestaudio[format_id!$=-drc]/best[height<=576]/best

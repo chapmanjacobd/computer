@@ -79,8 +79,8 @@ fi
 if [[ -n "$C_CACHE_PATH" ]]; then
     tmproot="$C_CACHE_PATH"
 else
-    [[ -z "$TMPDIR" ]] && TMPDIR="/tmp"
-    tmproot="$TMPDIR/c.cache.$USER"
+    cache_home="${XDG_CACHE_HOME:-$HOME/.cache}"
+    tmproot="$cache_home/c.cache.$USER"
 fi
 mkdir -p "$tmproot"
 chmod 700 "$tmproot"
