@@ -1023,7 +1023,6 @@ abbr -a -- syncthing_send.py syncthing.send
 abbr -a -- syncthing-resolve-conflicts syncthing.resolve.conflicts
 abbr -a -- sqlite_blobify.py sqlite.blobify
 abbr -a -- sqlite_fill_hostname.py sqlite.fill.hostname
-abbr -a -- sqlite_random_time.py sqlite.random.time
 abbr -a -- sqlite_strip_enclosing_quotes.py sqlite.update.strip.enclosing.quotes
 abbr -a -- ssh-sync.sh ssh.sync
 abbr -a -- stickysync_local stickysync
@@ -1514,3 +1513,5 @@ abbr -a -- duckdb.schema lb database infer-types --create
 abbr -a -- duckdb_schema.py lb database infer-types --create
 abbr -a -- duckdb.typecaster lb database infer-types
 abbr -a -- duckdb_typecaster.py lb database infer-types
+abbr -a -- sqlite.random.time lb database random-time
+abbr -a -- sqlite_random_time.py lb database random-time
