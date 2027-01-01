@@ -1070,7 +1070,6 @@ abbr -a -- sleepy_perf.py sleepstudy
 abbr -a -- sleepy_run.py sleepy
 abbr -a -- qbt_computers_remaining.py qbt.computers.remaining
 abbr -a -- qbt_debug.py qbt.debug
-abbr -a -- qbt_file_priority_0.py qbt.file.priority.0
 abbr -a -- qbt_file_sizes.py qbt.file.sizes
 abbr -a -- qbt_hashes.py qbt.hashes
 abbr -a -- qbt_prioritize.py qbt.prioritize
@@ -1493,3 +1492,5 @@ abbr -a -- qbt.setting lb torrent setting
 abbr -a -- qbt_setting.py lb torrent setting
 abbr -a -- qbt.file.counts lb torrent file-counts
 abbr -a -- qbt_file_counts.py lb torrent file-counts
+abbr -a -- qbt.file.priority.0 lb torrent file-priority
+abbr -a -- qbt_file_priority_0.py lb torrent file-priority
