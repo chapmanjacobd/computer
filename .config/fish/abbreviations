@@ -1008,7 +1008,6 @@ abbr -a -- torrent_dedupe_by_quality.py torrent.dedupe.by.quality
 abbr -a -- torrent_dedupe_date.py torrent.dedupe.date
 abbr -a -- torrent_dupes.py torrent.dupes
 abbr -a -- torrent_exts.py torrent.exts
-abbr -a -- torrent_promote.py torrent.promote
 abbr -a -- torrent_remove_trackers.py torrent.trackers.remove
 abbr -a -- torrent_rename_trackers.py torrent.trackers.rename
 abbr -a -- torrent_similar.py torrent.similar
@@ -1500,3 +1499,5 @@ abbr -a -- qbt.file.sizes lb torrent dedupe
 abbr -a -- qbt_file_sizes.py lb torrent dedupe
 abbr -a -- qbt.hashes lb torrent dedupe --hashes
 abbr -a -- qbt_hashes.py lb torrent dedupe --hashes
+abbr -a -- torrent.promote lb torrent promote
+abbr -a -- torrent_promote.py lb torrent promote
