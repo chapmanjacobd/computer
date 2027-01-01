@@ -1210,7 +1210,6 @@ abbr -a -- mv_merge mv.merge
 abbr -a -- mysql2sqlite mysql.to.sqlite
 abbr -a -- near_duplicates.py lines.similar
 abbr -a -- nth_line.py lines.nth
-abbr -a -- media.by.word.py sqlite.groupby.words
 abbr -a -- media_diff.sh media.diff
 abbr -a -- media_hash.py media.hash
 abbr -a -- miso datarescue.miso
@@ -1488,3 +1487,5 @@ abbr -a -- sqlite.to.duckdb lb database convert
 abbr -a -- sqlite2duckdb lb database convert
 abbr -a -- sqlite.fill.imdb lb database enrich imdb
 abbr -a -- sqlite.enrich.imdb.py lb database enrich imdb
+abbr -a -- sqlite.groupby.words lb database stats words
+abbr -a -- media.by.word.py lb database stats words
