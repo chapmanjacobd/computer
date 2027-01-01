@@ -1025,7 +1025,6 @@ abbr -a -- sqlite_blobify.py sqlite.blobify
 abbr -a -- sqlite_fill_hostname.py sqlite.fill.hostname
 abbr -a -- sqlite_random_time.py sqlite.random.time
 abbr -a -- sqlite_strip_enclosing_quotes.py sqlite.update.strip.enclosing.quotes
-abbr -a -- sqlite_update.py sqlite.update
 abbr -a -- ssh-sync.sh ssh.sync
 abbr -a -- stickysync_local stickysync
 abbr -a -- sort.grep grep.similar
@@ -1511,3 +1510,5 @@ abbr -a -- torrent.dedupe.by.quality lb database dedupe media --torrent-quality 
 abbr -a -- torrent_dedupe_by_quality.py lb database dedupe media --torrent-quality --mark-deleted-only
 abbr -a -- duckdb.search lb database search
 abbr -a -- duckdb_search.py lb database search
+abbr -a -- sqlite.update lb database update rows
+abbr -a -- sqlite_update.py lb database update rows
