@@ -7,7 +7,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -129,7 +128,10 @@ def scroll_pager(
 
 
 def open_pager(sock: str, pane: str) -> str:
-    window = tmux_text(sock, "display-message", "-p", "-t", pane, "#{window_id}").strip()
+    window, height_text = tmux_text(
+        sock, "display-message", "-p", "-t", pane, "#{window_id} #{window_height}"
+    ).split()
+    height = int(height_text)
     existing = option(sock, window, "@scrollback_pager", window=True)
     if existing and tmux(sock, "select-pane", "-t", existing, check=False).returncode == 0:
         return existing
@@ -140,11 +142,6 @@ def open_pager(sock: str, pane: str) -> str:
         with open(os.path.join(state_dir, "content"), "w", encoding="utf-8") as handle:
             if lines:
                 handle.write("\n".join(lines) + "\n")
-        height = int(
-            tmux_text(
-                sock, "display-message", "-p", "-t", pane, "#{window_height}"
-            ).strip()
-        )
         line_count = len(lines)
         save_state(
             state_dir,
@@ -156,7 +153,6 @@ def open_pager(sock: str, pane: str) -> str:
             ),
         )
 
-        script = os.path.realpath(__file__)
         pager = tmux_text(
             sock,
             "new-pane",
@@ -176,12 +172,29 @@ def open_pager(sock: str, pane: str) -> str:
             "0",
             "-Y",
             "0",
-            script,
-            "render",
+            "/bin/sh",
+            "-c",
+            'd=$1; trap \'rm -rf -- "$d"\' EXIT; trap \'exit 0\' HUP TERM INT; '
+            'less --mouse -SRX +G "$d/content"',
+            "sh",
             state_dir,
         ).strip()
-        tmux(sock, "set-option", "-w", "-t", window, "@scrollback_pager", pager)
-        tmux(sock, "set-option", "-p", "-t", pager, "@scrollback_state", state_dir)
+        tmux(
+            sock,
+            "set-option",
+            "-w",
+            "-t",
+            window,
+            "@scrollback_pager",
+            pager,
+            ";",
+            "set-option",
+            "-p",
+            "-t",
+            pager,
+            "@scrollback_state",
+            state_dir,
+        )
         return pager
     except Exception:
         shutil.rmtree(state_dir, ignore_errors=True)
@@ -208,22 +221,6 @@ def page_pager(sock: str, action: str, pane: str) -> None:
     height = pane_height(sock, pager)
     delta = -height if action == "page-up" else height
     scroll_pager(sock, pager, state_dir, delta, height)
-
-
-def render_pager(state_dir: str) -> None:
-    def handle_signal(_signum: int, _frame: object) -> None:
-        raise SystemExit(0)
-
-    for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
-        signal.signal(signum, handle_signal)
-
-    try:
-        subprocess.run(
-            ["less", "--mouse", "-SRX", "+G", os.path.join(state_dir, "content")],
-            check=False,
-        )
-    finally:
-        shutil.rmtree(state_dir, ignore_errors=True)
 
 
 def key_pager(sock: str, action: str, pane: str) -> None:
@@ -260,8 +257,6 @@ def main() -> None:
     args = sys.argv[1:]
     if len(args) == 3 and args[0] == "open":
         open_pager(args[2], args[1])
-    elif len(args) == 2 and args[0] == "render":
-        render_pager(args[1])
     elif len(args) == 4 and args[0] == "key" and args[1] in ("prev", "next"):
         key_pager(args[3], args[1], args[2])
     elif len(args) == 4 and args[0] == "mouse" and args[1] in ("up", "down"):
@@ -269,7 +264,7 @@ def main() -> None:
     elif len(args) == 3 and args[0] in ("page-up", "page-down"):
         page_pager(args[2], args[0], args[1])
     else:
-        raise SystemExit("usage: scrollback open|render|key|mouse|page-up|page-down ...")
+        raise SystemExit("usage: scrollback open|key|mouse|page-up|page-down ...")
 
 
 if __name__ == "__main__":
