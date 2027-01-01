@@ -1012,7 +1012,6 @@ abbr -a -- torrent_dedupe_date.py torrent.dedupe.date
 abbr -a -- torrent_dupes.py torrent.dupes
 abbr -a -- torrent_exts.py torrent.exts
 abbr -a -- torrent_files2.py torrent.files2
-abbr -a -- torrent_files_add.py torrent.files.add
 abbr -a -- torrent_promote.py torrent.promote
 abbr -a -- torrent_remove_trackers.py torrent.trackers.remove
 abbr -a -- torrent_rename_trackers.py torrent.trackers.rename
@@ -1481,3 +1480,5 @@ abbr -a -- qbt.files.check lb torrent audit
 abbr -a -- qbt_files_check.py lb torrent audit
 abbr -a -- torrent.files lb torrent match
 abbr -a -- torrent_files.py lb torrent match
+abbr -a -- torrent.files.add lb torrent match --add
+abbr -a -- torrent_files_add.py lb torrent match --add
