@@ -1095,7 +1095,6 @@ abbr -a -- detectstillimagevideo.sh video.detect.still
 abbr -a -- docker-compose-tail.sh docker.compose.tail
 abbr -a -- duckdb_fts.py duckdb.fts
 abbr -a -- duckdb_schema.py duckdb.schema
-abbr -a -- duckdb_search.py duckdb.search
 abbr -a -- duckdb_typecaster.py duckdb.typecaster
 abbr -a -- ebay_search.py search.ebay
 abbr -a -- ensure_newline.awk file.eof.newline
@@ -1510,3 +1509,5 @@ abbr -a -- torrent.dedupe2 lb fs torrents dedupe --suffix-pairs
 abbr -a -- torrent_dedupe_2.py lb fs torrents dedupe --suffix-pairs
 abbr -a -- torrent.dedupe.by.quality lb database dedupe media --torrent-quality --mark-deleted-only
 abbr -a -- torrent_dedupe_by_quality.py lb database dedupe media --torrent-quality --mark-deleted-only
+abbr -a -- duckdb.search lb database search
+abbr -a -- duckdb_search.py lb database search
