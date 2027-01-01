@@ -3,7 +3,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pypandoc
@@ -38,6 +38,16 @@ def main():
         item["due"] = item["rate"] * (item.get("quantity") or 1) - (item.get("discount") or 0)
         item["service"] = pypandoc.convert_text(item["service"], to='latex', format='md').strip()
 
+    invoice_date_value = data.get("invoice_date")
+    if isinstance(invoice_date_value, datetime):
+        invoice_date = invoice_date_value.date()
+    elif isinstance(invoice_date_value, date):
+        invoice_date = invoice_date_value
+    elif isinstance(invoice_date_value, str) and invoice_date_value.strip():
+        invoice_date = datetime.strptime(invoice_date_value.strip(), "%B %d, %Y").date()
+    else:
+        invoice_date = date.today()
+
     total = sum(i["due"] for i in data["items"])
     received = data.get("payment_received", 0.0)
 
@@ -62,7 +72,7 @@ def main():
         bill_to=data["bill_to"],
         invoice={
             "id": data["invoice_id"],
-            "date": date.today().isoformat(),
+            "date": invoice_date.isoformat(),
             "terms": data["payment_terms"],
         },
         items=data["items"],
