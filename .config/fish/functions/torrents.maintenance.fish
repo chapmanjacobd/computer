@@ -13,7 +13,9 @@ function torrents.maintenance
     end
     # remove tagged items
     for s in (servers.ssh.connectable $servers)
-        ssh -T $s library torrent info --tagged library-trumped --stop --delete-incomplete --move dump --delete-rows
+        for tag in library-stalled library-tracker-deleted
+            ssh -T $s library torrent info --tagged $tag --stop --delete-incomplete --move dump --delete-rows
+        end
     end
 
     servers.ssh lb torrent info --ul --no-any-exists --no-checking --no-errored --move dump --delete-rows -v -pa
