@@ -1076,7 +1076,6 @@ abbr -a -- qbt_file_sizes.py qbt.file.sizes
 abbr -a -- qbt_hashes.py qbt.hashes
 abbr -a -- qbt_prioritize.py qbt.prioritize
 abbr -a -- qbt_set_defaults.py qbt.set.defaults
-abbr -a -- qbt_setting.py qbt.setting
 abbr -a -- qbt_torrents_errors.py qbt.torrents.errors
 abbr -a -- qbt_torrents_exfoliate.py qbt.torrents.exfoliate
 abbr -a -- qbt_torrents_refresh.py qbt.torrents.refresh
@@ -1491,3 +1490,5 @@ abbr -a -- sqlite.tail lb database tail
 abbr -a -- sqlite_tail.py lb database tail
 abbr -a -- qbt.xfer lb torrent xfer
 abbr -a -- qbt_xfer.py lb torrent xfer
+abbr -a -- qbt.setting lb torrent setting
+abbr -a -- qbt_setting.py lb torrent setting
