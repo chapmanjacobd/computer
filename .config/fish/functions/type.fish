@@ -18,6 +18,17 @@ function type --description 'Describe a command (cmd.info for files and abbrevia
         builtin type $argv
         return
     end
+    set -l external_subcommand_hosts git kubectl docker podman cargo gh
+    for index in (seq 1 (math (count $argv) - 1))
+        set -l host $argv[$index]
+        set -l subcommand $argv[(math $index + 1)]
+        if contains -- $host $external_subcommand_hosts
+            if test -n "$subcommand"; and type -q "$host-$subcommand"
+                cmd.info $argv
+                return
+            end
+        end
+    end
     # Keep fish's native output for functions, builtins, keywords, and
     # missing names; only replace it when every argument is a file on PATH or
     # an abbreviation. Abbreviations win over files because typing the word

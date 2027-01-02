@@ -147,6 +147,23 @@ def test_find_matches_dedupes_the_same_real_file(tmp_path: Path) -> None:
     assert ci.find_matches("tool", f"{real}:{alias}") == [str(real / "tool")]
 
 
+def test_expand_external_subcommands_when_command_exists(tmp_path: Path) -> None:
+    make_exec(tmp_path / "git-review")
+
+    assert ci.expand_external_subcommands(
+        ["git", "review", "missing"], str(tmp_path)
+    ) == ["git-review", "missing"]
+
+
+def test_expand_external_subcommands_keeps_unknown_pairs(tmp_path: Path) -> None:
+    make_exec(tmp_path / "foo-bar")
+
+    assert ci.expand_external_subcommands(["foo", "bar"], str(tmp_path)) == [
+        "foo",
+        "bar",
+    ]
+
+
 def test_find_matches_accepts_an_explicit_relative_path(
     tmp_path: Path, monkeypatch
 ) -> None:

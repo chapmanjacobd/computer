@@ -17,6 +17,7 @@ Termux.
 Examples::
 
     cmd.info git
+    cmd.info git review
     cmd.info git.largestblobs
     cmd.info /usr/bin/git
     cmd.info --which -a python3
@@ -63,6 +64,12 @@ _CONTROL_CHAR = re.compile(
     r"\u061c\u200e\u200f\u202a-\u202e\u2028\u2029\u2066-\u2069]"
 )
 _GO_VERSION = re.compile(r":\s*(go\S+)")
+
+# These tools discover external subcommands by looking for executables with
+# their own name as a prefix.
+EXTERNAL_SUBCOMMAND_HOSTS = frozenset(
+    ("git", "kubectl", "docker", "podman", "cargo", "gh")
+)
 
 # ``abbr --show`` prints fish source, which is awkward to tokenise from Python.
 # The helper script evaluates each definition with a capturing ``abbr`` and
@@ -234,6 +241,32 @@ def find_matches(name: str, path_value: str, *, cwd: str | None = None) -> list[
         seen.add(real)
         matches.append(candidate)
     return matches
+
+
+def expand_external_subcommands(names: Sequence[str], path_value: str) -> list[str]:
+    """Combine external subcommand pairs that exist on ``PATH``.
+
+    For example, ``git review`` becomes ``git-review`` when that executable
+    exists. Unknown pairs remain separate so ordinary multi-name lookups keep
+    their existing behavior.
+    """
+    expanded: list[str] = []
+    index = 0
+    while index < len(names):
+        name = names[index]
+        if (
+            name in EXTERNAL_SUBCOMMAND_HOSTS
+            and index + 1 < len(names)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", names[index + 1])
+        ):
+            candidate = f"{name}-{names[index + 1]}"
+            if find_matches(candidate, path_value):
+                expanded.append(candidate)
+                index += 2
+                continue
+        expanded.append(name)
+        index += 1
+    return expanded
 
 
 @dataclass(frozen=True)
@@ -1333,7 +1366,7 @@ def main(
 
     missing = 0
     rendered: list[str] = []
-    for name in args.names:
+    for name in expand_external_subcommands(args.names, path_value):
         infos = inspect(
             name,
             path_value=path_value,
