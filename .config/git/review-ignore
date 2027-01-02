@@ -8,6 +8,7 @@
 *depreciated*
 *.unused
 docs/production/*
+completions/*
 
 # Markdown outside plans/ directories
 *.md
