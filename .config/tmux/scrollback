@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import errno
 import fcntl
-import json
 import os
 import re
 import select
@@ -21,7 +20,16 @@ ANSI_RE = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
 )
 SCROLL_LINES = 5
-EVENTS_FILE = "events"
+EVENTS = (
+    "open",
+    "mouse-up",
+    "mouse-down",
+    "page-up",
+    "page-down",
+    "key-prev",
+    "key-next",
+)
+SCROLL_EVENTS = ("mouse-up", "mouse-down", "page-up", "page-down")
 
 
 @dataclass
@@ -30,6 +38,13 @@ class State:
     cursor: int
     line_count: int
     prompts: list[int]
+
+
+@dataclass
+class Pager:
+    pane: str
+    state_dir: str
+    state: State
 
 
 def utf8(data: bytes) -> str:
@@ -72,30 +87,6 @@ def option(sock: str, target: str, name: str, *, window: bool = False) -> str:
     ).strip()
 
 
-def save_state(state_dir: str, state: State) -> None:
-    with open(os.path.join(state_dir, "state"), "w", encoding="utf-8") as handle:
-        json.dump(
-            {
-                "top": state.top,
-                "cursor": state.cursor,
-                "line_count": state.line_count,
-                "prompts": state.prompts,
-            },
-            handle,
-        )
-
-
-def load_state(state_dir: str) -> State:
-    with open(os.path.join(state_dir, "state"), encoding="utf-8") as handle:
-        data = json.load(handle)
-    return State(
-        top=int(data["top"]),
-        cursor=int(data["cursor"]),
-        line_count=int(data["line_count"]),
-        prompts=[int(line) for line in data["prompts"]],
-    )
-
-
 def capture(sock: str, pane: str) -> tuple[list[str], list[int]]:
     """Capture joined coloured lines and the line numbers of prompt markers."""
     lines: list[str] = []
@@ -121,27 +112,6 @@ def pane_height(sock: str, pager: str) -> int:
 
 def show_line(sock: str, pager: str, line: int) -> None:
     tmux(sock, "send-keys", "-t", pager, "-l", f"{line}g")
-
-
-def send_event(state_dir: str, event: str) -> bool:
-    """Write an event to the pager helper, waiting briefly for it to start."""
-    fifo = os.path.join(state_dir, EVENTS_FILE)
-    deadline = time.monotonic() + 0.5
-    while True:
-        try:
-            fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
-        except OSError as error:
-            if error.errno not in (errno.ENXIO, errno.ENOENT):
-                return False
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.01)
-            continue
-        try:
-            os.write(fd, (event + "\n").encode("utf-8"))
-        finally:
-            os.close(fd)
-        return True
 
 
 def apply_scroll(state: State, delta: int, height: int) -> None:
@@ -171,115 +141,21 @@ def apply_key(state: State, action: str) -> tuple[int | None, bool]:
     return line, False
 
 
-SCROLL_EVENTS = ("mouse up", "mouse down", "page up", "page down")
-
-
-def handle_events(sock: str, pager: str, state: State, events: list[str]) -> bool:
-    """Apply a batch of events; return False when the helper should stop."""
-    height: int | None = None
-    index = 0
-    while index < len(events):
-        event = events[index]
-        if event in SCROLL_EVENTS:
-            count = 1
-            while index + count < len(events) and events[index + count] == event:
-                count += 1
-            index += count
-            if height is None:
-                height = pane_height(sock, pager)
-            if event == "mouse up":
-                delta = -SCROLL_LINES * count
-            elif event == "mouse down":
-                delta = SCROLL_LINES * count
-            elif event == "page up":
-                delta = -height * count
-            else:
-                delta = height * count
-            apply_scroll(state, delta, height)
-            show_line(sock, pager, state.top)
-            continue
-        index += 1
-        if event not in ("key prev", "key next"):
-            continue
-        line, quit_pager = apply_key(state, event.split()[1])
-        if quit_pager:
-            tmux(sock, "send-keys", "-t", pager, "q", check=False)
-            return False
-        if line is not None:
-            show_line(sock, pager, line)
-    return True
-
-
-def serve(sock: str, pager: str, state_dir: str, fd: int) -> None:
-    """Keep pager state in memory and handle events without Python restarts."""
-    if not os.path.isdir(state_dir):
-        os.close(fd)
-        return
-    try:
-        state = load_state(state_dir)
-    except FileNotFoundError:
-        os.close(fd)
-        return
-    buffer = b""
-    idle_ticks = 0
-    try:
-        running = True
-        while running:
-            ready, _, _ = select.select([fd], [], [], 1.0)
-            if ready:
-                idle_ticks = 0
-                while True:
-                    try:
-                        chunk = os.read(fd, 65536)
-                    except BlockingIOError:
-                        break
-                    if not chunk:
-                        break
-                    buffer += chunk
-                events: list[str] = []
-                while b"\n" in buffer:
-                    raw, buffer = buffer.split(b"\n", 1)
-                    event = utf8(raw).strip()
-                    if event == "quit":
-                        running = False
-                    elif event:
-                        events.append(event)
-                if events and not handle_events(sock, pager, state, events):
-                    running = False
-            else:
-                idle_ticks += 1
-                if idle_ticks >= 5 and not os.path.isdir(state_dir):
-                    break
-                if idle_ticks >= 5:
-                    idle_ticks = 0
-                    existence = tmux(
-                        sock,
-                        "display-message",
-                        "-p",
-                        "-t",
-                        pager,
-                        "#{pane_id}",
-                        check=False,
-                    )
-                    if existence.returncode != 0:
-                        break
-            if not os.path.isdir(state_dir):
-                break
-    finally:
-        os.close(fd)
-
-
-def open_pager(sock: str, pane: str) -> str:
+def open_pager(sock: str, pane: str, pagers: dict[str, Pager]) -> Pager | None:
     window, height_text = tmux_text(
         sock, "display-message", "-p", "-t", pane, "#{window_id} #{window_height}"
     ).split()
     height = int(height_text)
     existing = option(sock, window, "@scrollback_pager", window=True)
-    if (
-        existing
-        and tmux(sock, "select-pane", "-t", existing, check=False).returncode == 0
-    ):
-        return existing
+    if existing:
+        if tmux(sock, "select-pane", "-t", existing, check=False).returncode == 0:
+            pager = pagers.get(existing)
+            if pager is not None:
+                return pager
+            # A pager from a previous manager has no in-memory state left.
+            tmux(sock, "kill-pane", "-t", existing, check=False)
+        else:
+            pagers.pop(existing, None)
 
     lines, prompts = capture(sock, pane)
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
@@ -287,29 +163,12 @@ def open_pager(sock: str, pane: str) -> str:
         prefix="tmux-scrollback.",
         dir=runtime_dir if runtime_dir and os.path.isdir(runtime_dir) else None,
     )
-    events_fd = -1
-    helper: subprocess.Popen[bytes] | None = None
     try:
         with open(os.path.join(state_dir, "content"), "w", encoding="utf-8") as handle:
             if lines:
                 handle.write("\n".join(lines) + "\n")
         line_count = len(lines)
-        save_state(
-            state_dir,
-            State(
-                top=max(1, line_count - height + 1),
-                cursor=max(1, line_count),
-                line_count=line_count,
-                prompts=prompts,
-            ),
-        )
-        events = os.path.join(state_dir, EVENTS_FILE)
-        os.mkfifo(events)
-        # Hold the FIFO open before the pager exists so early wheel events are
-        # queued for the helper instead of being discarded.
-        events_fd = os.open(events, os.O_RDWR | os.O_NONBLOCK)
-
-        pager = tmux_text(
+        pager_id = tmux_text(
             sock,
             "new-pane",
             "-t",
@@ -330,8 +189,7 @@ def open_pager(sock: str, pane: str) -> str:
             "0",
             "/bin/sh",
             "-c",
-            'd=$1; trap \'p=$(cat "$d/helper.pid" 2>/dev/null); '
-            'if [ -n "$p" ]; then kill "$p" 2>/dev/null; fi; rm -rf -- "$d"\' EXIT; '
+            "d=$1; trap 'rm -rf -- \"$d\"' EXIT; "
             "trap 'exit 0' HUP TERM INT; "
             'less --mouse -SRX +G "$d/content"',
             "sh",
@@ -344,115 +202,183 @@ def open_pager(sock: str, pane: str) -> str:
             "-t",
             window,
             "@scrollback_pager",
-            pager,
-            ";",
-            "set-option",
-            "-w",
-            "-t",
-            window,
-            "@scrollback_fifo",
-            events,
+            pager_id,
             ";",
             "set-option",
             "-p",
             "-t",
-            pager,
+            pager_id,
             "@scrollback_state",
             state_dir,
-            ";",
-            "set-option",
-            "-p",
-            "-t",
-            pager,
-            "@scrollback_fifo",
-            events,
         )
-        helper = subprocess.Popen(
-            [
-                sys.executable,
-                os.path.realpath(__file__),
-                "serve",
-                sock,
-                pager,
-                state_dir,
-                str(events_fd),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            close_fds=True,
-            pass_fds=(events_fd,),
+        pager = Pager(
+            pane=pager_id,
+            state_dir=state_dir,
+            state=State(
+                top=max(1, line_count - height + 1),
+                cursor=max(1, line_count),
+                line_count=line_count,
+                prompts=prompts,
+            ),
         )
-        os.close(events_fd)
-        events_fd = -1
-        try:
-            with open(
-                os.path.join(state_dir, "helper.pid"), "w", encoding="utf-8"
-            ) as handle:
-                handle.write(str(helper.pid))
-        except OSError:
-            pass
+        pagers[pager_id] = pager
         return pager
     except Exception:
-        if events_fd >= 0:
-            os.close(events_fd)
-        if helper is not None:
-            helper.terminate()
         shutil.rmtree(state_dir, ignore_errors=True)
         raise
 
 
-def mouse_pager(sock: str, action: str, pager: str) -> None:
-    state_dir = option(sock, pager, "@scrollback_state")
-    if state_dir:
-        send_event(state_dir, f"mouse {action}")
+def scroll_pager(
+    sock: str,
+    pager: Pager,
+    action: str,
+    count: int,
+    heights: dict[str, int],
+) -> None:
+    height = heights.get(pager.pane)
+    if height is None:
+        height = pane_height(sock, pager.pane)
+        heights[pager.pane] = height
+    if action == "mouse-up":
+        delta = -SCROLL_LINES * count
+    elif action == "mouse-down":
+        delta = SCROLL_LINES * count
+    elif action == "page-up":
+        delta = -height * count
+    else:
+        delta = height * count
+    apply_scroll(pager.state, delta, height)
+    show_line(sock, pager.pane, pager.state.top)
 
 
-def page_pager(sock: str, action: str, pane: str) -> None:
-    state_dir = option(sock, pane, "@scrollback_state")
-    pager = pane
-    if not state_dir:
-        pager = open_pager(sock, pane)
-        state_dir = option(sock, pager, "@scrollback_state")
-    if state_dir:
-        send_event(state_dir, f"page {action}")
-
-
-def key_pager(sock: str, action: str, pane: str) -> None:
-    state_dir = option(sock, pane, "@scrollback_state")
-    if not state_dir:
-        if action == "prev":
-            open_pager(sock, pane)
+def handle_key(sock: str, pagers: dict[str, Pager], action: str, pane: str) -> None:
+    pager = pagers.get(pane)
+    if pager is None:
+        if action == "key-prev":
+            open_pager(sock, pane, pagers)
         else:
             tmux(sock, "send-keys", "-t", pane, "C-Down")
         return
-    send_event(state_dir, f"key {action}")
+    line, quit_pager = apply_key(pager.state, action.removeprefix("key-"))
+    if quit_pager:
+        tmux(sock, "send-keys", "-t", pager.pane, "q", check=False)
+        pagers.pop(pane, None)
+    elif line is not None:
+        show_line(sock, pager.pane, line)
+
+
+def handle_event(
+    sock: str,
+    pagers: dict[str, Pager],
+    action: str,
+    pane: str,
+    count: int,
+    heights: dict[str, int],
+) -> None:
+    try:
+        if action in SCROLL_EVENTS:
+            pager = pagers.get(pane)
+            if pager is None and action in ("page-up", "page-down"):
+                pager = open_pager(sock, pane, pagers)
+            if pager is not None:
+                scroll_pager(sock, pager, action, count, heights)
+        elif action == "open":
+            open_pager(sock, pane, pagers)
+        elif action in ("key-prev", "key-next"):
+            handle_key(sock, pagers, action, pane)
+    except (OSError, RuntimeError):
+        # The pane can disappear while its event is being handled.
+        return
+
+
+def handle_events(
+    sock: str, pagers: dict[str, Pager], events: list[tuple[str, str]]
+) -> None:
+    heights: dict[str, int] = {}
+    index = 0
+    while index < len(events):
+        action, pane = events[index]
+        count = 1
+        if action in SCROLL_EVENTS:
+            while index + count < len(events) and events[index + count] == (
+                action,
+                pane,
+            ):
+                count += 1
+        index += count
+        handle_event(sock, pagers, action, pane, count, heights)
 
 
 def manager_fifo(sock: str, server_pid: str) -> str:
     return f"{sock}.{server_pid}.scrollback"
 
 
-def handle_manager_event(sock: str, parts: list[str]) -> None:
-    try:
-        if len(parts) == 2 and parts[0] == "open":
-            open_pager(sock, parts[1])
-            return
-        if len(parts) != 3 or not parts[2].startswith("%"):
-            return
-        command, action, pane = parts
-        if command == "key" and action in ("prev", "next"):
-            key_pager(sock, action, pane)
-        elif command == "page" and action in ("up", "down"):
-            page_pager(sock, action, pane)
-    except (OSError, RuntimeError):
-        # The pane can disappear while its event is being handled.
+def write_event(fifo: str, line: str, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as error:
+            if error.errno not in (errno.ENXIO, errno.ENOENT):
+                return False
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+            continue
+        try:
+            os.write(fd, (line + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+        return True
+
+
+def start_manager(sock: str, server_pid: str) -> None:
+    subprocess.Popen(
+        [
+            sys.executable,
+            os.path.realpath(__file__),
+            "manager",
+            sock,
+            server_pid,
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+
+
+def send_event(sock: str, server_pid: str, event: str, pane: str) -> None:
+    fifo = manager_fifo(sock, server_pid)
+    line = f"{event} {pane}"
+    if os.path.exists(fifo) and write_event(fifo, line, 0.1):
         return
+    start_manager(sock, server_pid)
+    write_event(fifo, line, 1.0)
+
+
+def prune_pagers(sock: str, server_pid: str, pagers: dict[str, Pager]) -> bool:
+    sessions = tmux(sock, "list-sessions", "-F", "#{pid}", check=False)
+    if sessions.returncode != 0:
+        return False
+    if server_pid not in utf8(sessions.stdout).split():
+        return False
+    live: set[str] | None = None
+    if pagers:
+        panes = tmux(sock, "list-panes", "-a", "-F", "#{pane_id}", check=False)
+        if panes.returncode == 0:
+            live = set(utf8(panes.stdout).split())
+    for pager_id, pager in list(pagers.items()):
+        if not os.path.isdir(pager.state_dir) or (
+            live is not None and pager_id not in live
+        ):
+            pagers.pop(pager_id, None)
+    return True
 
 
 def run_manager(sock: str, server_pid: str) -> None:
-    """Serve cold scrollback actions for one tmux server."""
+    """Serve scrollback pagers for one tmux server."""
     fifo = manager_fifo(sock, server_pid)
     lock_path = fifo + ".lock"
     try:
@@ -486,6 +412,7 @@ def run_manager(sock: str, server_pid: str) -> None:
             pass
         return
 
+    pagers: dict[str, Pager] = {}
     buffer = b""
     idle_ticks = 0
     try:
@@ -501,22 +428,23 @@ def run_manager(sock: str, server_pid: str) -> None:
                     if not chunk:
                         break
                     buffer += chunk
-                events: list[str] = []
+                events: list[tuple[str, str]] = []
                 while b"\n" in buffer:
                     raw, buffer = buffer.split(b"\n", 1)
-                    event = utf8(raw).strip()
-                    if event:
-                        events.append(event)
-                for event in events:
-                    handle_manager_event(sock, event.split())
+                    parts = utf8(raw).strip().split()
+                    if (
+                        len(parts) == 2
+                        and parts[0] in EVENTS
+                        and parts[1].startswith("%")
+                    ):
+                        events.append((parts[0], parts[1]))
+                if events:
+                    handle_events(sock, pagers, events)
             else:
                 idle_ticks += 1
                 if idle_ticks >= 5:
                     idle_ticks = 0
-                    sessions = tmux(sock, "list-sessions", "-F", "#{pid}", check=False)
-                    if sessions.returncode != 0:
-                        break
-                    if server_pid not in utf8(sessions.stdout).split():
+                    if not prune_pagers(sock, server_pid, pagers):
                         break
     finally:
         os.close(fd)
@@ -530,20 +458,14 @@ def run_manager(sock: str, server_pid: str) -> None:
 
 def main() -> None:
     args = sys.argv[1:]
-    if len(args) == 3 and args[0] == "open":
-        open_pager(args[2], args[1])
-    elif len(args) == 5 and args[0] == "serve":
-        serve(args[1], args[2], args[3], int(args[4]))
-    elif len(args) == 3 and args[0] == "manager":
+    if len(args) == 3 and args[0] == "manager":
         run_manager(args[1], args[2])
-    elif len(args) == 4 and args[0] == "key" and args[1] in ("prev", "next"):
-        key_pager(args[3], args[1], args[2])
-    elif len(args) == 4 and args[0] == "mouse" and args[1] in ("up", "down"):
-        mouse_pager(args[3], args[1], args[2])
-    elif len(args) == 3 and args[0] in ("page-up", "page-down"):
-        page_pager(args[2], args[0].removeprefix("page-"), args[1])
+    elif len(args) == 5 and args[0] == "send" and args[3] in EVENTS:
+        send_event(args[1], args[2], args[3], args[4])
     else:
-        raise SystemExit("usage: scrollback open|key|mouse|page-up|page-down ...")
+        raise SystemExit(
+            "usage: scrollback manager SOCKET PID | send SOCKET PID EVENT PANE"
+        )
 
 
 if __name__ == "__main__":
