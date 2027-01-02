@@ -1,6 +1,18 @@
 # Defined via `source`
 function jo.tree
-    for pid in (systemctl --user show --value -p MainPID (ls -1 .local/jobs/) | lines.nonempty | lines.not.0)
-        pstree -altp $pid
+    set -l jobs .local/jobs/*
+    if test (count $jobs) -eq 0
+        return 0
+    end
+
+    set -l units
+    for job in $jobs
+        set -a units (path basename -- $job)
+    end
+
+    for pid in (systemctl --user show --value -p MainPID $units)
+        if string match --quiet --regex '^[1-9][0-9]*$' -- $pid
+            pstree -altp $pid
+        end
     end
 end
