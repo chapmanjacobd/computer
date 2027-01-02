@@ -313,6 +313,11 @@ def manager_fifo(sock: str, server_pid: str) -> str:
     return f"{sock}.{server_pid}.scrollback"
 
 
+def script_version() -> str:
+    stat = os.stat(os.path.realpath(__file__))
+    return f"{int(stat.st_mtime)}:{stat.st_size}"
+
+
 def write_event(fifo: str, line: str, timeout: float) -> bool:
     deadline = time.monotonic() + timeout
     while True:
@@ -412,6 +417,13 @@ def run_manager(sock: str, server_pid: str) -> None:
             pass
         return
 
+    info_path = fifo + ".info"
+    try:
+        with open(info_path, "w", encoding="utf-8") as handle:
+            handle.write(f"{server_pid}\n{script_version()}\n{os.getpid()}\n")
+    except OSError:
+        pass
+
     pagers: dict[str, Pager] = {}
     buffer = b""
     idle_ticks = 0
@@ -449,11 +461,19 @@ def run_manager(sock: str, server_pid: str) -> None:
     finally:
         os.close(fd)
         os.close(lock_fd)
-        for path in (fifo, lock_path):
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+        owned = False
+        try:
+            with open(info_path, encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+            owned = len(lines) >= 3 and lines[2] == str(os.getpid())
+        except OSError:
+            pass
+        if owned:
+            for path in (fifo, lock_path, info_path):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
 
 def main() -> None:
