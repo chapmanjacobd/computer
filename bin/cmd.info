@@ -36,6 +36,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -1215,6 +1216,31 @@ def _supports_color(stream: TextIO) -> bool:
     return bool(getattr(stream, "isatty", lambda: False)())
 
 
+def _is_terminal(stream: TextIO) -> bool:
+    """Return whether a stream is connected to a terminal."""
+    return bool(getattr(stream, "isatty", lambda: False)())
+
+
+def _run_pager(text: str, *, out: TextIO, err: TextIO) -> int:
+    """Display text in the terminal pager."""
+    try:
+        completed = subprocess.run(
+            ["less", "-FSRX"],
+            input=text,
+            text=True,
+            stdout=out,
+            stderr=err,
+            check=False,
+        )
+    except FileNotFoundError:
+        print("cmd.info: pager not found: less", file=err)
+        return 1
+    except OSError as exc:
+        print(f"cmd.info: cannot run pager less: {exc}", file=err)
+        return 1
+    return completed.returncode
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the command-line parser."""
     parser = argparse.ArgumentParser(
@@ -1303,9 +1329,10 @@ def main(
     if path_value is None:
         path_value = os.environ.get("PATH", "")
     color = not args.no_color and _supports_color(out)
+    interactive = _is_terminal(out)
 
     missing = 0
-    printed = False
+    rendered: list[str] = []
     for name in args.names:
         infos = inspect(
             name,
@@ -1315,7 +1342,7 @@ def main(
             versions=not args.no_version,
             source=not args.no_source,
             packages=not args.no_package,
-            full=args.full,
+            full=args.full or interactive,
             home=home,
         )
         for info in infos:
@@ -1323,10 +1350,15 @@ def main(
                 print(f"{clean_text(name)}: not found", file=err)
                 missing += 1
                 continue
-            if printed:
-                print(file=out)
-            print(render_info(info, color=color), file=out)
-            printed = True
+            rendered.append(render_info(info, color=color))
+
+    output = "\n\n".join(rendered)
+    if output:
+        terminal_lines = shutil.get_terminal_size(fallback=(80, 24)).lines
+        if interactive and len(output.splitlines()) > terminal_lines:
+            pager_status = _run_pager(output, out=out, err=err)
+            return pager_status or (1 if missing else 0)
+        print(output, file=out)
     return 1 if missing else 0
 
 

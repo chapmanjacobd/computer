@@ -920,6 +920,44 @@ def test_main_reports_missing_commands(tmp_path: Path) -> None:
     assert "no-such-command: not found" in err.getvalue()
 
 
+def test_main_pages_complete_source_for_long_terminal_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class TerminalStringIO(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    target = make_exec(
+        tmp_path / "hello",
+        "#!/bin/sh\n" + "".join(f"echo {index}\n" for index in range(65)),
+    )
+    output = TerminalStringIO()
+    captured: dict[str, str] = {}
+
+    def run_pager(text: str, *, out: io.StringIO, err: io.StringIO) -> int:
+        captured["text"] = text
+        return 0
+
+    monkeypatch.setattr(ci, "_run_pager", run_pager)
+    monkeypatch.setattr(
+        ci.shutil,
+        "get_terminal_size",
+        lambda **_: os.terminal_size((80, 24)),
+    )
+
+    status = ci.main(
+        [str(target), "--no-version", "--no-package"],
+        path_value=str(tmp_path),
+        home=str(tmp_path),
+        out=output,
+        err=io.StringIO(),
+    )
+
+    assert status == 0
+    assert "echo 64" in captured["text"]
+    assert output.getvalue() == ""
+
+
 def test_main_strips_terminal_sequences_from_a_missing_name(tmp_path: Path) -> None:
     err = io.StringIO()
 
