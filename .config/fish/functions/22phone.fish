@@ -22,5 +22,5 @@ function 22phone
         set -a options --exclude "$path"
     end
     set -a options $argv
-    _22_copy_to "$HOME/phone" $options
+    22 "$HOME/phone" $options
 end
