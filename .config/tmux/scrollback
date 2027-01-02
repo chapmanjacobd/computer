@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import json
 import os
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -428,18 +430,118 @@ def key_pager(sock: str, action: str, pane: str) -> None:
     send_event(state_dir, f"key {action}")
 
 
+def manager_fifo(sock: str, server_pid: str) -> str:
+    return f"{sock}.{server_pid}.scrollback"
+
+
+def handle_manager_event(sock: str, parts: list[str]) -> None:
+    try:
+        if len(parts) == 2 and parts[0] == "open":
+            open_pager(sock, parts[1])
+            return
+        if len(parts) != 3 or not parts[2].startswith("%"):
+            return
+        command, action, pane = parts
+        if command == "key" and action in ("prev", "next"):
+            key_pager(sock, action, pane)
+        elif command == "page" and action in ("up", "down"):
+            page_pager(sock, action, pane)
+    except (OSError, RuntimeError):
+        # The pane can disappear while its event is being handled.
+        return
+
+
+def run_manager(sock: str, server_pid: str) -> None:
+    """Serve cold scrollback actions for one tmux server."""
+    fifo = manager_fifo(sock, server_pid)
+    lock_path = fifo + ".lock"
+    try:
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock_fd)
+        return
+
+    def stop(_signum: int, _frame: object) -> None:
+        raise SystemExit(0)
+
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(signum, stop)
+
+    try:
+        try:
+            os.unlink(fifo)
+        except FileNotFoundError:
+            pass
+        os.mkfifo(fifo, 0o600)
+        fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    except OSError:
+        os.close(lock_fd)
+        try:
+            os.unlink(lock_path)
+        except OSError:
+            pass
+        return
+
+    buffer = b""
+    idle_ticks = 0
+    try:
+        while True:
+            ready, _, _ = select.select([fd], [], [], 1.0)
+            if ready:
+                idle_ticks = 0
+                while True:
+                    try:
+                        chunk = os.read(fd, 65536)
+                    except BlockingIOError:
+                        break
+                    if not chunk:
+                        break
+                    buffer += chunk
+                events: list[str] = []
+                while b"\n" in buffer:
+                    raw, buffer = buffer.split(b"\n", 1)
+                    event = utf8(raw).strip()
+                    if event:
+                        events.append(event)
+                for event in events:
+                    handle_manager_event(sock, event.split())
+            else:
+                idle_ticks += 1
+                if idle_ticks >= 5:
+                    idle_ticks = 0
+                    sessions = tmux(sock, "list-sessions", "-F", "#{pid}", check=False)
+                    if sessions.returncode != 0:
+                        break
+                    if server_pid not in utf8(sessions.stdout).split():
+                        break
+    finally:
+        os.close(fd)
+        os.close(lock_fd)
+        for path in (fifo, lock_path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
 def main() -> None:
     args = sys.argv[1:]
     if len(args) == 3 and args[0] == "open":
         open_pager(args[2], args[1])
     elif len(args) == 5 and args[0] == "serve":
         serve(args[1], args[2], args[3], int(args[4]))
+    elif len(args) == 3 and args[0] == "manager":
+        run_manager(args[1], args[2])
     elif len(args) == 4 and args[0] == "key" and args[1] in ("prev", "next"):
         key_pager(args[3], args[1], args[2])
     elif len(args) == 4 and args[0] == "mouse" and args[1] in ("up", "down"):
         mouse_pager(args[3], args[1], args[2])
     elif len(args) == 3 and args[0] in ("page-up", "page-down"):
-        page_pager(args[2], args[0], args[1])
+        page_pager(args[2], args[0].removeprefix("page-"), args[1])
     else:
         raise SystemExit("usage: scrollback open|key|mouse|page-up|page-down ...")
 
