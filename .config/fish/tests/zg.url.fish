@@ -4,6 +4,11 @@
 source $__fish_config_dir/functions/zg.fish
 
 set -g zg_url_base (mktemp -d)
+function zg_url_cleanup --on-event fish_exit
+    set -q zg_url_base[1]
+    and command rm -rf -- "$zg_url_base"
+end
+
 set -g zg_url_home $zg_url_base/home
 set -g zg_url_zo $zg_url_base/zoxide
 set -g zg_url_bin $zg_url_base/bin
@@ -86,6 +91,3 @@ end
 @test "configures tracking for a new PR worktree" (git -C $zg_url_base/created config --get branch.pr-created.remote) = origin
 @test "configures the PR ref for a new PR worktree" (git -C $zg_url_base/created config --get branch.pr-created.merge) = refs/pull/77/head
 @test "pulls a new PR worktree" (git -C $zg_url_home/.git-worktrees/created/pr-created pull --ff-only -q; echo $status) = 0
-
-git -C $zg_url_existing_repo worktree remove --force $zg_url_existing_wt
-rm -rf $zg_url_base
