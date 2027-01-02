@@ -8,14 +8,12 @@
 *depreciated*
 *.unused
 docs/production/*
-completions/*
+*/completions/*
 
 # Markdown outside plans/ directories
 *.md
-!plans/*.md
-!*/plans/*.md
 *.txt
-!plans/*.txt
+!*/plans/*.md
 !*/plans/*.txt
 
 # Data
