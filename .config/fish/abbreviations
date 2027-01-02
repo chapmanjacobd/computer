@@ -820,7 +820,6 @@ abbr -a -- lines lines.count
 abbr -a -- git_recent git-recent
 abbr -a -- sparse_percent file.sparse.percent
 abbr -a -- battery_percent battery.percent
-abbr -a -- increment path.increment
 abbr -a -- isparent path.is.parent
 abbr -a -- mkpdir mkparent
 abbr -a -- gitstash-checkpoint git-checkpoint
