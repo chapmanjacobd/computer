@@ -1499,14 +1499,18 @@ def wait_for_selenium_content(args):
     if timeout <= 0:
         return
     try:
+        from selenium.common.exceptions import TimeoutException, WebDriverException
         from selenium.webdriver.common.by import By
         from selenium.webdriver.support.ui import WebDriverWait
 
         WebDriverWait(args.driver, timeout).until(
             lambda driver: driver.find_elements(By.CSS_SELECTOR, SELENIUM_CONTENT_SELECTOR)
         )
-    except Exception as excinfo:
+    except TimeoutException as excinfo:
         log.debug("Torrent content did not appear within %s seconds: %s", timeout, excinfo)
+    except WebDriverException:
+        log.exception("Selenium failed while waiting for torrent content")
+        raise
 
 
 def fetch_html(args, url):

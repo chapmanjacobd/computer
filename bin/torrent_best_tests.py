@@ -2096,14 +2096,27 @@ def test_download_torrent_link_is_not_direct():
     assert not torrent_best.candidate_uses_direct_download(candidate)
 
 
-def test_wait_for_selenium_content(monkeypatch):
+def test_wait_for_selenium_content_tolerates_content_timeout():
     torrent_best.wait_for_selenium_content(SimpleNamespace(wait=0, driver=None))
 
     class Driver:
         def find_elements(self, by, selector):
-            raise RuntimeError("not ready")
+            return []
 
-    torrent_best.wait_for_selenium_content(SimpleNamespace(wait=1, driver=Driver()))
+    torrent_best.wait_for_selenium_content(SimpleNamespace(wait=0.01, driver=Driver()))
+
+
+def test_wait_for_selenium_content_surfaces_driver_failure():
+    from selenium.common.exceptions import WebDriverException
+
+    class Driver:
+        def find_elements(self, by, selector):
+            raise WebDriverException("browser disconnected")
+
+    with pytest.raises(WebDriverException, match="browser disconnected"):
+        torrent_best.wait_for_selenium_content(
+            SimpleNamespace(wait=1, driver=Driver())
+        )
 
 
 def test_fetch_html_local_and_blocked(tmp_path, monkeypatch):
