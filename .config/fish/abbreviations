@@ -1446,8 +1446,8 @@ abbr -a -- qbt.files.check lb torrent audit
 abbr -a -- qbt_files_check.py lb torrent audit
 abbr -a -- torrent.files lb filesystem torrents match
 abbr -a -- torrent_files.py lb filesystem torrents match
-abbr -a -- torrent.files.add lb filesystem torrents match --add --threshold 95
-abbr -a -- torrent_files_add.py lb filesystem torrents match --add --threshold 95
+abbr -a -- torrent.files.add lb filesystem torrents match --add
+abbr -a -- torrent_files_add.py lb filesystem torrents match --add
 abbr -a -- torrent.files2 lb filesystem torrents match
 abbr -a -- torrent_files2.py lb filesystem torrents match
 abbr -a -- sqlite.check lb database check --full
