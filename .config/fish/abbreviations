@@ -286,7 +286,7 @@ abbr -a -- lta ltd
 abbr -a -- grepmv 'mv (rg -i --files-with-matches src) dest'
 abbr -a -- now lb playback now
 abbr -a -- next lb playback next
-abbr -a -- torrent lb torrent dump
+abbr -a -- torrent lb filesystem torrents dump
 abbr -a -- pu systemctl status --user
 abbr -a -- reboot sudo systemctl reboot
 abbr -a -- symlinks.dangling.delete sudo symlinks -r -d .
@@ -1444,12 +1444,12 @@ abbr -a -- p git review
 abbr -a -- wip 'commit (git-wip-message --staged)'
 abbr -a -- qbt.files.check lb torrent audit
 abbr -a -- qbt_files_check.py lb torrent audit
-abbr -a -- torrent.files lb torrent match
-abbr -a -- torrent_files.py lb torrent match
-abbr -a -- torrent.files.add lb torrent match --add --threshold 95 --start --skip-checking
-abbr -a -- torrent_files_add.py lb torrent match --add --threshold 95 --start --skip-checking
-abbr -a -- torrent.files2 lb torrent match
-abbr -a -- torrent_files2.py lb torrent match
+abbr -a -- torrent.files lb filesystem torrents match
+abbr -a -- torrent_files.py lb filesystem torrents match
+abbr -a -- torrent.files.add lb filesystem torrents match --add --threshold 95
+abbr -a -- torrent_files_add.py lb filesystem torrents match --add --threshold 95
+abbr -a -- torrent.files2 lb filesystem torrents match
+abbr -a -- torrent_files2.py lb filesystem torrents match
 abbr -a -- sqlite.check lb database check --full
 abbr -a -- sqlite.check.quick lb database check
 abbr -a -- checkdb lb database check
@@ -1483,8 +1483,8 @@ abbr -a -- qbt.file.sizes lb torrent dedupe
 abbr -a -- qbt_file_sizes.py lb torrent dedupe
 abbr -a -- qbt.hashes lb torrent dedupe --hashes
 abbr -a -- qbt_hashes.py lb torrent dedupe --hashes
-abbr -a -- torrent.promote lb torrent promote
-abbr -a -- torrent_promote.py lb torrent promote
+abbr -a -- torrent.promote lb filesystem torrents promote
+abbr -a -- torrent_promote.py lb filesystem torrents promote
 abbr -a -- torrent.exts lb fs torrents exts
 abbr -a -- torrent_exts.py lb fs torrents exts
 abbr -a -- torrent.sort lb fs torrents sort
