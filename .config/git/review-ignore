@@ -21,6 +21,7 @@ completions/*
 # Data
 *.json
 *.jsonl
+data.yml
 
 *.webmanifest
 *.css
