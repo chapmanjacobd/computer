@@ -6,6 +6,7 @@ function 22phone
         .config/kitty \
         .config/Code \
         .config/VSCodium \
+        '.config/fish/functions/22*.fish' \
         .config/opencode/AGENTS.md \
         .config/copilot \
         .github/dnf_installed \

@@ -9,7 +9,7 @@ function _22_copy_to
     set -l ref "refs/copy/"(path basename -- "$dest")
     set -l base (git rev-parse --verify --quiet "$ref")
     set -l head (git rev-parse --verify HEAD)
-    set -l copy_options --add=ask $argv[2..-1]
+    set -l copy_options --no-op-ok --add=ask $argv[2..-1]
 
     if test "$base" = "$head"
         echo "22: $dest is already up to date"
